@@ -16,7 +16,7 @@ Object.defineProperty(HTMLImageElement.prototype, "complete", { get: () => true,
 const files = new Map<string, string>();
 type Saved = { notebook: string; path: string };
 const exports = vi.hoisted(() => ({ asked: [] as string[], answer: null as Saved | null | Error, printRoot: [] as number[], pictures: [] as (string | null)[][], hold: null as Promise<void> | null,
-  saved: [] as { name: string; bytes: Uint8Array }[], inlined: [] as string[], unreadable: new Set<string>() }));
+  saved: [] as { name: string; bytes: Uint8Array }[], inlined: [] as string[], inlinedFor: [] as unknown[], unreadable: new Set<string>() }));
 const grants = vi.hoisted(() => ({ wait: null as Promise<void> | null }));
 const toasts = vi.hoisted(() => [] as { text: string; kind?: string }[]);
 vi.mock("../../ui/toast", () => ({ toast: (text: string, kind?: string) => { toasts.push({ text, kind }); }, Toasts: () => null }));
@@ -37,6 +37,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         return exports.answer && { ...exports.answer, path: decodeURIComponent(opts!.headers!.suggested) };
       case "page_inline_image":
         exports.inlined.push(path);
+        exports.inlinedFor.push(a.page);
         if (exports.unreadable.has(path)) throw new Error(`${path} is not a picture Hivemind can inline`);
         return new Uint8Array([1, 2, 3]);
       case "page_export_pdf":
@@ -99,7 +100,7 @@ describe("Export to PDF", () => {
   beforeEach(() => {
     files.clear();
     exports.asked.length = 0; exports.printRoot.length = 0; exports.pictures.length = 0; exports.answer = { notebook: "nb-1", path: "Plan.pdf" }; exports.hold = null;
-    exports.saved.length = 0; exports.inlined.length = 0; exports.unreadable.clear();
+    exports.saved.length = 0; exports.inlined.length = 0; exports.inlinedFor.length = 0; exports.unreadable.clear();
     grants.wait = null;
     client.current = new QueryClient();
     usePrintJob.setState({ job: null });
@@ -237,7 +238,7 @@ describe("Export to HTML and Word", () => {
 
   beforeEach(() => {
     files.clear();
-    exports.asked.length = 0; exports.saved.length = 0; exports.inlined.length = 0; exports.unreadable.clear(); exports.hold = null;
+    exports.asked.length = 0; exports.saved.length = 0; exports.inlined.length = 0; exports.inlinedFor.length = 0; exports.unreadable.clear(); exports.hold = null;
     exports.answer = { notebook: "nb-1", path: "Plan.html" };
     grants.wait = null;
     client.current = new QueryClient();
@@ -273,6 +274,8 @@ describe("Export to HTML and Word", () => {
     await until(() => toasts.length, "the toast");
     expect(exports.saved.map((f) => f.name)).toEqual(["Plan.html"]);
     expect(exports.inlined).toEqual(["Notes/chart.png"]);
+    // The page's own path goes with it, which names a file opened from outside any notebook.
+    expect(exports.inlinedFor).toEqual(["Notes/Plan.md"]);
     const html = new TextDecoder().decode(exports.saved[0].bytes);
     expect(html.startsWith("<!doctype html>")).toBe(true);
     expect(html).toContain("<title>Plan</title>");

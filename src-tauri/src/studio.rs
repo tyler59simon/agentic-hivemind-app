@@ -38,7 +38,7 @@ fn loose(state: &AppState, id: &str, name: &str) -> Result<(PathBuf, Option<Stri
     loose_in(&state.grants, &protected(state), id, name)
 }
 
-fn loose_in(grants: &crate::opens::Grants, protected: &Protected, id: &str, name: &str) -> Result<(PathBuf, Option<String>), String> {
+pub(crate) fn loose_in(grants: &crate::opens::Grants, protected: &Protected, id: &str, name: &str) -> Result<(PathBuf, Option<String>), String> {
     let grant = grants.get(id).ok_or_else(|| "Hivemind no longer has this file in its recent list; open it again".to_string())?;
     let full = PathBuf::from(&grant.path);
     if full.file_name().map(|n| n.to_string_lossy().to_lowercase()) != Some(name.to_lowercase()) {

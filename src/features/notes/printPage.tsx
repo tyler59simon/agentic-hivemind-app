@@ -105,7 +105,7 @@ export const pdfName = (path: string) => exportName(path, "pdf");
  *  user cancelled the save dialog. */
 async function exportDrawn(root: HTMLElement, job: PrintJob): Promise<{ saved: FileRef | null; report: string[] }> {
   if (job.kind === "pdf") return { saved: await exportPagePdf(pdfName(job.path)), report: [] };
-  const image = (path: string) => inlineImage(job.notebook, path);
+  const image = (path: string) => inlineImage(job.notebook, path, job.path);
   const title = pageTitle(job.path);
   const built = job.kind === "html"
     ? await buildHtml(root, { title, base: job.pictures?.base }, { image, font: mathFont })

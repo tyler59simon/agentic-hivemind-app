@@ -71,6 +71,81 @@ describe("the mdast to Word mapping", () => {
   });
 });
 
+/** The paragraphs of document.xml, each as its XML. */
+const paragraphs = (doc: string) => doc.match(/<w:p>[\s\S]*?<\/w:p>/g) ?? [];
+
+describe("callouts, lists, references and footnotes", () => {
+  it("ends a callout's title at the end of its first line, whatever formatting the title has", async () => {
+    const { doc } = await make("> [!note] **Bold title** and *more*\n> Body text here");
+    const [title, body] = paragraphs(doc).filter((p) => p.includes('w:fill="EAF1FB"'));
+    expect(title).toContain(">Bold title<");
+    expect(title).toContain(">more<");
+    expect(title).not.toContain("Body text");
+    expect(title).toMatch(/<w:b\/>/);
+    expect(body).toContain(">Body text here<");
+    expect(body).not.toContain("Bold title");
+    expect(body).not.toMatch(/<w:b\/>/);
+  });
+
+  it("keeps a callout's title and body apart when the title is formatted and the body starts on the next quote line", async () => {
+    const { doc } = await make("> [!tip]- Plain **bold**\n>\n> Second paragraph");
+    const shaded = paragraphs(doc).filter((p) => p.includes('w:fill="EAF1FB"'));
+    expect(shaded).toHaveLength(2);
+    expect(shaded[0]).toContain(">Plain <");
+    expect(shaded[0]).toContain(">bold<");
+    expect(shaded[1]).toContain(">Second paragraph<");
+  });
+
+  it("starts a nested ordered list at its own number, on its own level", async () => {
+    // A nested list that starts above 1 needs a blank line before it, or it is only a continuation of the item's text.
+    const { numbering } = await make("1. a\n\n   3. x\n   4. y\n\n2. b");
+    // The outer list starts at 1 on level 0; the nested one starts at 3 on level 1 and leaves level 0 at its default.
+    const starts = [...numbering.matchAll(/<w:abstractNum[\s\S]*?<\/w:abstractNum>/g)].map((m) => m[0]);
+    const nested = starts.find((x) => /<w:lvl w:ilvl="1"[^>]*><w:start w:val="3"\/>/.test(x));
+    expect(nested).toBeDefined();
+    expect(nested).toMatch(/<w:lvl w:ilvl="0"[^>]*><w:start w:val="1"\/>/);
+    expect(starts.some((x) => /<w:lvl w:ilvl="0"[^>]*><w:start w:val="1"\/>/.test(x) && !/<w:lvl w:ilvl="1"[^>]*><w:start w:val="3"\/>/.test(x))).toBe(true);
+  });
+
+  it("resolves reference-style links and pictures from their definitions", async () => {
+    const asked: string[] = [];
+    const { doc, rels, report } = await make("See [the site][s] and ![Chart][c].\n\n[s]: https://example.com/x\n[C]: img/chart.png", { image: async (p) => { asked.push(p); return new Uint8Array([1]); } });
+    expect(rels).toContain('Target="https://example.com/x"');
+    expect(doc).toContain(">the site<");
+    expect(doc).toContain("<w:drawing>");
+    expect(asked).toEqual(["img/chart.png"]);
+    expect(report).toEqual([]);
+  });
+
+  it("reports a reference-style picture that cannot be read, and keeps a reference without a definition as written", async () => {
+    const { doc, report } = await make("![Gone][g] and [nope][missing] and [shortcut]\n\n[g]: https://example.com/g.png", { image: async () => { throw new Error("no"); } });
+    expect(doc).toContain(">[Gone]<");
+    expect(doc).toContain("[nope][missing]");
+    expect(doc).toContain("[shortcut]");
+    expect(report).toEqual(['Picture "https://example.com/g.png" is written as its text: pictures from the web are not loaded']);
+  });
+
+  it("writes footnotes as Word footnotes, numbered by first reference, with their text", async () => {
+    const { doc, zip } = await make("One[^b] and two[^a] and one again[^b].\n\n[^a]: The **second** note.\n[^b]: The first note.");
+    expect(doc.match(/<w:footnoteReference w:id="\d+"\/>/g)).toHaveLength(3);
+    const notes = strFromU8(zip["word/footnotes.xml"]);
+    expect(notes).toContain(">The first note.<");
+    expect(notes).toContain(">second<");
+    // `b` was referred to first, so it is note 1 (Word's own separators take the ids before it).
+    const ids = [...doc.matchAll(/<w:footnoteReference w:id="(\d+)"\/>/g)].map((m) => m[1]);
+    expect(ids[0]).toBe(ids[2]);
+    expect(ids[1]).not.toBe(ids[0]);
+    expect(Number(ids[1])).toBe(Number(ids[0]) + 1);
+  });
+
+  it("keeps an unreferenced footnote's text at the end, and a reference to nothing as written", async () => {
+    const { doc } = await make("Text[^x] here.\n\n[^orphan]: Nobody refers to this.");
+    expect(doc).toContain("Text[^x] here.");
+    expect(doc).toContain(">Nobody refers to this.<");
+    expect(doc).toContain(">[^orphan]: <");
+  });
+});
+
 describe("pictures", () => {
   it("embeds a picture the page names, sized to the column with its aspect ratio kept", async () => {
     const asked: string[] = [];

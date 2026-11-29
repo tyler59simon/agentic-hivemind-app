@@ -1,8 +1,9 @@
 //! Image inlining for HTML and Word export (DOCOS-1E). The webview names a picture by its notebook and its path from
 //! the notebook's root; the file is read here, inside the notebook, so an export never reads a path the page could not
 //! show a picture from.
+use crate::files::guard::Protected;
 use crate::{assets, files, studio, AppState};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::ipc::Response;
 use tauri::State;
 
@@ -27,10 +28,23 @@ fn read_image(full: &Path) -> Result<Vec<u8>, String> {
     files::read_bytes(&real).map(|(bytes, _, _)| bytes)
 }
 
-/// A picture of `notebook` as raw bytes, for HTML and Word export.
+/// The picture `rel` beside the loose file `file`, which is what `hmfile` serves for its grant: inside the file's folder,
+/// outside the protected places, with no hidden part, as for a notebook.
+fn beside(file: &Path, protected: &Protected, rel: &str) -> Result<PathBuf, String> {
+    let folder = file.parent().ok_or("This file has no folder")?;
+    studio::inside(folder, protected, rel, false)
+}
+
+/// A picture as raw bytes, for HTML and Word export. `path` is from the notebook's root; for a file opened from outside
+/// any notebook (`notebook` is `@<grant>`), it is from the file's folder and `page` names the file, as `asset_base` does.
 #[tauri::command]
-pub async fn page_inline_image(state: State<'_, AppState>, notebook: String, path: String) -> Result<Response, String> {
-    let (full, _) = studio::resolve_file(&state, &notebook, &path, false)?;
+pub async fn page_inline_image(state: State<'_, AppState>, notebook: String, path: String, page: Option<String>) -> Result<Response, String> {
+    let full = if notebook.starts_with(studio::LOOSE) {
+        let (file, _) = studio::resolve_file(&state, &notebook, page.as_deref().unwrap_or_default(), false)?;
+        beside(&file, &studio::protected(&state), &path)?
+    } else {
+        studio::resolve_file(&state, &notebook, &path, false)?.0
+    };
     let bytes = crate::blocking(move || read_image(&full)).await?;
     Ok(Response::new(bytes))
 }
@@ -38,8 +52,6 @@ pub async fn page_inline_image(state: State<'_, AppState>, notebook: String, pat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::guard::Protected;
-    use std::path::PathBuf;
 
     fn scratch() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("hm-export-{}", uuid::Uuid::new_v4().simple()));
@@ -83,6 +95,53 @@ mod tests {
         std::fs::write(dir.join("img/big.png"), vec![0u8; MAX_IMAGE as usize + 1]).unwrap();
         assert!(inline(&dir, "img/big.png").unwrap_err().contains("20 MB"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A loose file's picture, resolved the way the command does: the grant's file first, then its folder.
+    fn beside_grant(grants: &crate::opens::Grants, id: &str, page: &str, rel: &str) -> Result<Vec<u8>, String> {
+        let none = Protected::new(None);
+        let (file, _) = studio::loose_in(grants, &none, id, page)?;
+        read_image(&beside(&file, &none, rel)?)
+    }
+
+    #[test]
+    fn a_file_opened_from_outside_a_notebook_reads_the_pictures_beside_it() {
+        let dir = scratch();
+        std::fs::write(dir.join("page.md"), "![a](img/a.png)").unwrap();
+        let grants = crate::opens::Grants::new(dir.join("open-files.json"));
+        let id = grants.add(&dir.join("page.md"), "t").unwrap().id;
+        assert_eq!(beside_grant(&grants, &id, "page.md", "img/a.png").unwrap(), b"png-bytes");
+        assert!(beside_grant(&grants, &id, "other.md", "img/a.png").is_err(), "not the file the grant names");
+        assert!(beside_grant(&grants, &id, "page.md", "../a.png").is_err(), "climbs out of the file's folder");
+        assert!(beside_grant(&grants, &id, "page.md", ".private/scan.png").is_err(), "a hidden folder");
+        assert!(beside_grant(&grants, &id, "page.md", "img/notes.txt").unwrap_err().contains("not a picture"));
+        assert!(beside_grant(&grants, &id, "page.md", "missing.png").is_err());
+        assert!(beside_grant(&crate::opens::Grants::new(dir.join("none.json")), &id, "page.md", "img/a.png").is_err(), "no grant");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_beside_a_loose_file_does_not_lead_out_of_its_folder() {
+        let junction = |link: &Path, target: &Path| {
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+            assert!(made.status.success(), "mklink /J needs no admin rights: {}", String::from_utf8_lossy(&made.stderr));
+        };
+        let dir = scratch();
+        let outside = std::env::temp_dir().join(format!("hm-export-out-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("x.png"), b"elsewhere").unwrap();
+        std::fs::write(dir.join("page.md"), "x").unwrap();
+        junction(&dir.join("away"), &outside);
+        junction(&dir.join("pics"), &dir.join(".private"));
+        let grants = crate::opens::Grants::new(dir.join("open-files.json"));
+        let id = grants.add(&dir.join("page.md"), "t").unwrap().id;
+        assert!(beside_grant(&grants, &id, "page.md", "away/x.png").is_err(), "a junction to a folder outside");
+        assert!(beside_grant(&grants, &id, "page.md", "pics/scan.png").is_err(), "a visible alias of a hidden folder");
+        std::fs::remove_dir(dir.join("away")).unwrap();
+        std::fs::remove_dir(dir.join("pics")).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&outside).ok();
     }
 
     #[cfg(windows)]

@@ -1,6 +1,6 @@
 // Export to HTML (DOCOS-1E). The page was drawn into `.print-root` and has finished drawing, so the export copies that
 // DOM: math, diagrams, embeds and queries are already in it. The copy loses what makes no sense in a static file
-// (scripts, event handlers, buttons, links that lead into the app), pictures become data URLs read through Rust, and
+// (scripts, event handlers, controls, links that lead into the app), pictures become data URLs read through Rust, and
 // the styles it needs are taken from the live style sheets: only the rules that match something in the copy.
 import { extOf, mimeOf, toBase64 } from "./exportImages";
 
@@ -42,7 +42,17 @@ const WEB_LINK = /^(https?:|mailto:)/i;
 
 /** Remove what a static file cannot use. Returns how many links into the app became plain text. */
 function strip(root: Element): number {
-  root.querySelectorAll("script, iframe, object, embed, link, base, meta, button, select, textarea, form, input:not([type='checkbox'])").forEach((el) => el.remove());
+  root.querySelectorAll("script, iframe, object, embed, link, base, meta, select, textarea, input:not([type='checkbox'])").forEach((el) => el.remove());
+  // A button or form that holds text is content (a query table's titles and property values are buttons): it stays as a
+  // span or its children. One with no text is only a control.
+  root.querySelectorAll("button").forEach((button) => {
+    if (!button.textContent?.trim()) { button.remove(); return; }
+    const span = button.ownerDocument.createElement("span");
+    if (button.className) span.className = button.className;
+    span.append(...button.childNodes);
+    button.replaceWith(span);
+  });
+  root.querySelectorAll("form").forEach((form) => form.replaceWith(...form.childNodes));
   for (const el of [root, ...root.querySelectorAll("*")]) {
     for (const name of el.getAttributeNames()) {
       if (/^on/i.test(name) || name === "contenteditable") el.removeAttribute(name);

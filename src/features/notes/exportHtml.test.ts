@@ -79,6 +79,22 @@ describe("stripping", () => {
     expect(body.querySelector("svg circle")).not.toBeNull();
   });
 
+  it("keeps the text of a query's table and board, whose titles and values are buttons, and drops buttons with no text", async () => {
+    const { body } = await build(
+      '<table><tbody><tr><td><button type="button" class="link">Plan Q1</button></td><td class="muted">Plans/Q1.md</td>'
+      + '<td><button type="button" class="cell" title="Edit">Done</button></td><td><button type="button" class="cell"><span class="muted">-</span></button></td></tr></tbody></table>'
+      + '<div class="query-board"><div class="card"><button type="button" class="link">Card title</button></div></div>'
+      + '<div class="page-embed-head"><span>Other</span><button type="button" aria-label="Open"><svg></svg></button></div><form><p>Inside a form</p><button type="submit"> </button></form>',
+    );
+    expect(body.querySelector("button, form")).toBeNull();
+    expect([...body.querySelectorAll("td")].map((td) => td.textContent)).toEqual(["Plan Q1", "Plans/Q1.md", "Done", "-"]);
+    expect(body.querySelector("td span.link")?.textContent).toBe("Plan Q1");
+    expect(body.querySelector("td span.cell")?.hasAttribute("title")).toBe(false);
+    expect(body.querySelector(".card")?.textContent).toBe("Card title");
+    expect(body.querySelector(".page-embed-head")?.textContent).toBe("Other");
+    expect(body.body.textContent).toContain("Inside a form");
+  });
+
   it("keeps task checkboxes, disabled, with their state", async () => {
     const root = drawn('<ul><li><input type="checkbox"> open</li><li><input type="checkbox"> done</li></ul>');
     // React sets `checked` as a property, which a clone does not carry.
