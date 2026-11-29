@@ -64,7 +64,7 @@ describe("the sheet", () => {
     await act(async () => useShortcutsDialog.getState().show());
     await settle();
     await type("zoom");
-    expect(rows()).toEqual(["Zoom in = Ctrl+=", "Zoom out = Ctrl+-", "Reset zoom = Ctrl+0"]);
+    expect(rows()).toEqual(["Zoom in (document or window) = Ctrl+=", "Zoom out (document or window) = Ctrl+-", "Reset zoom (document or window) = Ctrl+0"]);
     expect(document.querySelector('[role="status"]')!.textContent).toBe("3 shortcuts");
     await type("ctrl+shift+f");
     // Each word is a part of the name, group or keys, so the "f" also finds the terminal's Ctrl+Shift+K (focus).

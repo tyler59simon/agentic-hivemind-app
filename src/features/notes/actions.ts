@@ -5,6 +5,7 @@ import { movedPath, type FileRef } from "../../documents/keys";
 import { beforeMove, discard, edit, hold, keyOf, open, refresh, unsavedUnder, useDocuments } from "../../documents/store";
 import { retargetAll } from "../../documents/sync";
 import { classify } from "../../lib/errors";
+import { adoptLooseZoom } from "../../lib/docZoom";
 import { forgetMoved } from "../../lib/drafts";
 import { createDoc, createSection, deleteDoc, moveDoc, readDoc } from "../../documents/io";
 import { NEW_CANVAS_TEXT } from "../canvas/model";
@@ -264,6 +265,7 @@ export async function saveUntitled(tabId: string, text: string, suggested: strin
     }
     const ws = useWorkspace.getState();
     ws.setDirty(tabId, false);
+    adoptLooseZoom(tabId, keyOf(ref));   // the zoom set while it was untitled stays with the file
     ws.updateTab(tabId, { kind: "file", file: ref, title: pageTitle(ref.path), mode: isMarkdown(ref.path) ? "live" : isCanvas(ref.path) ? "board" : "source" });
     return ref;
   } finally {

@@ -95,6 +95,16 @@ afterEach(async () => {
 });
 
 describe("the large file viewer", () => {
+  it("makes its rows as tall as the document zoom asks (DOC-ZOOM)", async () => {
+    await mount(<BigFileView file={ref} zoom={1.5} />);
+    const row = el.querySelector<HTMLElement>(".bigfile-row")!;
+    expect([row.style.height, row.style.lineHeight]).toEqual(["30px", "30px"]);
+    expect(el.querySelector<HTMLElement>(".bigfile-space")!.style.height).toBe("8000000px");
+    await act(async () => root!.render(<BigFileView file={ref} zoom={0.5} />));
+    await settle();
+    expect(el.querySelector<HTMLElement>(".bigfile-row")!.style.height).toBe("10px");
+  });
+
   it("draws only the rows in view, however many lines the file has", async () => {
     await mount(<BigFileView file={ref} />);
     const drawn = rowNumbers();

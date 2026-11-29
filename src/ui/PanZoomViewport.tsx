@@ -125,7 +125,7 @@ export function PanZoomViewport({
     <div
       ref={root}
       className={`panzoom-viewport ${showBackdropToggle ? `panzoom-bg-${backdrop}` : ""} ${className}`.trim()}
-      role="group" aria-label={label} aria-describedby={hint} tabIndex={0}
+      role="group" aria-label={label} aria-describedby={hint} tabIndex={0} data-own-zoom=""
       onKeyDown={(e) => {
         const move = panDelta(e);
         if (!move) return;

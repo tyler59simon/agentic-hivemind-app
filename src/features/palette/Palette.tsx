@@ -1,6 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { parentFolder } from "../../lib/platform";
 import { useLayer } from "../../ui/layers";
+import { isZoomableTab, setDocZoomOf, stepTabZoom } from "../../lib/docZoom";
 import { zoomBy } from "../../lib/zoom";
 import { format, useShortcutVersion } from "../../lib/shortcuts";
 import { useShortcutsDialog } from "../shortcuts/ShortcutsDialog";
@@ -129,6 +130,13 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
     }
     if (pageOnScreen || richOnScreen) power.push({ key: "export-docx", label: "Export to Word…", run: () => { close(); usePrintIntent.getState().request(tab.id, "docx"); } });
     if (pageOnScreen) power.push({ key: "print", label: "Print page", run: () => { close(); usePrintIntent.getState().request(tab.id, "print"); } });
+    // Zoom of the document on screen (DOC-ZOOM); the window zoom entries below stay for everything else.
+    const zoomDoc: Entry[] = tab && railHere && isZoomableTab(tab) ? [
+      { key: "doc-zoom-in", label: "Zoom document in", run: () => { close(); stepTabZoom(tab, 1); } },
+      { key: "doc-zoom-out", label: "Zoom document out", run: () => { close(); stepTabZoom(tab, -1); } },
+      { key: "doc-zoom-actual", label: "Document actual size", run: () => { close(); stepTabZoom(tab, 0); } },
+      { key: "doc-zoom-fit", label: "Fit document to width", run: () => { close(); setDocZoomOf(tab, "fit-width"); } },
+    ] : [];
     const all: Entry[] = [
       { key: "go", label: "Go to note…", detail: format("palette.notes"), run: () => app.setPalette("notes") },
       { key: "new", label: "New note", detail: format("note.new"), run: () => { close(); ws.openTab({ kind: "new-note" }); } },
@@ -139,6 +147,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "zoom-in", label: "Zoom in", detail: format("zoom.in"), run: () => { close(); void zoomBy("in"); } },
       { key: "zoom-out", label: "Zoom out", detail: format("zoom.out"), run: () => { close(); void zoomBy("out"); } },
       { key: "zoom-reset", label: "Reset zoom", detail: format("zoom.reset"), run: () => { close(); void zoomBy("reset"); } },
+      ...zoomDoc,
       { key: "sidebar", label: collapsed ? "Expand the sidebar" : "Collapse the sidebar", detail: format("sidebar.toggle"), run: () => { close(); toggleSidebar(); } },
       { key: "focus", label: focusMode ? "Exit focus mode" : "Focus mode", detail: format("focus.toggle"), run: () => { close(); toggleFocusMode(); } },
       { key: "fullscreen", label: "Full screen", detail: format("fullscreen.toggle"), run: () => { close(); void toggleFullscreen(); } },

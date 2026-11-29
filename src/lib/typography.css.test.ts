@@ -20,7 +20,7 @@ describe("the typography tokens (DESK-TYPE)", () => {
   it("reads them in notes and editors", () => {
     // Only the Markdown reading and editing columns follow the width; Hmdoc, Canvas, Draw.io and the others keep 54rem (review C2).
     expect(rule(".note")).toContain("max-width: 54rem;");
-    expect(rule(".note.doc-column")).toContain("max-width: var(--doc-width);");
+    expect(rule(".note.doc-column")).toContain("max-width: calc(var(--doc-width) * var(--doc-zoom, 1));");
     for (const selector of [".markdown", ".md-editor"]) expect(rule(selector), selector).toContain("font-family: var(--font-doc);");
     expect(rule(".markdown")).toContain("line-height: var(--doc-line-height);");
   });

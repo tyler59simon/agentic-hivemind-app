@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { docKey } from "../../documents/keys";
 import { deleteDraft, getDraft, putDraft } from "../../lib/drafts";
+import { adoptLooseZoom } from "../../lib/docZoom";
 import { classify } from "../../lib/errors";
 import { at, capture, domains, meta, taxonomy, taxonomyAdd, type CapturePayload, type NoteType } from "../../lib/lm";
 import { defaultTags, template } from "../../lib/note";
@@ -101,6 +103,7 @@ export function NewNote({ tab }: { tab: Tab }) {
       else putDraft({ key: noteDraftKey(store, ref), ref, store, baseRevision, base, mine: fRef.current, savedAt: new Date().toISOString() }).catch(() => toast("The text typed while saving could not be kept as a draft.", "warn"));
     }
     setDirty(tab.id, false);
+    adoptLooseZoom(tab.id, docKey({ kind: "note", ref }));   // the zoom set while it was new stays with the note
     updateTab(tab.id, { kind: "note", ref, mode: later ? "live" : mode, title, init: undefined });
     ["list", "links", "domains"].forEach((k) => client.invalidateQueries({ queryKey: [k] }));
   };

@@ -11,21 +11,21 @@ export const MAX_SPACE = 8_000_000;
 const DEFAULT_VIEW = 600;
 
 /** The height of the scrolling area for `rows` rows. */
-export const spaceHeight = (rows: number) => Math.min(rows * ROW, MAX_SPACE);
+export const spaceHeight = (rows: number, row = ROW) => Math.min(rows * row, MAX_SPACE);
 
 /** The row at the top of the view when the area is scrolled to `scrollTop`. */
-export function firstRowAt(scrollTop: number, rows: number, view: number): number {
+export function firstRowAt(scrollTop: number, rows: number, view: number, row = ROW): number {
   if (rows <= 0) return 0;
-  const full = rows * ROW, space = spaceHeight(rows);
-  const first = full <= space ? Math.floor(scrollTop / ROW) : Math.floor((scrollTop / Math.max(1, space - view)) * Math.max(0, full - view) / ROW);
+  const full = rows * row, space = spaceHeight(rows, row);
+  const first = full <= space ? Math.floor(scrollTop / row) : Math.floor((scrollTop / Math.max(1, space - view)) * Math.max(0, full - view) / row);
   return Math.max(0, Math.min(rows - 1, first));
 }
 
 /** The scroll position that puts `row` at the top of the view. */
-export function scrollFor(row: number, rows: number, view: number): number {
-  const full = rows * ROW, space = spaceHeight(rows);
-  if (full <= space) return row * ROW;
-  return (row * ROW / Math.max(1, full - view)) * Math.max(1, space - view);
+export function scrollFor(at: number, rows: number, view: number, row = ROW): number {
+  const full = rows * row, space = spaceHeight(rows, row);
+  if (full <= space) return at * row;
+  return (at * row / Math.max(1, full - view)) * Math.max(1, space - view);
 }
 
 export interface Windowed {
@@ -45,8 +45,8 @@ export interface Windowed {
   moved: React.RefObject<number>;
 }
 
-/** The window of `rows` rows in the element `scroller` is put on. */
-export function useWindowed(rows: number): Windowed {
+/** The window of `rows` rows in the element `scroller` is put on, each `row` pixels high (the document zoom makes them taller or shorter). */
+export function useWindowed(rows: number, row = ROW): Windowed {
   const ref = useRef<HTMLDivElement | null>(null);
   const moved = useRef(-1);
   const [top, setTop] = useState(0);
@@ -74,14 +74,22 @@ export function useWindowed(rows: number): Windowed {
     setTop(value);
     setPin({ row, top: value });
   }, []);
-  const space = spaceHeight(rows);
-  const first = pin && Math.abs(top - pin.top) <= 2 ? Math.max(0, Math.min(rows - 1, pin.row)) : firstRowAt(top, rows, px);
-  const scrollTo = useCallback((row: number) => {
-    const at = Math.max(0, Math.min(rows - 1, row));
-    set(scrollFor(at, rows, px), at);
-  }, [rows, px, set]);
-  const toEnd = useCallback(() => set(Math.max(0, space - px), Math.max(0, rows - Math.floor(px / ROW))), [rows, space, px, set]);
-  const atEnd = useCallback(() => top + px >= space - 2 * ROW, [top, px, space]);
-  const count = Math.min(rows - first, Math.ceil(px / ROW) + 2);
-  return { scroller: { ref, onScroll }, first, count: Math.max(0, count), space, offset: rows * ROW <= MAX_SPACE ? first * ROW : top, scrollTo, toEnd, atEnd, moved };
+  const space = spaceHeight(rows, row);
+  const first = pin && Math.abs(top - pin.top) <= 2 ? Math.max(0, Math.min(rows - 1, pin.row)) : firstRowAt(top, rows, px, row);
+  const scrollTo = useCallback((target: number) => {
+    const at = Math.max(0, Math.min(rows - 1, target));
+    set(scrollFor(at, rows, px, row), at);
+  }, [rows, px, row, set]);
+  const toEnd = useCallback(() => set(Math.max(0, space - px), Math.max(0, rows - Math.floor(px / row))), [rows, space, px, row, set]);
+  const atEnd = useCallback(() => top + px >= space - 2 * row, [top, px, space, row]);
+  // A new row height (the document zoom) keeps the row that was at the top there: the scroll position in pixels would not.
+  const settled = useRef({ row, first });
+  if (settled.current.row === row) settled.current.first = first;
+  useEffect(() => {
+    if (settled.current.row === row) return;
+    settled.current.row = row;
+    scrollTo(settled.current.first);
+  }, [row, scrollTo]);
+  const count = Math.min(rows - first, Math.ceil(px / row) + 2);
+  return { scroller: { ref, onScroll }, first, count: Math.max(0, count), space, offset: rows * row <= MAX_SPACE ? first * row : top, scrollTo, toEnd, atEnd, moved };
 }

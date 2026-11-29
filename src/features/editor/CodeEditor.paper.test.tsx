@@ -50,6 +50,14 @@ const mount = async () => {
 };
 
 describe("a rich Live editor", () => {
+  it("measures its text again when the pane's zoom changes the text size (DOC-ZOOM)", async () => {
+    const view = await mount();
+    const measure = vi.spyOn(view, "requestMeasure");
+    pane.style.setProperty("--doc-zoom", "1.5");
+    act(() => announceDocumentLook());
+    expect(measure).toHaveBeenCalled();
+  });
+
   it("draws its diagrams dark under a dark theme, light inside a white pane", async () => {
     await mount();
     expect(themes()).toEqual(["dark"]);

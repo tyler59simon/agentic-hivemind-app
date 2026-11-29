@@ -801,6 +801,22 @@ describe("documents store", () => {
     expect(state("U.txt")).toMatchObject({ status: "dirty", text: "first and more" });
   });
 
+  it("a zoom set on an untitled file stays with the file once it is saved (DOC-ZOOM)", async () => {
+    const { saveUntitled } = await import("../features/notes/actions");
+    const { setUntitledText } = await import("../features/notes/untitled");
+    const { setDocZoomOf, docZoomOf } = await import("../lib/docZoom");
+    ws().openTab({ kind: "new-file" });
+    const tab = ws().panes[0].tabs[0];
+    setUntitledText(tab.id, "first");
+    setDocZoomOf(tab, 1.75);
+    await saveUntitled(tab.id, "first", "Z.txt");
+    expect(ws().panes[0].tabs[0]).toMatchObject({ kind: "file", file: ref("Z.txt") });
+    expect(docZoomOf(ws().panes[0].tabs[0])).toBe(1.75);
+    expect(useDocZooms.getState().zooms[key("Z.txt")]).toBe(1.75);
+    expect(useDocZooms.getState().loose).toEqual({});
+    useDocZooms.setState({ zooms: {} });
+  });
+
   it("W1a: a draft filed under this page's key but written for another page is not taken for it", async () => {   // Codex final review of a34fafd
     files.set("plan.md", "lower");
     drafts.set(await draftKeyOf(key("plan.md")), { key: "x", kind: "file", target: ref("Plan.md"), precondition: { sha256: sha("lower"), size: 5, mtimeMs: 1 }, format: loaded("").format, base: "lower", mine: "Plan.md's edits", savedAt: "t" });

@@ -82,7 +82,7 @@ describe("the Settings section", () => {
     expect(document.getElementById("settings-shortcuts")).not.toBeNull();
     expect([...document.querySelectorAll("#settings-shortcuts h3")].map((h) => h.textContent)).toEqual(["Navigation", "Notes", "Tabs and panes", "Window"]);
     expect(shownKeys("Command palette")).toBe("Ctrl+P");
-    expect(shownKeys("Zoom in")).toBe("Ctrl+=");
+    expect(shownKeys("Zoom in (document or window)")).toBe("Ctrl+=");
     for (const fixed of ["Save the file", "Next tab", "Bold", "Paste"]) expect([...document.querySelectorAll("li.shortcut-row .grow")].some((r) => r.textContent === fixed), fixed).toBe(false);
     expect(reset("Command palette").disabled).toBe(true);
   });
@@ -195,18 +195,18 @@ describe("the Settings section", () => {
 
   it("follows a change from another window", async () => {
     await act(async () => setOverrides({ "zoom.in": "Mod+Alt+Z" }));
-    expect(shownKeys("Zoom in")).toBe("Ctrl+Alt+Z");
-    expect(reset("Zoom in").disabled).toBe(false);
+    expect(shownKeys("Zoom in (document or window)")).toBe("Ctrl+Alt+Z");
+    expect(reset("Zoom in (document or window)").disabled).toBe(false);
     await act(async () => setOverrides({}));
-    expect(shownKeys("Zoom in")).toBe("Ctrl+=");
+    expect(shownKeys("Zoom in (document or window)")).toBe("Ctrl+=");
   });
 
   it("says who wins when an editor, a terminal or the zoom keys also use the key", async () => {
     await start("Switch between Reading and editing");
     await press("Switch between Reading and editing", "b", { ctrlKey: true });
     expect(text()).toContain('Ctrl+B also does "Bold" in the editor, and there the editor wins.');
-    await start("Zoom in");
-    await press("Zoom in", "i", { ctrlKey: true });
+    await start("Zoom in (document or window)");
+    await press("Zoom in (document or window)", "i", { ctrlKey: true });
     expect(text()).toContain('also does "Italic" in the editor, but the app takes the key first, so it only zooms.');
     await start("New note");
     await press("New note", "K", { ctrlKey: true, shiftKey: true });
@@ -216,7 +216,7 @@ describe("the Settings section", () => {
   it("sees Ctrl+Shift++ as the zoom key it is, and refuses Ctrl+Enter (Quick capture submits with it)", async () => {
     await start("New note");
     await press("New note", "+", { ctrlKey: true, shiftKey: true });
-    expect(text()).toContain('Ctrl+= is already used for "Zoom in".');
+    expect(text()).toContain('Ctrl+= is already used for "Zoom in (document or window)".');
     await press("New note", "Enter", { ctrlKey: true });
     expect(text()).toContain("Ctrl+Enter is reserved for the system and cannot be used.");
     expect(sets()).toEqual([]);
@@ -318,7 +318,7 @@ describe("the Settings section", () => {
   });
 
   it("lets the zoom keys through to the recorder, and has the sheet button", async () => {
-    expect(key("Zoom in").hasAttribute("data-own-zoom-keys")).toBe(true);
+    expect(key("Zoom in (document or window)").hasAttribute("data-own-zoom-keys")).toBe(true);
     const show = [...document.querySelectorAll("button")].find((b) => b.textContent === "Show every shortcut")!;
     await act(async () => show.click());
     expect(useShortcutsDialog.getState().open).toBe(true);

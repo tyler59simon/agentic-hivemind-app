@@ -17,6 +17,8 @@ function render(): void {
   root.style.setProperty("--doc-line-height", String(current.doc_line_height));
   root.style.setProperty("--doc-width", DOC_WIDTHS.find((w) => w.value === current.doc_width)?.width ?? "54rem");
   root.dataset.density = current.density;
+  // The Full width has no length to multiply by the document zoom, so App.css keys on this attribute instead (DOC-ZOOM).
+  root.dataset.docWidth = current.doc_width;
   listeners.forEach((l) => l());
 }
 

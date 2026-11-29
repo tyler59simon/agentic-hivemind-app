@@ -275,6 +275,8 @@ export function CodeEditor(props: CodeEditorProps) {
     // Diagrams draw in the colours of the document, so a change of theme or of the pane's background draws them again.
     let dark = documentIsDark(host.current);
     const stopLook = onDocumentLook(() => {
+      // The pane's zoom changes the text size (DOC-ZOOM), which the editor must measure again to place the caret and clicks.
+      v.requestMeasure();
       const now = documentIsDark(host.current);
       if (now === dark || !latest.current.rich) return;
       dark = now;

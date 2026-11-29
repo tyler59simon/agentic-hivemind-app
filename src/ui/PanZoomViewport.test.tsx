@@ -38,6 +38,10 @@ describe("the pan and zoom viewport from the keyboard", () => {
     expect(PAN_HINT).toContain("arrow keys");
   });
 
+  it("zooms itself on Ctrl+wheel, so the window zoom leaves the wheel alone (DOC-ZOOM)", () => {
+    expect(viewport().hasAttribute("data-own-zoom")).toBe(true);
+  });
+
   it("pans by a step with an arrow key and by a larger one with Shift, the way a scroll bar moves", async () => {
     const [x, y] = offset();
     const e = await key(viewport(), "ArrowDown");

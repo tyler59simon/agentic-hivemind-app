@@ -9,6 +9,7 @@ import { docKey, movedPath } from "../documents/keys";
 import { safeStorage } from "../store";
 import type { Tab } from "../workspace/store";
 import { followAppearance, saveAppearance } from "./appearance";
+import { isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg } from "./notebooks";
 import { prefs } from "./prefs";
 
 export type DocZoom = number | "fit-width" | "fit-page";
@@ -63,6 +64,8 @@ interface ZoomState {
   loose: Record<string, DocZoom>;
   set: (key: string, zoom: DocZoom) => void;
   setLoose: (tabId: string, zoom: DocZoom) => void;
+  /** A new note or file was saved and its tab has a key now: the zoom it had goes to the key, if it had one. */
+  adopt: (tabId: string, key: string) => void;
   moved: (notebook: string, from: string, to: string) => void;
 }
 
@@ -77,6 +80,12 @@ export const useDocZooms = create<ZoomState>()(persist((set) => ({
     return { zooms: Object.fromEntries(Object.entries(zooms).slice(-DOC_ZOOM_LIMIT)) };
   }),
   setLoose: (tabId, zoom) => set((s) => ({ loose: { ...s.loose, [tabId]: isFit(zoom) ? zoom : clamp(zoom) } })),
+  adopt: (tabId, key) => {
+    const zoom = useDocZooms.getState().loose[tabId];
+    if (zoom === undefined) return;
+    useDocZooms.getState().set(key, zoom);
+    set((s) => { const loose = { ...s.loose }; delete loose[tabId]; return { loose }; });
+  },
   moved: (notebook, from, to) => set((s) => {
     const prefix = `file:${notebook}:`;
     let changed = false;
@@ -121,11 +130,65 @@ export function initDocZoomDefault(): void {
   followAppearance("document_zoom", () => prefs.storedDocZoom(), (value) => { prefs.setDocZoom(value); applyDocZoomDefault(value, false); });
 }
 
+/** A new note or file was saved: its tab now shows the document at `key`, which gets the zoom the tab had. */
+export const adoptLooseZoom = (tabId: string, key: string): void => useDocZooms.getState().adopt(tabId, key);
+
+type ZoomTab = Pick<Tab, "id" | "kind" | "ref" | "file" | "compare" | "mode">;
+
+/** Whether the document a tab shows zooms with DOC-ZOOM: notes and pages as text, code and text files, and the large file view.
+ *  Not rich pages (.hmdoc), canvases, drawings, SVG and Mermaid files (they zoom themselves), the hex view, history, or the
+ *  PDF and Word views (those have their own zoom, stage C). */
+export function isZoomableTab(tab: ZoomTab | undefined): boolean {
+  if (!tab) return false;
+  if (tab.kind === "note" || tab.kind === "new-note" || tab.kind === "new-file") return true;
+  if (tab.kind !== "file" || !tab.file) return false;
+  const path = tab.file.path;
+  if (tab.mode === "hex" || tab.mode === "history") return false;
+  return !(isDocx(path) || isPdf(path) || isRichDoc(path) || isCanvas(path) || isDrawio(path) || isSvg(path) || isMermaid(path));
+}
+
+/** Whether a zoomable tab draws its text in the Document width column, so that Fit width can fill the pane with it. Code and
+ *  text files and the large file view fill the pane already. */
+export function hasTextColumn(tab: ZoomTab | undefined): boolean {
+  if (!tab || !isZoomableTab(tab)) return false;
+  if (tab.kind === "file") return !!tab.file && isMarkdown(tab.file.path) && tab.mode !== "bigfile";
+  return tab.kind !== "new-file";
+}
+
+/** What the pane of each tab draws at now (a number even in a fit mode), for the zoom control and the keys, which step from it. */
+export const useShownZoom = create<{ byTab: Record<string, number>; show: (tabId: string, zoom: number | null) => void }>()((set) => ({
+  byTab: {},
+  show: (tabId, zoom) => set((s) => {
+    if (zoom === null) { if (!(tabId in s.byTab)) return s; const byTab = { ...s.byTab }; delete byTab[tabId]; return { byTab }; }
+    return s.byTab[tabId] === zoom ? s : { byTab: { ...s.byTab, [tabId]: zoom } };
+  }),
+}));
+
+const zoomKeyOf = (tab: ZoomTab): string | null => (tab.kind === "new-note" || tab.kind === "new-file" ? null : docKey(tab));
+
+/** The zoom a tab's document has now, read outside a component (the keys, the wheel and the palette). */
+export function docZoomOf(tab: ZoomTab): DocZoom {
+  const key = zoomKeyOf(tab), state = useDocZooms.getState();
+  return (key !== null ? state.zooms[key] : state.loose[tab.id]) ?? current;
+}
+
+export function setDocZoomOf(tab: ZoomTab, zoom: DocZoom): void {
+  const key = zoomKeyOf(tab);
+  if (key !== null) useDocZooms.getState().set(key, zoom);
+  else useDocZooms.getState().setLoose(tab.id, zoom);
+}
+
+/** One step in or out for a tab's document, or back to 100% (`dir` 0), from what the pane draws now. */
+export function stepTabZoom(tab: ZoomTab, dir: 1 | -1 | 0): void {
+  const zoom = docZoomOf(tab);
+  const shown = useShownZoom.getState().byTab[tab.id] ?? (typeof zoom === "number" ? zoom : 1);
+  setDocZoomOf(tab, dir === 0 ? 1 : stepDocZoom(zoom, dir, shown));
+}
+
 /** The zoom of the document a tab shows, and how to change it. A document that has none yet shows the default. */
-export function useDocZoom(tab: Pick<Tab, "id" | "kind" | "ref" | "file" | "compare"> | undefined): { zoom: DocZoom; setZoom: (zoom: DocZoom) => void } {
+export function useDocZoom(tab: ZoomTab | undefined): { zoom: DocZoom; setZoom: (zoom: DocZoom) => void } {
   const fallback = useDocZoomDefault();
-  const loose = !tab || tab.kind === "new-note" || tab.kind === "new-file";
-  const key = tab && !loose ? docKey(tab) : null;
+  const key = tab ? zoomKeyOf(tab) : null;
   const tabId = tab?.id ?? null;
   const own = useDocZooms((s) => (key !== null ? s.zooms[key] : tabId !== null ? s.loose[tabId] : undefined));
   const setZoom = useCallback((zoom: DocZoom) => {

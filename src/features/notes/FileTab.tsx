@@ -3,6 +3,7 @@ import { Ellipsis, Save } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { convertToUtf8, discardKept, edit, isArriving, isDeleting, keyOf, open, recreate as recreatePageAgain, reformat, reload, resolveMerge, save, useDocuments } from "../../documents/store";
 import { isUnsaved, mergeable, type DocState } from "../../documents/session";
+import { isZoomableTab, useShownZoom } from "../../lib/docZoom";
 import { classify } from "../../lib/errors";
 import { baseName, fileManager, joinPath, parentFolder } from "../../lib/platform";
 import { treeQuery } from "../../documents/io";
@@ -12,6 +13,7 @@ import { useWhitePaper } from "../../lib/paper";
 import { announce } from "../../ui/announce";
 import { Menu } from "../../ui/Menu";
 import { Tabs } from "../../ui/Page";
+import { TabZoomControl } from "../../ui/ZoomControl";
 import { toast } from "../../ui/toast";
 import { useWorkspace, type Mode, type Tab } from "../../workspace/store";
 import { BigFileView } from "../bigfile/BigFileView";
@@ -277,6 +279,8 @@ function TextFileTab({ tab }: { tab: Tab }) {
   const arriving = useDocuments((s) => isArriving(s.held, ref));
   const updateTab = useWorkspace((s) => s.updateTab);
   const white = useWhitePaper(tab);
+  // What the pane draws the document at (DOC-ZOOM); the large file viewer sizes its rows by it.
+  const drawnZoom = useShownZoom((s) => s.byTab[tab.id] ?? 1);
   const reveal = useWorkspace((s) => (s.reveal?.tabId === tab.id ? s.reveal : null));
   const client = useQueryClient();
   const notebooks = useQuery(notebooksQuery());
@@ -423,6 +427,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
           <div className="note-top">
             <PageName tab={tab} notebook={notebook} />
             <span className="fill" />
+            {viewing === "bigfile" && isZoomableTab(tab) && <TabZoomControl tab={tab} />}
             <Menu label="Page actions" align="right" button={<Ellipsis size="1.3em" aria-hidden />} className="icon-menu">
               {(close) => {
                 const item = (label: string, act: () => void) => <li><button role="menuitem" onClick={() => { close(); act(); }}>{label}</button></li>;
@@ -443,7 +448,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
           <Tabs items={VIEWER_MODES} value={viewing} label="Viewer" onChange={(v) => updateTab(tab.id, { mode: v })} />
         </header>
         {unsaved && <div className="banner note-banner">This shows the file as it is on disk. Your unsaved edits stay in the editor.</div>}
-        {viewing === "hex" ? <HexView key={key} file={ref} /> : <BigFileView key={key} file={ref} />}
+        {viewing === "hex" ? <HexView key={key} file={ref} /> : <BigFileView key={key} file={ref} zoom={drawnZoom} />}
         {dialog}
       </div>
     );
@@ -482,6 +487,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
           <PageName tab={tab} notebook={notebook} />
           <span className="fill" />
           <DayNav file={ref} />
+          {isZoomableTab(tab) && <TabZoomControl tab={tab} />}
           {doc.status !== "readOnly" && (
             <button className="primary" disabled={!unsaved || doc.status === "stale"} onClick={doSave} title="Save (Ctrl+S)">
               <Save size="1.1em" aria-hidden />{doc.status === "saving" ? "Saving…" : "Save"}

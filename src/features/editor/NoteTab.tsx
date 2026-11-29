@@ -4,6 +4,7 @@ import { useState } from "react";
 import { usePinEnabled, useRuleEnabled, useViewsEnabled } from "../../lib/connection";
 import { confirm, ruleAllowed, setPin, setRule } from "../../lib/lm";
 import { useWhitePaper } from "../../lib/paper";
+import { TabZoomControl } from "../../ui/ZoomControl";
 import { recordOperation } from "../../lib/oplog";
 import { toastWriteFailure } from "../../lib/stale";
 import { startSession } from "../../store";
@@ -92,6 +93,7 @@ export function NoteTab({ tab }: { tab: Tab }) {
             </button>
           )}
           {viewsOn && n && !editing && <DashboardToggle refId={refId} title={n.title} />}
+          <TabZoomControl tab={tab} />
           <NoteMenu refId={refId} paper={{ white, flip: () => updateTab(tab.id, { paper: !white }) }} />
         </>}>
         {editing ? <div ref={setHead} /> : n && (

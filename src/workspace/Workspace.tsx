@@ -1,7 +1,7 @@
 import { Columns2, LayoutPanelTop, PanelRight, Plus, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { NewNote } from "../features/editor/NewNote";
 import { NoteTab } from "../features/editor/NoteTab";
 import { FileTab, saveFileTab } from "../features/notes/FileTab";
@@ -11,9 +11,13 @@ import { FindInFilesTab } from "../features/search/FindInFiles";
 import { discard, flushAllDrafts, keyOf, useDocuments } from "../documents/store";
 import { isUnsaved } from "../documents/session";
 import { newPageHere } from "../features/notes/actions";
+import { hasTextColumn, isZoomableTab, resolveTextZoom, stepTabZoom, useDocZoom, useShownZoom } from "../lib/docZoom";
+import { DOC_WIDTHS } from "../lib/fonts";
 import { fileName, isMarkdown, isRichDoc } from "../lib/notebooks";
 import { announceDocumentLook, useWhitePaper } from "../lib/paper";
 import { firstMatch, useFormat } from "../lib/shortcuts";
+import { useType } from "../lib/typography";
+import { wheelSteps, zoomKey } from "../lib/zoom";
 import { useApp } from "../store";
 import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { tabKey } from "../ui/focus";
@@ -114,6 +118,22 @@ function paneName(index: number, count: number): string {
   return count === 2 ? (index === 0 ? "Left pane" : "Right pane") : `Pane ${index + 1}`;
 }
 
+/** The width of an element's content box in pixels, kept current (0 until it is measured). Only watched while `on`. */
+function useContentWidth(el: RefObject<HTMLElement | null>, on: boolean): number {
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const node = el.current;
+    if (!node || !on) return;
+    const measure = () => setWidth(Math.round(node.clientWidth));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(node);
+    return () => watch.disconnect();
+  }, [el, on]);
+  return width;
+}
+
 function PaneView({ pane, name, grow, focused, last, onClose }: {
   pane: Pane; name: string; grow: number; focused: boolean; last: boolean; onClose: (paneId: string, tabId: string) => void;
 }) {
@@ -134,6 +154,54 @@ function PaneView({ pane, name, grow, focused, last, onClose }: {
     shownWhite.current = white;
     announceDocumentLook();
   }, [white]);
+  // The document's zoom (DOC-ZOOM): `--doc-zoom` on the pane body, which App.css multiplies into the text and the column. A fit
+  // mode fills the pane with the column (the Document width), so it follows the pane's width.
+  const body = useRef<HTMLDivElement>(null);
+  const zoomable = isZoomableTab(active);
+  const { zoom } = useDocZoom(active);
+  const fit = typeof zoom === "string";
+  const paneWidth = useContentWidth(body, zoomable && fit);
+  const widthPreset = useType("doc_width");
+  const column = widthPreset === "full" || !hasTextColumn(active) ? null : parseFloat(DOC_WIDTHS.find((w) => w.value === widthPreset)?.width ?? "54") * remPx();
+  const drawn = zoomable ? resolveTextZoom(zoom, paneWidth, column) : null;
+  const shownZoom = useShownZoom((s) => s.show);
+  const activeId = active?.id;
+  useEffect(() => { if (activeId) shownZoom(activeId, drawn); }, [activeId, drawn, shownZoom]);
+  useEffect(() => { if (activeId) return () => shownZoom(activeId, null); }, [activeId, shownZoom]);
+  // Editors measure their text again when it changes size.
+  const shownDrawn = useRef(drawn);
+  useEffect(() => {
+    if (shownDrawn.current === drawn) return;
+    shownDrawn.current = drawn;
+    announceDocumentLook();
+  }, [drawn]);
+  // Ctrl+wheel and the zoom keys zoom this document while the pointer or the focus is in the pane (App.css marks the pane
+  // data-own-zoom, so the window zoom leaves them alone). A view inside that zooms itself, such as a board, keeps them.
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    const el = body.current;
+    if (!el || !zoomable) return;
+    const step = wheelSteps();
+    const inner = (target: EventTarget | null, marker: string) => { const hit = target instanceof Element ? target.closest(marker) : null; return !!hit && hit !== el; };
+    const onWheel = (e: WheelEvent) => {
+      const tab = activeRef.current;
+      if (!tab || !(e.ctrlKey || e.metaKey) || inner(e.target, "[data-own-zoom]")) return;
+      e.preventDefault();
+      const action = step(e.deltaY);
+      if (action) stepTabZoom(tab, action === "in" ? 1 : -1);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const tab = activeRef.current, action = zoomKey(e);
+      if (!tab || !action || inner(e.target, "[data-own-zoom-keys]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stepTabZoom(tab, action === "reset" ? 0 : action === "in" ? 1 : -1);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("keydown", onKey, true);
+    return () => { el.removeEventListener("wheel", onWheel); el.removeEventListener("keydown", onKey, true); };
+  }, [zoomable]);
   useEffect(() => {
     strip.current?.querySelector(".note-tab-pill.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active?.id, pane.tabs.length]);
@@ -156,7 +224,8 @@ function PaneView({ pane, name, grow, focused, last, onClose }: {
           </>
         )}
       </div>
-      <div className="pane-body" data-paper={white ? "" : undefined} role="tabpanel" tabIndex={-1} aria-label={active ? tabLabel(active) : "No tab open"}>
+      <div className="pane-body" data-paper={white ? "" : undefined} ref={body} role="tabpanel"
+        {...(drawn !== null ? { "data-doc-zoom": "", "data-own-zoom": "", "data-own-zoom-keys": "", style: { "--doc-zoom": drawn } as CSSProperties } : {})} tabIndex={-1} aria-label={active ? tabLabel(active) : "No tab open"}>
         {active ? <ErrorBoundary label="This tab" resetKey={active.id} onError={() => void flushAllDrafts()}>{TAB_VIEWS[active.kind](active)}</ErrorBoundary> : (
           <div className="center muted"><p>Open a note or page here: Ctrl+click a link, or press <kbd>{goTo}</kbd>.</p></div>
         )}

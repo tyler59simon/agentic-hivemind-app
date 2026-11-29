@@ -45,10 +45,11 @@ export function pieces(text: string, mark: RegExp | null, current?: { start: num
 
 const size = (bytes: number) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GB` : bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`);
 
-export function BigFileView({ file }: { file: FileRef }) {
+export function BigFileView({ file, zoom = 1 }: { file: FileRef; /** What the pane draws the document at (DOC-ZOOM): rows are this much taller. */ zoom?: number }) {
   const big = useBigFile(file);
   const rows = Math.max(big.lines, 0);
-  const win = useWindowed(rows);
+  const row = Math.round(ROW * zoom);
+  const win = useWindowed(rows, row);
   const [, redraw] = useState(0);
   const chunks = useRef(new Map<number, BigLine[]>());
   const asked = useRef(new Set<number>());
@@ -112,7 +113,7 @@ export function BigFileView({ file }: { file: FileRef }) {
     const el = win.scroller.ref.current;
     win.scroller.onScroll();
     // The user scrolling away from the end stops following; a scroll the code made does not.
-    if (follow && el && Math.abs(el.scrollTop - win.moved.current) > 2 && el.scrollTop + el.clientHeight < win.space - 3 * ROW) setFollow(false);
+    if (follow && el && Math.abs(el.scrollTop - win.moved.current) > 2 && el.scrollTop + el.clientHeight < win.space - 3 * row) setFollow(false);
   };
 
   const goTo = useCallback((line: number) => win.scrollTo(Math.max(0, line - 2)), [win]);
@@ -175,7 +176,7 @@ export function BigFileView({ file }: { file: FileRef }) {
     const line = chunks.current.get(Math.floor(n / CHUNK))?.[n % CHUNK];
     const selected = sel && n >= Math.min(sel.from, sel.to) && n <= Math.max(sel.from, sel.to);
     shown.push(
-      <div key={n} className={`bigfile-row${selected ? " selected" : ""}`} style={{ height: ROW }} data-line={n + 1}>
+      <div key={n} className={`bigfile-row${selected ? " selected" : ""}`} style={{ height: row, lineHeight: `${row}px` }} data-line={n + 1}>
         <button className="bigfile-no" aria-label={`Select line ${n + 1}`} onClick={(e) => setSel(e.shiftKey && sel ? { from: sel.from, to: n } : { from: n, to: n })}>{(n + 1).toLocaleString()}</button>
         <span className="bigfile-text">
           {line

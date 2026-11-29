@@ -1,0 +1,33 @@
+// Document zoom (DOC-ZOOM) in App.css: the text and the reading column multiply by --doc-zoom, which is 1 wherever no pane sets it.
+import { describe, expect, it } from "vitest";
+import { appCss, parseCss } from "../test/css";
+
+const rules = parseCss(appCss());
+const decl = (selector: string, property: string) => rules.filter((r) => r.selectors.includes(selector) && r.media === "").map((r) => r.decls.get(property)).filter(Boolean);
+
+describe("the document zoom in App.css", () => {
+  it("scales the Markdown reading text, the editors and the large file view, with 1 where no pane sets it", () => {
+    expect(decl(".markdown", "font-size")).toEqual(["calc(1.05rem * var(--doc-size, 1) * var(--doc-zoom, 1))"]);
+    expect(decl(".md-editor", "font-size")).toEqual(["calc(1rem * var(--doc-size, 1) * var(--doc-zoom, 1))"]);
+    expect(decl(".bigfile", "font-size")).toEqual(["calc(.86rem * var(--doc-zoom, 1))"]);
+  });
+
+  it("grows the reading column with the zoom, and a Full width column simply fills the pane", () => {
+    expect(decl(".note.doc-column", "max-width")).toEqual(["calc(var(--doc-width) * var(--doc-zoom, 1))"]);
+    // Full width has no length to multiply: a rule of its own, not a calc over `none`, which is invalid.
+    expect(decl(':root[data-doc-width="full"] .note.doc-column', "max-width")).toEqual(["none"]);
+  });
+
+  it("never sets a minimum width on the column, so it cannot grow past the pane", () => {
+    for (const r of rules.filter((x) => x.selectors.some((s) => /^\.(note|markdown|md-editor)(\.doc-column)?$/.test(s)))) {
+      expect([r.selectors, r.decls.has("min-width")]).toEqual([r.selectors, false]);
+    }
+  });
+
+  it("has one rule for the zoom label, shared by the canvases and the document zoom control", () => {
+    const own = rules.filter((r) => r.selectors.includes(".canvas-zoom"));
+    expect(own).toHaveLength(1);
+    expect(own[0].decls.get("min-width")).toBe("3rem");
+    expect(own[0].decls.get("text-align")).toBe("center");
+  });
+});

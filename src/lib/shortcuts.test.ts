@@ -344,9 +344,9 @@ describe("conflicts", () => {
 
   it("sees one key behind two spellings of punctuation, so Mod+Shift+Plus clashes with zoom in", () => {
     for (const spelling of ["Mod+Shift+Plus", "Mod+Plus", "Mod+Shift+=", "Mod+="]) {
-      expect(S.conflicts(spelling, "note.new"), spelling).toEqual([{ kind: "app", with: "Zoom in", refuse: true }]);
+      expect(S.conflicts(spelling, "note.new"), spelling).toEqual([{ kind: "app", with: "Zoom in (document or window)", refuse: true }]);
     }
-    expect(S.conflicts("Mod+Shift+_", "note.new")).toEqual([{ kind: "app", with: "Zoom out", refuse: true }]);
+    expect(S.conflicts("Mod+Shift+_", "note.new")).toEqual([{ kind: "app", with: "Zoom out (document or window)", refuse: true }]);
     // Shift stays significant on a letter.
     expect(S.conflicts("Mod+Shift+G", "note.new")).toEqual([]);
   });

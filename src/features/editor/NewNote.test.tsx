@@ -87,6 +87,22 @@ describe("a new note whose Save is still running", () => {
     expect(tabUpdates[tabUpdates.length - 1]).toMatchObject({ kind: "note", ref: "d:1", mode: "live" });
   });
 
+  it("hands the zoom set on the new note to the saved note (DOC-ZOOM)", async () => {
+    const { setDocZoomOf, docZoomOf } = await import("../../lib/docZoom");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tab = { id: "t9", kind: "new-note", title: "New note", init: { domain: "d" } } as never;
+    setDocZoomOf(tab, 1.5);
+    await act(async () => root.render(<QueryClientProvider client={client}><NewNote tab={tab} /></QueryClientProvider>));
+    await settle();
+    await type(host.querySelector<HTMLInputElement>("input.title-input")!, "Plan");
+    await type(host.querySelector("textarea")!, "A summary sentence.");
+    await act(async () => { host.querySelector<HTMLButtonElement>("button.primary")!.click(); });
+    await settle();
+    await act(async () => { release!(); });
+    await settle();
+    expect(docZoomOf({ id: "t9", kind: "note", ref: "d:1" })).toBe(1.5);
+  });
+
   it("writes no draft of the note when nothing was typed after Save", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const tab = { id: "t9", kind: "new-note", title: "New note", init: { domain: "d" } } as never;

@@ -15,6 +15,14 @@ describe("the scrolling window", () => {
     expect(firstRowAt(0, 0, 600)).toBe(0);
   });
 
+  it("takes the row height of the document zoom, so the same scroll position means another row (DOC-ZOOM)", () => {
+    expect(spaceHeight(100, 40)).toBe(4000);
+    expect(spaceHeight(10_000_000, 40)).toBe(MAX_SPACE);
+    expect(firstRowAt(40 * 250 + 7, 1000, 600, 40)).toBe(250);
+    expect(scrollFor(250, 1000, 600, 40)).toBe(250 * 40);
+    expect(firstRowAt(ROW * 250, 1000, 600, 10)).toBe(500);
+  });
+
   it("maps by proportion once the rows are too many, and can reach the first and the last row", () => {
     const rows = 5_000_000, view = 600;
     expect(firstRowAt(0, rows, view)).toBe(0);
