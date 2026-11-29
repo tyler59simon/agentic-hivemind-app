@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // DOCOS-1A: Export to PDF from a Markdown page's menu or the palette's print intent. The page is drawn for print in
 // `.print-root` by PrintHost, Rust is asked to save it, and the copy is gone afterwards. Only Markdown pages offer it.
-// DOCOS-1E: Export to HTML and Word read the same drawn copy, save through Save As, and list what they left out.
+// DOCOS-1E: Export to HTML and Word read the same drawn copy, save through Save As, and list what they left out. Print
+// opens the print dialog on the same drawn copy and keeps it until the user is back in the page.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -16,7 +17,8 @@ Object.defineProperty(HTMLImageElement.prototype, "complete", { get: () => true,
 const files = new Map<string, string>();
 type Saved = { notebook: string; path: string };
 const exports = vi.hoisted(() => ({ asked: [] as string[], answer: null as Saved | null | Error, printRoot: [] as number[], pictures: [] as (string | null)[][], hold: null as Promise<void> | null,
-  saved: [] as { name: string; bytes: Uint8Array }[], inlined: [] as string[], inlinedFor: [] as unknown[], unreadable: new Set<string>() }));
+  saved: [] as { name: string; bytes: Uint8Array }[], inlined: [] as string[], inlinedFor: [] as unknown[], unreadable: new Set<string>(),
+  printed: [] as number[], printFails: null as Error | null }));
 const grants = vi.hoisted(() => ({ wait: null as Promise<void> | null }));
 const toasts = vi.hoisted(() => [] as { text: string; kind?: string }[]);
 vi.mock("../../ui/toast", () => ({ toast: (text: string, kind?: string) => { toasts.push({ text, kind }); }, Toasts: () => null }));
@@ -40,6 +42,11 @@ vi.mock("@tauri-apps/api/core", () => ({
         exports.inlinedFor.push(a.page);
         if (exports.unreadable.has(path)) throw new Error(`${path} is not a picture Hivemind can inline`);
         return new Uint8Array([1, 2, 3]);
+      case "page_print":
+        // How many pages the webview shows for print while the print dialog opens.
+        exports.printed.push(document.querySelectorAll(".print-root .page-view").length);
+        if (exports.printFails) throw exports.printFails;
+        return null;
       case "page_export_pdf":
         exports.asked.push(a.suggested as string);
         // How many pages the webview shows for print while Rust prints it.
@@ -365,5 +372,112 @@ describe("Export to HTML and Word", () => {
     expect(exports.saved.map((f) => f.name)).toEqual(["Plan.docx"]);
     expect(new TextDecoder().decode(exports.saved[0].bytes.slice(0, 2))).toBe("PK");
     expect(dialog()).toBeNull();
+  });
+});
+
+describe("Print", () => {
+  const printRoot = () => document.querySelector(".print-root");
+
+  beforeEach(() => {
+    files.clear();
+    exports.asked.length = 0; exports.printed.length = 0; exports.printRoot.length = 0; exports.printFails = null; exports.hold = null;
+    exports.answer = { notebook: "nb-1", path: "Plan.pdf" };
+    grants.wait = null;
+    client.current = new QueryClient();
+    usePrintJob.setState({ job: null });
+    toasts.length = 0;
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
+    useApp.setState({ route: { page: "notes" }, back: [] });
+    docs.useDocuments.setState({ docs: {}, refs: {} });
+    usePrintIntent.setState({ tabId: null, kind: "pdf" });
+    stop = startDocumentSync();
+  });
+  afterEach(async () => {
+    await act(async () => root?.unmount());
+    await act(async () => host?.unmount());
+    root = null; host = null;
+    document.body.innerHTML = "";
+    stop();
+  });
+
+  it("the page's menu draws the page, opens the print dialog on it, and keeps it until the user is back in the page", async () => {
+    files.set("Plan.md", "# Plan\n\nSome *text*.\n");
+    await open("Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Print…"));
+    await until(() => exports.printed.length, "the print dialog");
+    expect(exports.printed).toEqual([1]);
+    // The dialog is up and nothing was saved, so there is no toast, but the preview can still redraw from the copy.
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(printRoot()).not.toBeNull();
+    expect(usePrintJob.getState().job).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new Event("pointerdown")); });
+    await until(() => !printRoot(), "the end of the print");
+    expect(usePrintJob.getState().job).toBeNull();
+    expect(toasts).toEqual([]);
+    expect(exports.asked).toEqual([]);
+  });
+
+  it("a key press in the page also ends the wait", async () => {
+    files.set("Plan.md", "# Plan\n");
+    await open("Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Print…"));
+    await until(() => exports.printed.length, "the print dialog");
+    await act(async () => { window.dispatchEvent(new Event("keydown")); });
+    await until(() => !printRoot(), "the end of the print");
+  });
+
+  it("a refusal from the print dialog shows as an error and removes the copy", async () => {
+    files.set("Plan.md", "# Plan\n");
+    exports.printFails = new Error("This WebView2 runtime cannot show the print dialog; update Microsoft Edge WebView2 and try again");
+    await open("Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Print…"));
+    await until(() => toasts.length, "the error");
+    expect(toasts).toEqual([{ text: "This WebView2 runtime cannot show the print dialog; update Microsoft Edge WebView2 and try again", kind: "error" }]);
+    await until(() => !printRoot(), "the end of the print");
+    expect(usePrintJob.getState().job).toBeNull();
+  });
+
+  it("the palette's print intent prints the tab it names", async () => {
+    files.set("Notes/Daily.markdown", "Today\n");
+    const { tab } = await open("Notes/Daily.markdown");
+    await act(async () => { usePrintIntent.getState().request(tab.id, "print"); });
+    await until(() => exports.printed.length, "the print dialog");
+    expect(exports.printed).toEqual([1]);
+    expect(usePrintIntent.getState().tabId).toBeNull();
+  });
+
+  it("an export started while the print dialog is open replaces the waiting copy instead of being refused", async () => {
+    files.set("Plan.md", "# Plan\n");
+    await open("Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Print…"));
+    await until(() => exports.printed.length, "the print dialog");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Export to PDF…"));
+    await until(() => toasts.length, "the toast");
+    expect(toasts).toEqual([{ text: "Saved Plan.pdf", kind: undefined }]);
+    // One copy was drawn for the PDF, not two, and the ended print did not take the new job's copy away.
+    expect(exports.printRoot).toEqual([1]);
+    await until(() => !printRoot(), "the end of the export");
+  });
+
+  it("is offered only for Markdown pages", async () => {
+    files.set("notes.txt", "plain\n");
+    await open("notes.txt");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    expect(item("Copy path")).not.toBeNull();
+    expect(item("Print…")).toBeNull();
+  });
+
+  it("is not offered for a rich page", async () => {
+    const hello = { type: "paragraph", content: [{ type: "text", text: "Hello" }] };
+    files.set("Plan.hmdoc", stringifyEnvelope({ schemaVersion: 1, format: "hivemind-rich", meta: { title: "Plan" }, content: { type: "doc", content: [hello] } } as never));
+    await open("Plan.hmdoc", undefined, ".rich-doc");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    expect(item("Export to Word…")).not.toBeNull();
+    expect(item("Print…")).toBeNull();
   });
 });

@@ -1,8 +1,9 @@
-// Export of one page to PDF (DOCOS-1A), HTML or Word (DOCOS-1E). The page is drawn once more in its Reading view inside
+// Export of one page to PDF (DOCOS-1A), HTML or Word, or printing it (DOCOS-1E). The page is drawn once more in its Reading view inside
 // `.print-root`, a container that is hidden on screen and is the only thing the print rules in App.css show. When
 // everything in it has drawn, the export reads the drawn page: for PDF Rust asks where to save and has the webview print
 // itself (`page_export_pdf`); HTML and Word build a file from the DOM (`exportHtml.ts`, `exportDocx.ts`) and save it
-// with `saveBytesAs`. One export runs at a time, drawn by `PrintHost` beside the shell, so a second export cannot add
+// with `saveBytesAs`; printing opens the system print dialog (`page_print`) and keeps the drawn page until the user is
+// back in the app. One export runs at a time, drawn by `PrintHost` beside the shell, so a second export cannot add
 // its page to the first one's PDF and switching tabs does not take the copy away (Codex review of f38e4c3, P1 and P2).
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
@@ -11,7 +12,7 @@ import { create } from "zustand";
 import { treeQuery } from "../../documents/io";
 import type { FileRef } from "../../documents/keys";
 import { classify } from "../../lib/errors";
-import { exportPagePdf, inlineImage, isLoose, saveBytesAs } from "../../lib/opens";
+import { exportPagePdf, inlineImage, isLoose, printPage, saveBytesAs } from "../../lib/opens";
 import { fileName, pageTitle } from "../../lib/notebooks";
 import { toast } from "../../ui/toast";
 import type { EmbedPage } from "../editor/rich/context";
@@ -22,9 +23,9 @@ import { decodePicture, snapshotSvg } from "./exportImages";
 import { ExportedReport, useExportReport } from "./exportReport";
 import { PageView, type Follow, type Pictures } from "./PageView";
 
-/** What an export makes. */
-export type ExportKind = "pdf" | "html" | "docx";
-const KIND_NAME: Record<ExportKind, string> = { pdf: "PDF", html: "HTML", docx: "Word" };
+/** What an export makes, or "print" for the print dialog. */
+export type ExportKind = "pdf" | "html" | "docx" | "print";
+const KIND_NAME: Record<ExportKind, string> = { pdf: "PDF", html: "HTML", docx: "Word", print: "print" };
 
 /** The tab the palette asked to export, and as what; the tab itself starts the export, since only it has the page's
  *  pictures and embeds. */
@@ -46,12 +47,36 @@ export interface PrintJob {
 let jobs = 0;
 export const usePrintJob = create<{ job: (PrintJob & { id: number }) | null }>(() => ({ job: null }));
 
-/** What the export that is running makes, for the message to a second request. */
-export const runningKind = () => KIND_NAME[usePrintJob.getState().job?.kind ?? "pdf"];
+/** What the job that is running is doing, for the message to a second request. */
+export const runningJob = () => {
+  const kind = usePrintJob.getState().job?.kind ?? "pdf";
+  return kind === "print" ? "printed" : `exported to ${KIND_NAME[kind]}`;
+};
 
-/** Start exporting `job`; false while another export is still running. */
+/** Ends the wait of a print job that has opened its dialog, or null when none is waiting. */
+let letGo: (() => void) | null = null;
+
+/** Resolve when the user is back in the page: while the print dialog is open the page gets no pointer or key input. The
+ *  browser print preview redraws from the page whenever a setting changes, so the drawn copy stays until then. A new job
+ *  also ends the wait. */
+function untilBackInPage(): Promise<void> {
+  return new Promise((resolve) => {
+    const events = ["pointerdown", "keydown"] as const;
+    const end = () => {
+      for (const e of events) window.removeEventListener(e, end, true);
+      letGo = null;
+      resolve();
+    };
+    for (const e of events) window.addEventListener(e, end, true);
+    letGo = end;
+  });
+}
+
+/** Start exporting `job`; false while another export is still running. A print waiting for its dialog to close does not
+ *  count: it is let go and replaced. */
 export function startPrint(job: PrintJob): boolean {
-  if (usePrintJob.getState().job) return false;
+  if (usePrintJob.getState().job && !letGo) return false;
+  letGo?.();
   usePrintJob.setState({ job: { ...job, id: ++jobs } });
   return true;
 }
@@ -104,6 +129,11 @@ export const pdfName = (path: string) => exportName(path, "pdf");
 /** Make the file from the drawn page `root`, save it, and say what it could not carry over. `saved` is null when the
  *  user cancelled the save dialog. */
 async function exportDrawn(root: HTMLElement, job: PrintJob): Promise<{ saved: FileRef | null; report: string[] }> {
+  if (job.kind === "print") {
+    await printPage();
+    await untilBackInPage();
+    return { saved: null, report: [] };
+  }
   if (job.kind === "pdf") return { saved: await exportPagePdf(pdfName(job.path)), report: [] };
   const image = (path: string) => inlineImage(job.notebook, path, job.path);
   const title = pageTitle(job.path);
@@ -154,7 +184,7 @@ export function PrintHost() {
   const shown = useExportReport((s) => s.shown);
   return (
     <>
-      {job && <PrintPage key={job.id} {...job} onDone={() => usePrintJob.setState({ job: null })} />}
+      {job && <PrintPage key={job.id} {...job} onDone={() => usePrintJob.setState((s) => (s.job?.id === job.id ? { job: null } : s))} />}
       {shown && <ExportedReport {...shown} onClose={() => useExportReport.setState({ shown: null })} />}
     </>
   );

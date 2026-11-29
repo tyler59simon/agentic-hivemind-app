@@ -28,6 +28,9 @@ export const saveBytesAs = (bytes: Uint8Array, suggested: string) =>
 /** Export what the webview shows for print as a PDF where the user picks; how the webview names the saved file, or
  *  null when they cancelled (DOCOS-1A). */
 export const exportPagePdf = (suggested: string) => invoke<FileRef | null>("page_export_pdf", { suggested });
+/** Open the system's print dialog for what the webview shows for print; resolves when the dialog is up, not when the user
+ *  has printed (DOCOS-1E). */
+export const printPage = () => invoke<void>("page_print");
 /** A picture of `notebook` as raw bytes, for HTML and Word export (DOCOS-1E). `path` is as the page's pictures load it, from
  *  the grant's folder, and `page` is the page's own path, which names a file opened from outside any notebook. Rejects for
  *  a picture outside that folder, a hidden one, a type that is not a picture, or one over the size limit. */

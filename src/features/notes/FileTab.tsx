@@ -30,7 +30,7 @@ import { convertToRich, movePath, openPage, renamed, saveBothVersions, saveCopy,
 import { DeleteConfirm } from "./DeleteConfirm";
 import { forgetRecent } from "./opening";
 import { PageView } from "./PageView";
-import { runningKind, startPrint, usePrintIntent, type ExportKind } from "./printPage";
+import { runningJob, startPrint, usePrintIntent, type ExportKind } from "./printPage";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { useRichPage } from "./richPage";
 import { RICH_LIMIT } from "../editor/rich/context";
@@ -372,7 +372,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
   const rich = useRichPage({ ref, files, base: pictures.data, loose, follow, takesLink, linkStyle });
   const richStamp = useMemo(() => ({}), [pictures.data, files]); // eslint-disable-line react-hooks/exhaustive-deps
   const pictureFiles = useMemo(() => files.filter(isPicture), [files]);
-  // Export to PDF (DOCOS-1A), HTML or Word (DOCOS-1E): from the page actions menu, or from the palette through the print
+  // Export to PDF (DOCOS-1A), HTML or Word, or Print (DOCOS-1E): from the page actions menu, or from the palette through the print
   // intent. It starts once the page, its picture prefix and the notebook's files are known, so pictures are drawn rather
   // than left as placeholders (Codex review of f38e4c3, P2). A `.hmdoc` page exports to Word through its Markdown.
   const [wantPrint, setWantPrint] = useState<ExportKind | null>(null);
@@ -397,7 +397,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
     }
     const started = startPrint({ kind: wantPrint, notebook: ref.notebook, text, notes, tabId: tab.id, path: ref.path, onLink: follow,
       pictures: { base: pictures.data, folder: loose ? "" : folderOf(ref.path), files }, embed: loose ? undefined : rich.readEmbed });
-    if (!started) toast(`Another page is still being exported to ${runningKind()}`, "warn");
+    if (!started) toast(`Another page is still being ${runningJob()}`, "warn");
   }, [wantPrint, printReady]); // eslint-disable-line react-hooks/exhaustive-deps
   const remove = () => setDialog(
     <DeleteConfirm notebook={ref.notebook} path={ref.path} section={false}
@@ -507,6 +507,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
                   {markdown && item("Export to PDF…", () => setWantPrint("pdf"))}
                   {markdown && item("Export to HTML…", () => setWantPrint("html"))}
                   {(markdown || richDoc) && item("Export to Word…", () => setWantPrint("docx"))}
+                  {markdown && item("Print…", () => setWantPrint("print"))}
                   {paper}
                   {!loose && item("Delete page…", remove, "danger-text")}
                 </>

@@ -119,7 +119,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "macro-play", label: "Macro: play the last one", detail: format("editor.macro-play"), run: () => { close(); void playMacro(editor as unknown as Target, macro.steps, 1); editor.focus(); } },
       { key: "macro-end", label: "Macro: play to the end of the file", run: () => { close(); void playMacro(editor as unknown as Target, macro.steps, "end"); editor.focus(); } },
     ] : [];
-    // Export to PDF (DOCOS-1A), HTML and Word (DOCOS-1E) when a Markdown page is the tab on screen, or Word for a rich page;
+    // Export to PDF (DOCOS-1A), HTML and Word, and Print page (DOCOS-1E) when a Markdown page is the tab on screen, or Word for a rich page;
     // the tab runs it.
     const pageOnScreen = tab?.kind === "file" && !!tab.file && isMarkdown(tab.file.path) && railHere;
     const richOnScreen = tab?.kind === "file" && !!tab.file && isRichDoc(tab.file.path) && railHere;
@@ -128,6 +128,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       power.push({ key: "export-html", label: "Export to HTML…", run: () => { close(); usePrintIntent.getState().request(tab.id, "html"); } });
     }
     if (pageOnScreen || richOnScreen) power.push({ key: "export-docx", label: "Export to Word…", run: () => { close(); usePrintIntent.getState().request(tab.id, "docx"); } });
+    if (pageOnScreen) power.push({ key: "print", label: "Print page", run: () => { close(); usePrintIntent.getState().request(tab.id, "print"); } });
     const all: Entry[] = [
       { key: "go", label: "Go to note…", detail: format("palette.notes"), run: () => app.setPalette("notes") },
       { key: "new", label: "New note", detail: format("note.new"), run: () => { close(); ws.openTab({ kind: "new-note" }); } },

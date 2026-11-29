@@ -2,7 +2,7 @@
 // DOCOS-1A: what Export to PDF waits for before it prints, and the name it suggests. The print rules are checked in
 // print.css.test.ts.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pdfName, stillDrawing, whenRendered } from "./printPage";
+import { pdfName, runningJob, startPrint, stillDrawing, usePrintJob, whenRendered, type PrintJob } from "./printPage";
 
 const box = (html: string) => {
   const el = document.createElement("div");
@@ -62,5 +62,19 @@ describe("pdfName", () => {
     expect(pdfName("Plan.md")).toBe("Plan.pdf");
     expect(pdfName("Notes/Daily.MARKDOWN")).toBe("Daily.pdf");
     expect(pdfName("a.b.md")).toBe("a.b.pdf");
+  });
+});
+
+describe("one job at a time", () => {
+  const job = (kind: PrintJob["kind"]): PrintJob => ({ kind, notebook: "nb", text: "", tabId: "t", path: "a.md", onLink: () => {} });
+  afterEach(() => { usePrintJob.setState({ job: null }); });
+
+  it("refuses a second job while one is drawing or saving, and names it", () => {
+    expect(startPrint(job("print"))).toBe(true);
+    expect(runningJob()).toBe("printed");
+    expect(startPrint(job("pdf"))).toBe(false);
+    usePrintJob.setState({ job: null });
+    expect(startPrint(job("docx"))).toBe(true);
+    expect(runningJob()).toBe("exported to Word");
   });
 });

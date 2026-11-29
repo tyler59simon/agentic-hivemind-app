@@ -123,6 +123,32 @@ describe("the command palette", () => {
     expect(usePrintIntent.getState()).toMatchObject({ tabId: "tab-1", kind: "docx" });
   });
 
+  it("offers Print page for a Markdown page, and asks that tab to print (DOCOS-1E)", async () => {
+    usePrintIntent.setState({ tabId: null, kind: "pdf" });
+    useApp.setState({ route: { page: "notes" } });
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path: "a.md" }, mode: "reading" }], active: "tab-1" }] });
+    await open("Print page");
+    expect(labels()).toEqual(["Print page"]);
+    await act(async () => { document.querySelector<HTMLButtonElement>(".palette li button")!.click(); });
+    expect(usePrintIntent.getState()).toMatchObject({ tabId: "tab-1", kind: "print" });
+    expect(document.querySelector(".palette")).toBeNull();
+  });
+
+  it("does not offer Print page for a rich page, a text file, or away from the Notes page", async () => {
+    useApp.setState({ route: { page: "notes" } });
+    for (const path of ["a.hmdoc", "a.txt"]) {
+      useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path }, mode: "source" }], active: "tab-1" }] });
+      await open("Print page");
+      expect(labels()).not.toContain("Print page");
+      await act(async () => root?.unmount());
+      root = null;
+    }
+    useApp.setState({ route: { page: "home" } });
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path: "a.md" }, mode: "reading" }], active: "tab-1" }] });
+    await open("Print page");
+    expect(labels()).not.toContain("Print page");
+  });
+
   it("offers only Export to Word for a rich page", async () => {
     useApp.setState({ route: { page: "notes" } });
     useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path: "a.hmdoc" }, mode: "live" }], active: "tab-1" }] });

@@ -379,6 +379,14 @@ pub async fn page_export_pdf(app: AppHandle, webview: tauri::Webview, suggested:
     .await
 }
 
+/// Open the system's print dialog for the calling webview (DOCOS-1E). The webview has already drawn the page into
+/// `.print-root`. Returns once the dialog is up; the webview keeps the page drawn until the user is back in the app.
+#[tauri::command]
+pub async fn page_print(webview: tauri::Webview) -> Result<(), String> {
+    use crate::platform::print::{Native, PrintBackend};
+    blocking(move || Native.show_print_ui(&webview)).await
+}
+
 /// The PDF the webview printed, refused before it is read when it is over the save limit (Codex review of f38e4c3, P3).
 fn read_printed(path: &Path) -> Result<Vec<u8>, String> {
     let unreadable = |e: std::io::Error| format!("Hivemind could not read the PDF it printed: {e}");

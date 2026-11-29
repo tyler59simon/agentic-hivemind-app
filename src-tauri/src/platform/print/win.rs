@@ -1,8 +1,10 @@
-//! Windows: WebView2 `PrintToPdf`, which needs `ICoreWebView2_7` (WebView2 runtime 1.0.1020 or later).
+//! Windows: WebView2 `PrintToPdf`, which needs `ICoreWebView2_7` (WebView2 runtime 1.0.1020 or later), and `ShowPrintUI`,
+//! which needs `ICoreWebView2_16` (runtime 1.0.1245 or later).
 use super::{Done, PdfOptions};
 use std::path::Path;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2_7, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT,
+    ICoreWebView2_16, ICoreWebView2_7, ICoreWebView2Environment6, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE,
+    COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT,
 };
 use webview2_com::PrintToPdfCompletedHandler;
 use windows::core::{Interface, HSTRING};
@@ -45,4 +47,19 @@ fn print(platform: &tauri::webview::PlatformWebview, out: &Path, options: &PdfOp
         webview.PrintToPdf(&HSTRING::from(out), &settings, &handler).map_err(failed)?;
     }
     Ok(())
+}
+
+/// Open the browser print preview on the main thread, which honours the page's `@media print` rules. `ShowPrintUI` returns
+/// as soon as the dialog is up, so `done` hears that, not the print.
+pub(super) fn show(platform: tauri::webview::PlatformWebview, done: Done) {
+    let failed = |e: windows::core::Error| format!("WebView2 could not open the print dialog: {}", e.message());
+    let too_old = |_| "This WebView2 runtime cannot show the print dialog; update Microsoft Edge WebView2 and try again".to_string();
+    // SAFETY: plain COM calls on the main thread that owns the webview, which is where `with_webview` runs this.
+    let shown = unsafe {
+        platform.controller().CoreWebView2().map_err(failed).and_then(|core| {
+            let webview: ICoreWebView2_16 = core.cast().map_err(too_old)?;
+            webview.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER).map_err(failed)
+        })
+    };
+    let _ = done.send(shown);
 }

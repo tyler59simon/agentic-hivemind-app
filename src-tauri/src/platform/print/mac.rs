@@ -1,6 +1,7 @@
 //! macOS: the WKWebView's own print operation, told to save to a file and show no panels. `createPDF` is not used
 //! because it makes one tall page with no page breaks. Compiled by the macOS workflow but not yet run on a Mac
-//! (backlog PRINT-MAC).
+//! (backlog PRINT-MAC). The print panel (DOCOS-1E) uses the same operation with its panels shown, and is not yet run on a
+//! Mac either.
 use super::{Done, PdfOptions};
 use objc2::AnyThread;
 use objc2::runtime::AnyObject;
@@ -52,4 +53,22 @@ fn print(platform: &tauri::webview::PlatformWebview, out: &Path, options: &PdfOp
         view.setFrame(webview.bounds());
     }
     if operation.runOperation() { Ok(()) } else { Err("macOS could not write the PDF".into()) }
+}
+
+/// Show the print panel on the main thread. `done` hears Ok just before the panel's modal run, which returns only when the
+/// user has printed or cancelled, so the caller is not left waiting on the user.
+pub(super) fn show(platform: tauri::webview::PlatformWebview, done: Done) {
+    // SAFETY: `inner` is the window's WKWebView, alive for this call, which runs on the main thread.
+    let webview: &WKWebView = unsafe { &*platform.inner().cast() };
+    let info = NSPrintInfo::init(NSPrintInfo::alloc());
+    info.setHorizontalPagination(NSPrintingPaginationMode::Fit);
+    info.setVerticalPagination(NSPrintingPaginationMode::Automatic);
+    // SAFETY: the print info is fully set up and the webview is on the main thread.
+    let operation = unsafe { webview.printOperationWithPrintInfo(&info) };
+    // WebKit prints blank pages when the operation's view has no frame.
+    if let Some(view) = operation.view() {
+        view.setFrame(webview.bounds());
+    }
+    let _ = done.send(Ok(()));
+    operation.runOperation();
 }
