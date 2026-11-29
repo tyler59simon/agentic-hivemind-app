@@ -56,20 +56,35 @@ const theme = EditorView.theme({
   ".cm-panels": { background: "var(--bg-alt)", color: "var(--fg)" },
 });
 
-/** `[[` completes note titles; picking one closes the link. */
-function wikilinkSource(titles: () => string[]) {
+/** A page `[[` can complete to, with the whole link that replaces the typed `[[` (NS-9A). */
+export interface PageLink { label: string; detail?: string; text: string }
+
+/** `[[` completes note titles; picking one closes the link. A vault's link style (`pageLinks`) writes each link whole, as the
+ *  vault does: `[[path]]`, or a Markdown link in place of the typed `[[`. */
+function wikilinkSource(titles: () => string[], pageLinks: () => PageLink[] | undefined) {
   return (ctx: CompletionContext) => {
     const before = ctx.matchBefore(/\[\[[^\]|#\n]*$/);
     if (!before) return null;
     const from = before.from + 2;
-    const options: Completion[] = titles().map((title) => ({
-      label: title,
-      type: "text",
-      apply: (view, _c, start, end) => {
-        const closed = view.state.sliceDoc(end, end + 2) === "]]";
-        view.dispatch({ changes: { from: start, to: closed ? end + 2 : end, insert: `${title}]]` }, selection: { anchor: start + title.length + 2 } });
-      },
-    }));
+    const styled = pageLinks();
+    const options: Completion[] = styled
+      ? styled.map(({ label, detail, text }) => ({
+        label,
+        detail,
+        type: "text",
+        apply: (view, _c, start, end) => {
+          const closed = view.state.sliceDoc(end, end + 2) === "]]";
+          view.dispatch({ changes: { from: start - 2, to: closed ? end + 2 : end, insert: text }, selection: { anchor: start - 2 + text.length } });
+        },
+      }))
+      : titles().map((title) => ({
+        label: title,
+        type: "text",
+        apply: (view, _c, start, end) => {
+          const closed = view.state.sliceDoc(end, end + 2) === "]]";
+          view.dispatch({ changes: { from: start, to: closed ? end + 2 : end, insert: `${title}]]` }, selection: { anchor: start + title.length + 2 } });
+        },
+      }));
     return { from, options, validFor: /^[^\]|#\n]*$/ };
   };
 }
@@ -86,6 +101,8 @@ export interface CodeEditorProps {
   onChange: (text: string) => void;
   onSave: () => void;
   titles: () => string[];
+  /** A vault notebook's page links for `[[` completion, in the vault's link style (NS-9A). Without it completion writes `[[title]]`. */
+  pageLinks?: () => PageLink[];
   onOpenLink: (target: string, split: boolean) => void;
   reveal?: { line: number; col?: number; at: number } | null;
   placeholder?: string;
@@ -190,7 +207,7 @@ export function editorExtensions(
       rich ? richLanguage() : markdown({ base: markdownLanguage }),
       syntaxHighlighting(editorHighlight),
       highlightSelectionMatches(),
-      autocompletion({ override: [wikilinkSource(() => latest.current.titles()), ...(rich ? [slashSource] : [])], icons: false }),
+      autocompletion({ override: [wikilinkSource(() => latest.current.titles(), () => latest.current.pageLinks?.()), ...(rich ? [slashSource] : [])], icons: false }),
     ]
     : [
       isFileTab

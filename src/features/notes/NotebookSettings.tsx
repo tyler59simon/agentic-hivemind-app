@@ -5,7 +5,7 @@ import { useFolderPolicyEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { domains, type Visibility } from "../../lib/lm";
 import { dailyPatch, type StoredDaily } from "./daily";
-import { metaQuery, removeNotebook, renameNotebook, setNotebookMeta, type Notebook, type NotebookMeta } from "../../lib/notebooks";
+import { metaQuery, removeNotebook, renameNotebook, setNotebookMeta, vaultQuery, type Notebook, type NotebookMeta, type VaultInfo } from "../../lib/notebooks";
 import { indexRebuild, statusQuery } from "../../lib/noteindex";
 import { useApp } from "../../store";
 import { Modal } from "../../ui/Modal";
@@ -76,6 +76,28 @@ export function DailyFields({ value, onChange }: { value: StoredDaily; onChange:
   );
 }
 
+const ATTACHMENT_PLACES: Record<string, string> = { "/": "the notebook's root folder", ".": "the page's own folder", "./": "the page's own folder" };
+
+/** What Hivemind read from an Obsidian vault's `.obsidian` folder (NS-9A). Read-only: Hivemind never changes those files, and an
+ *  attachments folder set above wins over the vault's. */
+export function VaultFields({ info }: { info: VaultInfo }) {
+  const place = ATTACHMENT_PLACES[info.attachmentFolderPath];
+  const found = (yes: boolean) => (yes ? "found" : "not found");
+  return (
+    <fieldset className="field vault-fields">
+      <legend>Read from Obsidian</legend>
+      <ul className="plain-list">
+        <li>Attachment folder: {place ? place : <code>{info.attachmentFolderPath}</code>}</li>
+        <li>New links: {info.useMarkdownLinks ? "Markdown links" : "wiki links"}, {info.newLinkFormat} path</li>
+        <li>Update links when a page moves: {info.alwaysUpdateLinks ? "always" : "ask first"}</li>
+        <li>Daily notes settings: {found(info.dailyNotes)}</li>
+        <li>Templates settings: {found(info.templates)}</li>
+      </ul>
+      <p className="muted small">This folder is an Obsidian vault. Hivemind follows these settings and never writes to <code>.obsidian</code>. Change them in Obsidian.</p>
+    </fieldset>
+  );
+}
+
 /** Close every tab of a notebook, dropping their documents and drafts. */
 function closeNotebookTabs(id: string) {
   const ws = useWorkspace.getState();
@@ -91,6 +113,7 @@ function closeNotebookTabs(id: string) {
 export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; onClose: () => void }) {
   const client = useQueryClient();
   const meta = useQuery(metaQuery(notebook.id));
+  const vault = useQuery(vaultQuery(notebook.id));
   // Agent reach needs Living Memory's folder policy, not only notebook pages (Codex review of 32fee20, C1).
   const docs = useFolderPolicyEnabled();
   const known = useQuery({ queryKey: ["domains"], queryFn: domains, enabled: docs });
@@ -183,6 +206,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
         {field("inbox", "Inbox page", "Inbox.md")}
         <DailyFields value={dailyForm ?? storedDaily} onChange={setDailyForm} />
         <p className="muted small">These are kept in <code>.hivemind/notebook.json</code> inside the notebook, so they travel with the folder.</p>
+        {vault.data?.vault && <VaultFields info={vault.data} />}
         <IndexFields notebook={notebook} />
         {docs ? (
           <>

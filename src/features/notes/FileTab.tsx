@@ -6,7 +6,7 @@ import { isUnsaved, mergeable, type DocState } from "../../documents/session";
 import { classify } from "../../lib/errors";
 import { baseName, fileManager, joinPath, parentFolder } from "../../lib/platform";
 import { treeQuery } from "../../documents/io";
-import { fileName, folderOf, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle, revealFile, type Notebook } from "../../lib/notebooks";
+import { fileName, folderOf, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle, revealFile, vaultQuery, type Notebook } from "../../lib/notebooks";
 import { assetBase, isLoose, recentQuery, recentRef } from "../../lib/opens";
 import { useWhitePaper } from "../../lib/paper";
 import { announce } from "../../ui/announce";
@@ -25,6 +25,7 @@ import { DocumentHeader, HISTORY_MODE as HISTORY, MARKDOWN_MODES } from "../edit
 import { FileHistory } from "../history/FileHistory";
 import { PageMergeDialog } from "../editor/MergeDialog";
 import { useFollowLink } from "../links/follow";
+import { linkStyleOf, linkTo } from "../links/linkStyle";
 import { convertToRich, movePath, openPage, renamed, saveBothVersions, saveCopy, trashPath } from "./actions";
 import { DeleteConfirm } from "./DeleteConfirm";
 import { forgetRecent } from "./opening";
@@ -361,7 +362,13 @@ function TextFileTab({ tab }: { tab: Tab }) {
   }, [key, arriving]);
   // Live editing of a Markdown page (NS-3A).
   const files = pages;
-  const rich = useRichPage({ ref, files, base: pictures.data, loose, follow, takesLink });
+  // A vault notebook writes its links as the vault does (NS-9A); any other notebook keeps Hivemind's own.
+  const vault = useQuery({ ...vaultQuery(ref.notebook), enabled: markdown && !loose });
+  const linkStyle = useMemo(() => linkStyleOf(vault.data), [vault.data]);
+  const pageLinks = useMemo(() => (linkStyle
+    ? () => pages.filter((p) => isMarkdown(p) || isRichDoc(p)).map((p) => ({ label: pageTitle(p), detail: folderOf(p) || undefined, text: linkTo(linkStyle, p, ref.path, pages) }))
+    : undefined), [linkStyle, pages, ref.path]);
+  const rich = useRichPage({ ref, files, base: pictures.data, loose, follow, takesLink, linkStyle });
   const richStamp = useMemo(() => ({}), [pictures.data, files]); // eslint-disable-line react-hooks/exhaustive-deps
   const pictureFiles = useMemo(() => files.filter(isPicture), [files]);
   // Export to PDF (DOCOS-1A): from the page actions menu, or from the palette through the print intent. It starts once
@@ -563,7 +570,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
           <div className={`note file-editor${markdown ? " doc-column" : ""}`}>
             <CodeEditor key={key} doc={doc.text} docVersion={doc.version} follow language={markdown ? "markdown" : "text"} live={mode === "live"}
               readOnly={doc.status === "readOnly" || arriving} lineNumbers={!markdown} onChange={(text) => edit(key, text)} onSave={doSave}
-              titles={titles} onOpenLink={follow} reveal={reveal} placeholder={markdown ? "Start writing…" : undefined}
+              titles={titles} pageLinks={pageLinks} onOpenLink={follow} reveal={reveal} placeholder={markdown ? "Start writing…" : undefined}
               rich={markdown ? rich : undefined} richStamp={richStamp}
               power={{ id: tab.id, fileName: fileName(ref.path), language: tab.language, on: mode === "source" }} />
           </div>

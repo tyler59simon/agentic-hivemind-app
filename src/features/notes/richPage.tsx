@@ -7,10 +7,10 @@ import { attachBytes, attachDropped, readDoc } from "../../documents/io";
 import type { FileRef } from "../../documents/keys";
 import { keyOf, useDocuments } from "../../documents/store";
 import { classify } from "../../lib/errors";
-import { createFile, deleteFile, fileName, folderOf, isMarkdown, isNotebookPath, pageTitle, readFile, revealFile, saveFile } from "../../lib/notebooks";
+import { createFile, deleteFile, folderOf, isMarkdown, isNotebookPath, pageTitle, readFile, revealFile, saveFile } from "../../lib/notebooks";
 import { toast } from "../../ui/toast";
 import type { RichContext } from "../editor/rich/context";
-import { attachmentLink, relativePath } from "../editor/rich/parse";
+import { linkTo, type LinkStyle } from "../links/linkStyle";
 import { resolvePage } from "../links/resolve";
 import { openPage } from "./actions";
 import { PageView } from "./PageView";
@@ -29,14 +29,16 @@ export interface RichPage {
   follow: (target: string, split: boolean, from?: string) => void;
   /** Whether the page can take a link now (not read-only or loading). */
   takesLink: () => boolean;
+  /** The notebook's vault link style (NS-9A); none for a notebook that is not a vault. */
+  linkStyle?: LinkStyle | null;
 }
 
 export function useRichPage(page: RichPage): RichContext {
-  const { ref, files, base, loose, follow, takesLink } = page;
+  const { ref, files, base, loose, follow, takesLink, linkStyle } = page;
   return useMemo<RichContext>(() => {
     const folder = loose ? "" : folderOf(ref.path);
     /** The link to an attachment saved at `path` (from the notebook's root). */
-    const linkTo = (path: string) => attachmentLink(relativePath(folder, path), fileName(path));
+    const linkAttachment = (path: string) => linkTo(linkStyle ?? null, path, ref.path, files);
     const checked = () => { if (!takesLink()) throw new Error("this page cannot take a link now"); };
     return {
       pictureUrl: (src, wiki) => {
@@ -71,11 +73,11 @@ export function useRichPage(page: RichPage): RichContext {
       },
       attach: loose ? undefined : async (bytes, name) => {
         checked();
-        return linkTo(await attachBytes(ref.notebook, ref.path, name, bytes));
+        return linkAttachment(await attachBytes(ref.notebook, ref.path, name, bytes));
       },
       attachDropped: loose ? undefined : async (token, index) => {
         checked();
-        return linkTo(await attachDropped(token, index, ref.notebook, ref.path));
+        return linkAttachment(await attachDropped(token, index, ref.notebook, ref.path));
       },
       attachPath: loose ? undefined : async (bytes, name) => {
         checked();
@@ -96,5 +98,5 @@ export function useRichPage(page: RichPage): RichContext {
       },
       fail: (message) => toast(message, "error"),
     };
-  }, [ref, files, base, loose, follow, takesLink]);
+  }, [ref, files, base, loose, follow, takesLink, linkStyle]);
 }

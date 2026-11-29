@@ -12,7 +12,7 @@ import { NEW_DRAWIO_TEXT } from "../drawio/starter";
 import { NEW_MERMAID_TEXT } from "../mermaid/starter";
 import { NEW_SVG_TEXT } from "../svg/svg";
 import { newPageText } from "../hmdoc/envelope";
-import { planFor, useRewritePlan } from "../links/plan";
+import { planFor, updateAutomatically, useRewritePlan } from "../links/plan";
 import { createDocx } from "../../lib/docx";
 import { createPdfBytes } from "../../lib/pdf";
 import { discardDocxUnder, docxKey, unsavedDocxUnder, useDocxStore, waitDocxSaves } from "../docx/store";
@@ -224,7 +224,7 @@ export async function movePath(client: QueryClient, notebook: string, from: stri
     doneTo();
   }
   client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
-  if (plan) useRewritePlan.setState({ plan });
+  if (plan && !(await updateAutomatically(client, plan))) useRewritePlan.setState({ plan });
 }
 
 /** Save text as a new file the user picks (UTF-8, LF). A tab already showing that file takes the new text: it follows

@@ -43,9 +43,23 @@ export const notebookTree = (id: string) => invoke<Tree>("notebook_tree", { id }
 export const notebookMeta = (id: string) => invoke<NotebookMeta>("notebook_meta_get", { id });
 export const setNotebookMeta = (id: string, patch: NotebookMeta) => invoke<NotebookMeta>("notebook_meta_set", { id, patch });
 
-/** One of the two Obsidian settings files at a notebook's root, read-only (NS-7A): `daily-notes.json` or `templates.json`.
- *  Null when the notebook has none; Rust refuses any other name. */
-export const obsidianSetting = (notebook: string, name: "daily-notes.json" | "templates.json") => invoke<unknown | null>("obsidian_setting", { notebook, name });
+/** One of the Obsidian settings files at a notebook's root, read-only (NS-7A, NS-9A): `daily-notes.json`, `templates.json` or
+ *  `app.json`. Null when the notebook has none; Rust refuses any other name. */
+export const obsidianSetting = (notebook: string, name: "daily-notes.json" | "templates.json" | "app.json") => invoke<unknown | null>("obsidian_setting", { notebook, name });
+
+/** What a notebook takes from an Obsidian vault (NS-9A), read now by Rust. `vault` is false unless `.obsidian` is a real folder
+ *  at the root; the rest hold Obsidian's own values and defaults. `attachmentFolderPath` is `/`, `./`, `./sub` or a folder. */
+export interface VaultInfo {
+  vault: boolean;
+  attachmentFolderPath: string;
+  newLinkFormat: "shortest" | "relative" | "absolute";
+  useMarkdownLinks: boolean;
+  alwaysUpdateLinks: boolean;
+  /** Whether `daily-notes.json` and `templates.json` were found. */
+  dailyNotes: boolean;
+  templates: boolean;
+}
+export const notebookVaultInfo = (notebook: string) => invoke<VaultInfo>("notebook_vault_info", { notebook });
 
 export const readFile = (notebook: string, path: string) => invoke<Loaded>("file_read", { notebook, path });
 /** Read the file again, decoded as `encoding` (an encoding_rs name from the editable list) instead of the detected one. */
@@ -65,6 +79,8 @@ export const revealFile = (notebook: string, path: string | null, open = false) 
 export const notebooksQuery = () => ({ queryKey: ["notebooks"], queryFn: listNotebooks });
 export const treeQuery = (id: string) => ({ queryKey: ["notebook-tree", id], queryFn: () => notebookTree(id) });
 export const metaQuery = (id: string) => ({ queryKey: ["notebook-meta", id], queryFn: () => notebookMeta(id) });
+/** A notebook's vault settings, read once and kept like its sidecar. */
+export const vaultQuery = (id: string) => ({ queryKey: ["vault-info", id], queryFn: () => notebookVaultInfo(id) });
 
 /** Markdown pages get Reading, Live and Source modes; other text files only Source. */
 export const isMarkdown = (path: string) => /\.(md|markdown)$/i.test(path);

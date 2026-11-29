@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("../../lib/notebooks", async (original) => ({ ...(await original<typeof import("../../lib/notebooks")>()), ...files }));
 
 import type { RichContext } from "../editor/rich/context";
+import { attachBytes } from "../../documents/io";
 import { useRichPage, type RichPage } from "./richPage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -73,5 +74,18 @@ describe("the notebook of a rich page", () => {
 
   it("is absent for a loose file", async () => {
     expect((await richFor({ loose: true })).notebook).toBeUndefined();
+  });
+});
+
+// NS-9A: a pasted picture is linked as its vault links, and as before in a notebook that is not a vault.
+describe("the link to a pasted picture", () => {
+  it("is the Markdown link relative to the page without a vault style, and the vault's own with one", async () => {
+    vi.mocked(attachBytes).mockResolvedValue("assets/shot.png");
+    const bytes = new Uint8Array([1]);
+    const page = { ref: { notebook: "nb-1", path: "Plans/A.md" }, files: ["Plans/A.md", "assets/shot.png"] };
+    expect(await (await richFor(page)).attach!(bytes, "shot.png")).toBe("![shot.png](../assets/shot.png)");
+    expect(await (await richFor({ ...page, linkStyle: { markdown: false, format: "shortest" } })).attach!(bytes, "shot.png")).toBe("![[shot.png]]");
+    expect(await (await richFor({ ...page, linkStyle: { markdown: false, format: "absolute" } })).attach!(bytes, "shot.png")).toBe("![[assets/shot.png]]");
+    expect(await (await richFor({ ...page, linkStyle: { markdown: true, format: "relative" } })).attach!(bytes, "shot.png")).toBe("![shot.png](../assets/shot.png)");
   });
 });

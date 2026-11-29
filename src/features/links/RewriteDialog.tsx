@@ -2,14 +2,12 @@
 // them (NS-4A). A page changed meanwhile is skipped and listed, never written over.
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { refresh, unsavedUnder } from "../../documents/store";
-import { INDEX_KEY } from "../../lib/noteindex";
-import { readFile, saveFile, pageTitle } from "../../lib/notebooks";
+import { pageTitle } from "../../lib/notebooks";
 import { useNotebookTitle } from "../notes/notebookTitle";
 import { Modal } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
-import { useRewritePlan } from "./plan";
-import { applyPlan, type Applied, type Plan } from "./rewrite";
+import { applyNow, useRewritePlan } from "./plan";
+import type { Applied, Plan } from "./rewrite";
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
@@ -42,14 +40,7 @@ function Ask({ plan, onClose, onDone }: { plan: Plan; onClose: () => void; onDon
   const run = async () => {
     setBusy(true);
     try {
-      const result = await applyPlan(plan, {
-        // The history keeps the page as it was before the links changed (NS-5).
-        read: readFile, save: (notebook, path, text, pre, format) => saveFile(notebook, path, text, pre, format, false, "links"),
-        unsaved: (notebook, path) => unsavedUnder(notebook, path).length > 0,
-        written: (notebook, path) => { void refresh(notebook, [path]); },
-      });
-      client.invalidateQueries({ queryKey: [INDEX_KEY] });
-      onDone(result);
+      onDone(await applyNow(client, plan));
     } catch (e) {
       toast(String(e instanceof Error ? e.message : e), "error");
       setBusy(false);

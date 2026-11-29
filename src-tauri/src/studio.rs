@@ -297,17 +297,18 @@ pub async fn notebook_meta_set(state: State<'_, AppState>, id: String, patch: Va
     blocking(move || sidecar::write(&root, &fallback, &patch).map(|(merged, _)| merged)).await
 }
 
-/// The two files of an Obsidian vault's `.obsidian` folder that NS-7A reads for the daily notes and templates settings.
-/// Hivemind reads nothing else there (`inside` and `visible` keep every other hidden part out of reach).
-const OBSIDIAN_FILES: &[&str] = &["daily-notes.json", "templates.json"];
+/// The files of an Obsidian vault's `.obsidian` folder that Hivemind reads: the daily notes and templates settings (NS-7A)
+/// and `app.json` for the attachment and link settings (NS-9A). Hivemind reads nothing else there (`inside` and `visible`
+/// keep every other hidden part out of reach) and never writes there.
+const OBSIDIAN_FILES: &[&str] = &["daily-notes.json", "templates.json", "app.json"];
 const OBSIDIAN_MAX: u64 = 64 * 1024;
 
-/// `.obsidian/<name>` at the notebook's root as JSON, or None when there is no such file. Only the two files named in
+/// `.obsidian/<name>` at the notebook's root as JSON, or None when there is no such file. Only the files named in
 /// `OBSIDIAN_FILES` are read, each at most 64 KB, and nothing that goes through a link: the path is resolved as for a
 /// write, which refuses a link or junction on any part of it.
 fn read_obsidian_setting(root: &Path, name: &str) -> Result<Option<Value>, String> {
     if !OBSIDIAN_FILES.contains(&name) {
-        return Err(format!("Hivemind reads only .obsidian/daily-notes.json and .obsidian/templates.json, not \"{name}\""));
+        return Err(format!("Hivemind reads only .obsidian/daily-notes.json, .obsidian/templates.json and .obsidian/app.json, not \"{name}\""));
     }
     let rel = format!(".obsidian/{name}");
     let full = contain::resolve_inside(root, &rel, true)?;
@@ -326,11 +327,74 @@ fn read_obsidian_setting(root: &Path, name: &str) -> Result<Option<Value>, Strin
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map(Some).map_err(|_| format!("{rel} is not valid JSON"))
 }
 
-/// One of the Obsidian settings files of a folder notebook (NS-7A, read-only): `daily-notes.json` or `templates.json`.
+/// One of the Obsidian settings files of a folder notebook (NS-7A, read-only): `daily-notes.json`, `templates.json` or
+/// `app.json`.
 #[tauri::command]
 pub async fn obsidian_setting(state: State<'_, AppState>, notebook: String, name: String) -> Result<Option<Value>, String> {
     let (root, _) = root_of(&state, &notebook)?;
     blocking(move || read_obsidian_setting(&root, &name)).await
+}
+
+/// What a folder notebook takes from an Obsidian vault (NS-9A). A notebook is a vault when `<root>/.obsidian` is a real
+/// folder. The values are Obsidian's own, with its defaults where `app.json` is silent or damaged.
+#[derive(Serialize, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultInfo {
+    pub vault: bool,
+    /// `/` (the root), `./`, `./sub` or a folder, as `attach::folder_for` reads them.
+    pub attachment_folder_path: String,
+    /// `shortest`, `relative` or `absolute`.
+    pub new_link_format: String,
+    pub use_markdown_links: bool,
+    pub always_update_links: bool,
+    /// Whether `daily-notes.json` and `templates.json` were found and read.
+    pub daily_notes: bool,
+    pub templates: bool,
+}
+
+/// A link or junction named `.obsidian` is not a vault folder (and `read_obsidian_setting` would refuse it as well).
+fn is_vault(root: &Path) -> bool {
+    std::fs::symlink_metadata(root.join(".obsidian")).is_ok_and(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+}
+
+fn vault_info(root: &Path) -> VaultInfo {
+    if !is_vault(root) {
+        return VaultInfo::default();
+    }
+    let app = read_obsidian_setting(root, "app.json").ok().flatten();
+    let text = |key: &str| app.as_ref().and_then(|v| v.get(key)).and_then(Value::as_str);
+    let flag = |key: &str| app.as_ref().and_then(|v| v.get(key)).and_then(Value::as_bool).unwrap_or(false);
+    let found = |name: &str| matches!(read_obsidian_setting(root, name), Ok(Some(_)));
+    VaultInfo {
+        vault: true,
+        attachment_folder_path: text("attachmentFolderPath").map(str::trim).filter(|s| !s.is_empty()).unwrap_or("/").to_string(),
+        new_link_format: match text("newLinkFormat") {
+            Some(f @ ("relative" | "absolute")) => f,
+            _ => "shortest",
+        }
+        .to_string(),
+        use_markdown_links: flag("useMarkdownLinks"),
+        always_update_links: flag("alwaysUpdateLinks"),
+        daily_notes: found("daily-notes.json"),
+        templates: found("templates.json"),
+    }
+}
+
+/// The vault settings of a folder notebook, read now (NS-9A, read-only).
+#[tauri::command]
+pub async fn notebook_vault_info(state: State<'_, AppState>, notebook: String) -> Result<VaultInfo, String> {
+    let (root, _) = root_of(&state, &notebook)?;
+    blocking(move || Ok(vault_info(&root))).await
+}
+
+/// The attachments setting for `attach::folder_for`: the notebook's own, else a vault's `attachmentFolderPath`, else None
+/// (the default folder).
+fn attachment_setting(root: &Path, meta: &Value) -> Option<String> {
+    if let Some(own) = meta.get("attachments").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        return Some(own.to_string());
+    }
+    let vault = vault_info(root);
+    vault.vault.then_some(vault.attachment_folder_path)
 }
 
 /// The most text one append takes.
@@ -711,7 +775,7 @@ async fn attach_picture(state: &AppState, notebook: String, page: String, name: 
     let index = state.index.clone();
     blocking(move || {
         let meta = sidecar::read(&root, &fallback);
-        let rel = crate::attach::folder_for(meta.get("attachments").and_then(Value::as_str), &page)?;
+        let rel = crate::attach::folder_for(attachment_setting(&root, &meta).as_deref(), &page)?;
         let dir = if rel.is_empty() { root.clone() } else { inside(&root, &protected, &rel, true)? };
         std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the attachments folder {rel}: {e}"))?;
         // Checked again once it exists: a link put in its place meanwhile is refused before anything is written.
@@ -1202,18 +1266,19 @@ mod tests {
     }
 
     #[test]
-    fn the_obsidian_settings_read_reaches_only_the_two_files() {   // NS-7A
+    fn the_obsidian_settings_read_reaches_only_the_three_files() {   // NS-7A, NS-9A
         let base = temp_dir();
         let root = base.join("vault");
         std::fs::create_dir_all(root.join(".obsidian")).unwrap();
         std::fs::write(root.join(".obsidian/daily-notes.json"), "\u{feff}{\"folder\":\"Daily\",\"format\":\"YYYY/MM/DD\",\"template\":\"Templates/Day\"}").unwrap();
         std::fs::write(root.join(".obsidian/templates.json"), "{\"folder\":\"Templates\"}").unwrap();
-        std::fs::write(root.join(".obsidian/app.json"), "{\"secret\":true}").unwrap();
+        std::fs::write(root.join(".obsidian/app.json"), "\u{feff}{\"attachmentFolderPath\":\"assets\"}").unwrap();
         std::fs::write(root.join(".obsidian/workspace.json"), "{}").unwrap();
         assert_eq!(read_obsidian_setting(&root, "daily-notes.json").unwrap().unwrap()["format"], "YYYY/MM/DD");
         assert_eq!(read_obsidian_setting(&root, "templates.json").unwrap().unwrap()["folder"], "Templates");
+        assert_eq!(read_obsidian_setting(&root, "app.json").unwrap().unwrap()["attachmentFolderPath"], "assets");
         // Anything else under .obsidian, or elsewhere, is refused whatever it is called.
-        for refused in ["app.json", "workspace.json", "../daily-notes.json", "x/../daily-notes.json", "daily-notes.json.bak", "Daily-Notes.json", "daily-notes.json ", "", ".obsidian/templates.json", "plugins/x/data.json"] {
+        for refused in ["workspace.json", "App.json", "app.json.bak", "core-plugins.json", "../daily-notes.json", "x/../daily-notes.json", "daily-notes.json.bak", "Daily-Notes.json", "daily-notes.json ", "", ".obsidian/templates.json", "plugins/x/data.json"] {
             let why = read_obsidian_setting(&root, refused).unwrap_err();
             assert!(why.contains("reads only"), "{refused}: {why}");
         }
@@ -1250,6 +1315,93 @@ mod tests {
         if std::os::windows::fs::symlink_file(outside.join("daily-notes.json"), root.join(".obsidian/daily-notes.json")).is_ok() {
             assert!(read_obsidian_setting(&root, "daily-notes.json").is_err());
         }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// NS-9A: a notebook is a vault when `.obsidian` is a real folder; its values are Obsidian's, with its defaults.
+    #[test]
+    fn a_vault_is_found_by_its_obsidian_folder_and_read_with_obsidians_defaults() {
+        let base = temp_dir();
+        let (plain, vault) = (base.join("plain"), base.join("vault"));
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        assert_eq!(vault_info(&plain), VaultInfo::default());
+        assert!(!vault_info(&plain).vault);
+        // A vault with no app.json: the root for attachments, wiki links, shortest paths.
+        assert_eq!(vault_info(&vault), bare_defaults());
+        std::fs::write(
+            vault.join(".obsidian/app.json"),
+            "\u{feff}{\"attachmentFolderPath\":\"./assets\",\"newLinkFormat\":\"relative\",\"useMarkdownLinks\":true,\"alwaysUpdateLinks\":true,\"other\":1}",
+        )
+        .unwrap();
+        std::fs::write(vault.join(".obsidian/daily-notes.json"), "{}").unwrap();
+        let info = vault_info(&vault);
+        assert_eq!(info, VaultInfo {
+            vault: true, attachment_folder_path: "./assets".into(), new_link_format: "relative".into(), use_markdown_links: true, always_update_links: true,
+            daily_notes: true, templates: false,
+        });
+        // Empty, unknown and mistyped values fall back to the defaults, and a damaged file is no settings at all.
+        std::fs::write(vault.join(".obsidian/app.json"), "{\"attachmentFolderPath\":\"\",\"newLinkFormat\":\"nearest\",\"useMarkdownLinks\":\"yes\"}").unwrap();
+        assert_eq!(vault_info(&vault), VaultInfo { daily_notes: true, ..bare_defaults() });
+        std::fs::write(vault.join(".obsidian/app.json"), "{not json").unwrap();
+        assert_eq!(vault_info(&vault), VaultInfo { daily_notes: true, ..bare_defaults() });
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn bare_defaults() -> VaultInfo {
+        VaultInfo { vault: true, attachment_folder_path: "/".into(), new_link_format: "shortest".into(), ..Default::default() }
+    }
+
+    /// NS-9A: a `.obsidian` that is a junction (or a file) does not make a vault, and its app.json is not read.
+    #[cfg(windows)]
+    #[test]
+    fn a_junctioned_obsidian_folder_is_not_a_vault() {
+        let base = temp_dir();
+        let (root, outside) = (base.join("nb"), base.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("app.json"), "{\"attachmentFolderPath\":\"elsewhere\"}").unwrap();
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(root.join(".obsidian")).arg(&outside).output().unwrap();
+        assert!(made.status.success(), "mklink /J needs no admin rights: {}", String::from_utf8_lossy(&made.stderr));
+        assert!(!is_vault(&root));
+        assert_eq!(vault_info(&root), VaultInfo::default());
+        assert_eq!(attachment_setting(&root, &serde_json::json!({})), None);
+        std::fs::remove_dir(root.join(".obsidian")).unwrap();
+        std::fs::write(root.join(".obsidian"), "a file").unwrap();
+        assert!(!is_vault(&root));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// NS-9A: the attachments folder is the notebook's own setting, else the vault's, else the default.
+    #[test]
+    fn the_attachments_folder_is_the_sidecars_then_the_vaults_then_the_default() {
+        let base = temp_dir();
+        let (plain, vault) = (base.join("plain"), base.join("vault"));
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        let folder = |root: &Path, meta: Value, page: &str| crate::attach::folder_for(attachment_setting(root, &meta).as_deref(), page);
+        let none = serde_json::json!({});
+        let sidecar = serde_json::json!({ "attachments": "Pics" });
+        // Not a vault: unchanged.
+        assert_eq!(folder(&plain, none.clone(), "A/Page.md").unwrap(), "attachments");
+        assert_eq!(folder(&plain, sidecar.clone(), "A/Page.md").unwrap(), "Pics");
+        // A vault with no app.json, or no key, or an empty one: the root, as in Obsidian.
+        assert_eq!(folder(&vault, none.clone(), "A/Page.md").unwrap(), "");
+        std::fs::write(vault.join(".obsidian/app.json"), "{}").unwrap();
+        assert_eq!(folder(&vault, none.clone(), "A/Page.md").unwrap(), "");
+        std::fs::write(vault.join(".obsidian/app.json"), "{\"attachmentFolderPath\":\"\"}").unwrap();
+        assert_eq!(folder(&vault, none.clone(), "A/Page.md").unwrap(), "");
+        // The vault's values: a folder, the page's own folder, a folder inside it.
+        for (value, page, want) in [("assets", "A/Page.md", "assets"), ("/", "A/Page.md", ""), ("./", "A/Page.md", "A"), ("./img", "A/B/Page.md", "A/B/img")] {
+            std::fs::write(vault.join(".obsidian/app.json"), format!("{{\"attachmentFolderPath\":\"{value}\"}}")).unwrap();
+            assert_eq!(folder(&vault, none.clone(), page).unwrap(), want, "{value}");
+            // A sidecar value still wins, and a blank one is no value.
+            assert_eq!(folder(&vault, sidecar.clone(), page).unwrap(), "Pics", "{value}");
+            assert_eq!(folder(&vault, serde_json::json!({ "attachments": "  " }), page).unwrap(), want, "{value}");
+        }
+        // `..` never counts, from a vault either.
+        std::fs::write(vault.join(".obsidian/app.json"), "{\"attachmentFolderPath\":\"../outside\"}").unwrap();
+        assert!(folder(&vault, none, "Page.md").is_err());
         std::fs::remove_dir_all(&base).unwrap();
     }
 

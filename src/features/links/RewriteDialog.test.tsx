@@ -10,12 +10,14 @@ import { createRoot, type Root } from "react-dom/client";
 const disk = new Map<string, { text: string; sha: string }>();
 const sent: { cmd: string; args: Record<string, unknown> }[] = [];
 let indexDown = false;
+let vault = { vault: false, alwaysUpdateLinks: false };
 const link = (path: string, raw: string, sha: string) => ({ notebook: "nb-1", path, sha256: sha, raw, kind: "wiki", embed: false, line: 1, context: raw });
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, a: Record<string, unknown>) => {
     sent.push({ cmd, args: a });
     switch (cmd) {
+      case "notebook_vault_info": return vault;
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\one", title: "Main", added: "" }];
       case "index_pages": return ["Plan.md", "Inbox.md", "Daily.md", "Busy.md"].map((path) => ({ notebook: "nb-1", path, kind: "md", title: path, mtimeMs: 1 }));
       case "index_incoming":
@@ -43,6 +45,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { movePath } = await import("../notes/actions");
 const { RewriteDialog } = await import("./RewriteDialog");
 const { useRewritePlan } = await import("./plan");
+const { useToasts } = await import("../../ui/toast");
 const docs = await import("../../documents/store");
 const { useWorkspace } = await import("../../workspace/store");
 
@@ -53,7 +56,8 @@ const button = (label: string) => [...document.querySelectorAll<HTMLButtonElemen
 const saves = () => sent.filter((c) => c.cmd === "file_save").map((c) => c.args.path);
 
 beforeEach(async () => {
-  sent.length = 0; disk.clear(); indexDown = false;
+  sent.length = 0; disk.clear(); indexDown = false; vault = { vault: false, alwaysUpdateLinks: false };
+  useToasts.setState({ items: [] });
   disk.set("Plan.md", { text: "# Plan\n", sha: "sha-plan" });
   disk.set("Inbox.md", { text: "Start with [[Plan]] and `[[Plan]]`.\n", sha: "sha-inbox" });
   disk.set("Daily.md", { text: "[[Plan#Part|today]] changed since the index read it\n", sha: "sha-daily-new" });
@@ -131,5 +135,38 @@ describe("renaming a page", () => {
     await settle();
     expect(sent.filter((c) => c.cmd === "file_rename")).toHaveLength(1);
     expect(document.querySelector("[role=dialog]")).toBeNull();
+  });
+});
+
+// NS-9A: a vault that has Obsidian's "Automatically update internal links" on takes the plan without the dialog.
+describe("renaming a page in a vault that always updates links", () => {
+  it("writes the links at once, keeps the hash checks, and says how many in a toast", async () => {
+    vault = { vault: true, alwaysUpdateLinks: true };
+    await act(async () => { await movePath(client, "nb-1", "Plan.md", "Strategy.md"); });
+    await settle();
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(useRewritePlan.getState().plan).toBeNull();
+    expect(disk.get("Inbox.md")!.text).toBe("Start with [[Strategy]] and `[[Plan]]`.\n");
+    // Daily.md changed after the index read it: left alone, as the dialog leaves it.
+    expect(disk.get("Daily.md")!.text).toBe("[[Plan#Part|today]] changed since the index read it\n");
+    expect(saves()).not.toContain("Daily.md");
+    expect(sent.filter((c) => c.cmd === "file_save").every((c) => c.args.source === "links")).toBe(true);
+    const [note] = useToasts.getState().items;
+    expect(note.text).toBe("Updated 2 links in 2 pages. 1 page left as it was.");
+    expect(note.kind).toBe("warn");
+  });
+
+  it("still asks in a vault that does not, and in a notebook that is not a vault", async () => {
+    for (const setting of [{ vault: true, alwaysUpdateLinks: false }, { vault: false, alwaysUpdateLinks: true }]) {
+      vault = setting;
+      useRewritePlan.setState({ plan: null });
+      disk.set("Plan.md", { text: "# Plan\n", sha: "sha-plan" });
+      await act(async () => { await movePath(client, "nb-1", "Plan.md", "Strategy.md"); });
+      await settle();
+      expect(saves()).toEqual([]);
+      expect(document.querySelector("[role=dialog]")!.textContent).toContain("Update links?");
+      await act(async () => { button("Not now")!.click(); });
+      disk.delete("Strategy.md");
+    }
   });
 });
