@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { hmdocExtensions, hmdocSchema, attrsOf } from "./schema";
 import { readContent } from "./validate";
 
+const word = import.meta.glob("../editor/rich/fixtures/paste/word-list.html", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+
 Range.prototype.getClientRects = function () { return [] as unknown as DOMRectList; };
 Range.prototype.getBoundingClientRect = function () { return new DOMRect(); };
 
@@ -80,6 +82,20 @@ describe("pasted HTML", () => {
     paste(editor, '<p><span data-text-color="green">a</span></p><table><tr><th data-bg="pink" colspan="1">h</th></tr></table>');
     expect(editor.state.doc.firstChild!.firstChild!.marks[0].attrs.color).toBe("green");
     expect(editor.state.doc.child(1).firstChild!.firstChild!.attrs.background).toBe("pink");
+  });
+
+  // NS-9A: Word's list paragraphs (indented paragraphs with the bullet as text) are not lists to ProseMirror. This records
+  // what the editor does with them, so a change shows.
+  it("a Word list pastes as a page the validator accepts, with every item's text", () => {
+    const editor = make();
+    paste(editor, Object.values(word)[0]);
+    expect(verdict(editor)).toBe("ok");
+    const text = editor.state.doc.textContent;
+    for (const item of ["Fruit", "Apples", "Bread", "Mix", "Dry first", "Bake"]) expect(text).toContain(item);
+    expect(text).not.toMatch(/mso-|supportLists|alert/);
+    // Valid but flat: the bullets and numbers stay as text in plain paragraphs, and there are no list nodes.
+    expect(editor.state.doc.child(1).textContent).toMatch(/^·\s+Fruit$/);
+    editor.state.doc.descendants((n) => { expect(["bulletList", "orderedList", "listItem"]).not.toContain(n.type.name); return true; });
   });
 });
 
