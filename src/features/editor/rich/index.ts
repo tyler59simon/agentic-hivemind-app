@@ -10,7 +10,7 @@ import { attaching, pastePictures } from "./attach";
 import { richBlocks } from "./blocks";
 import { richContext, type RichContext } from "./context";
 import { richInline, richLinks } from "./inline";
-import { pasteHtml, pendingPastes, plainPasteKey } from "./pasteHtml";
+import { pasteHtml, plainPasteKey, preloadPasteLibs } from "./pasteHtml";
 import { richSyntax } from "./syntax";
 
 export { RICH_LIMIT, richDark, richLook, richRefresh, type RichContext } from "./context";
@@ -22,11 +22,11 @@ export const richLanguage = () => markdown({ base: markdownLanguage, extensions:
 
 /** What a page gets in both Live and Source. */
 export function richEditing(ctx: RichContext): Extension[] {
+  preloadPasteLibs();
   return [
     richContext.of(ctx),
     attaching,
     richLinks,
-    pendingPastes,
     Prec.high(keymap.of(toolbarKeys)),
     Prec.high(plainPasteKey),
     // Low, so a macro replay's guard (power/extensions.ts) swallows the paste before this sees it.

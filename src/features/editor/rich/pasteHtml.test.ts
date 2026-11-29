@@ -2,8 +2,8 @@
 // NS-9A: HTML pasted into a Markdown page becomes Markdown. The fixtures are clipboard HTML from a browser, Word and
 // Excel, and a snippet with script; the editor tests paste into a real CodeMirror view.
 import { history, undo } from "@codemirror/commands";
-import { ensureSyntaxTree } from "@codemirror/language";
-import { Compartment, EditorState } from "@codemirror/state";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { playMacro, type Target } from "../../power/macros";
@@ -47,6 +47,11 @@ describe("htmlToMarkdown", () => {
     const { markdown, images } = await htmlToMarkdown(html["article"]);
     expect(images).toEqual([{ token: "HIVEMINDIMAGE0X", src: "data:image/png;base64,iVBORw0KGgo=", alt: "Local picture" }]);
     expect(markdown).toContain("![Remote](https://example.com/a.png) and HIVEMINDIMAGE0X");
+  });
+
+  it("numbers an ordered list from its start", async () => {
+    expect((await htmlToMarkdown('<ol start="5"><li>a</li><li>b</li></ol>')).markdown).toBe("5. a\n6. b");
+    expect((await htmlToMarkdown("<ol><li>a</li></ol>")).markdown).toBe("1. a");
   });
 
   it("writes a code block from a pre without code", async () => {
@@ -120,7 +125,19 @@ describe("pasting HTML into a Markdown page", () => {
     expect(attach.mock.calls[0][0]).toEqual(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   });
 
-  it("leaves the alt text when the page takes no attachments or the attachment fails", async () => {
+  it("shows a marker where a picture goes at once, and the link replaces it when the picture is saved", async () => {
+    let done!: (link: string) => void;
+    const attach = vi.fn(() => new Promise<string>((r) => { done = r; }));
+    const view = editor("", ctx({ attach }));
+    paste(view, { "text/html": `<p>See <img src="${PICTURE}" alt="Chart"> here</p>` });
+    await vi.waitFor(() => expect(view.state.doc.toString()).toBe("See  here"));
+    expect(view.dom.querySelector(".cm-attaching")?.textContent).toMatch(/^Attaching Pasted image \d{14}\.png/);
+    done("![[x.png]]");
+    await vi.waitFor(() => expect(view.state.doc.toString()).toBe("See ![[x.png]] here"));
+    expect(view.dom.querySelector(".cm-attaching")).toBeNull();
+  });
+
+  it("leaves the alt text when the page takes no attachments, and no link when the attachment fails", async () => {
     const loose = editor("", ctx());
     paste(loose, { "text/html": `<p>See <img src="${PICTURE}" alt="Chart"></p>` });
     await vi.waitFor(() => expect(loose.state.doc.toString()).toBe("See Chart"));
@@ -128,8 +145,81 @@ describe("pasting HTML into a Markdown page", () => {
     const fail = vi.fn();
     const broken = editor("", ctx({ attach: async () => { throw new Error("disk full"); }, fail }));
     paste(broken, { "text/html": `<p>See <img src="${PICTURE}" alt="Chart"></p>` });
-    await vi.waitFor(() => expect(broken.state.doc.toString()).toBe("See Chart"));
-    expect(fail).toHaveBeenCalledWith("Chart was not attached: disk full");
+    await vi.waitFor(() => expect(fail).toHaveBeenCalledWith(expect.stringMatching(/^Pasted image \d{14}\.png was not attached: disk full$/)));
+    expect(broken.state.doc.toString()).toBe("See ");
+    expect(broken.dom.querySelector(".cm-attaching")).toBeNull();
+  });
+
+  it("cancels the paste when an edit replaces the selection meanwhile", async () => {
+    const view = editor("abc", ctx(), 0);
+    view.dispatch({ selection: { anchor: 0, head: 3 } });
+    paste(view, { "text/html": "<p>Hello</p>", "text/plain": "Hello" });
+    view.dispatch({ changes: { from: 1, to: 2, insert: "X" } });
+    await flush();
+    await flush();
+    expect(view.state.doc.toString()).toBe("aXc");
+  });
+
+  it("keeps text typed at the cursor meanwhile after the paste", async () => {
+    const view = editor("", ctx());
+    paste(view, { "text/html": "<p>Hello</p>" });
+    view.dispatch({ changes: { from: 0, insert: "X" } });
+    await vi.waitFor(() => expect(view.state.doc.toString()).toBe("HelloX"));
+  });
+
+  it("is cancelled by Undo while it converts, and Undo then undoes nothing else", async () => {
+    const view = editor("keep", ctx());
+    view.dispatch({ changes: { from: 4, insert: "!" }, selection: { anchor: 5 }, userEvent: "input.type" });
+    paste(view, { "text/html": "<p>Hello</p>" });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "z", keyCode: 90, ctrlKey: true, bubbles: true, cancelable: true }));
+    await flush();
+    await flush();
+    expect(view.state.doc.toString()).toBe("keep!");
+  });
+
+  it("is dropped when the page closes, and attaches nothing", async () => {
+    const attach = vi.fn(async () => "![[x.png]]");
+    const view = editor("", ctx({ attach }));
+    paste(view, { "text/html": `<p>See <img src="${PICTURE}" alt="Chart"></p>` });
+    view.destroy();
+    await flush();
+    await flush();
+    expect(attach).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toBe("");
+  });
+
+  it("inserts the plain text of an empty conversion with LF line endings and the cursor after it", async () => {
+    const view = editor("", ctx());
+    paste(view, { "text/html": "<script>x</script>", "text/plain": "a\r\nb" });
+    await vi.waitFor(() => expect(view.state.doc.toString()).toBe("a\nb"));
+    expect(view.state.selection.main.head).toBe(3);
+  });
+
+  it("pastes at every cursor, attaching a picture once", async () => {
+    const attach = vi.fn(async (_b: Uint8Array, name: string) => `![[${name}]]`);
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: "a\nb", selection: EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(3)]),
+        extensions: [EditorState.allowMultipleSelections.of(true), richLanguage(), ...richEditing(ctx({ attach })), richPreview],
+      }),
+    });
+    views.push(view);
+    paste(view, { "text/html": `<p><b>X</b><img src="${PICTURE}" alt="Chart"></p>` });
+    await vi.waitFor(() => expect(view.state.doc.toString().match(/!\[\[Pasted image \d{14}\.png\]\]/g)).toHaveLength(2));
+    expect(view.state.doc.toString()).toMatch(/^a\*\*X\*\*(!\[\[.*?\]\])\nb\*\*X\*\*\1$/);
+    expect(attach).toHaveBeenCalledTimes(1);
+    expect(view.state.selection.ranges).toHaveLength(2);
+  });
+
+  it("writes strikethrough the Markdown parser reads", async () => {
+    const view = editor("", ctx());
+    paste(view, { "text/html": "<p>an <del>old</del> one</p>" });
+    await vi.waitFor(() => expect(view.state.doc.toString()).toBe("an ~~old~~ one"));
+    ensureSyntaxTree(view.state, view.state.doc.length, 5000);
+    const names: string[] = [];
+    syntaxTree(view.state).iterate({ enter: (n) => { names.push(n.name); } });
+    expect(names).toContain("Strikethrough");
   });
 
   it("leaves pictures on the clipboard to the picture paste", async () => {

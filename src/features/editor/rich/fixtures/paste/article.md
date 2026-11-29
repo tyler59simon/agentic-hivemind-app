@@ -1,6 +1,6 @@
 # Why _small_ tools win
 
-By [Ada](https://example.com/people/ada), with **bold**, **also bold**, _italic_ and ~struck~ text. See [the other note](../notes/other.md).
+By [Ada](https://example.com/people/ada), with **bold**, **also bold**, _italic_ and ~~struck~~ text. See [the other note](../notes/other.md).
 
 ## Setup
 

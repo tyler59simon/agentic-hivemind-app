@@ -61,18 +61,43 @@ export const pendingAttachments = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+/** A paste of HTML being converted (NS-9A): the ranges it will replace, followed through edits made meanwhile. An edit
+ *  that touches a non-empty range cancels the paste; a cursor stays before text typed at it. */
+export interface PendingPaste { id: number; ranges: { from: number; to: number }[] }
+export const beginPaste = StateEffect.define<PendingPaste>();
+export const endPaste = StateEffect.define<number>();
+export const pendingPastes = StateField.define<PendingPaste[]>({
+  create: () => [],
+  update(pending, tr) {
+    let next = pending;
+    if (tr.docChanged) {
+      next = pending.flatMap((p) => {
+        if (p.ranges.some((r) => r.from < r.to && tr.changes.touchesRange(r.from, r.to))) return [];
+        return [{ ...p, ranges: p.ranges.map((r) => (r.from === r.to ? { from: tr.changes.mapPos(r.from, -1), to: tr.changes.mapPos(r.to, -1) } : { from: tr.changes.mapPos(r.from), to: tr.changes.mapPos(r.to) })) }];
+      });
+    }
+    for (const e of tr.effects) {
+      if (e.is(beginPaste)) next = [...next, e.value];
+      else if (e.is(endPaste)) next = next.filter((p) => p.id !== e.value);
+    }
+    return next;
+  },
+});
+
 const closed = new WeakSet<EditorView>();
 /** Notes which editors are gone, so an attachment finishing later does not write to one. */
 const closing = ViewPlugin.define((view) => ({ destroy() { closed.add(view); } }));
+export const isClosed = (view: EditorView) => closed.has(view);
 
 /** Undo while pictures are being saved cancels their links and undoes nothing else; the markers never enter the undo
  *  history, so once a link is in, Undo removes it and the next Undo goes on to earlier edits (Codex re-reviews of
- *  87a0a1f and fd7109e). */
+ *  87a0a1f and fd7109e). A pasted HTML page still being converted is cancelled the same way. */
 function cancelPendingUndo(view: EditorView): boolean {
   const ids: number[] = [];
   view.state.field(pendingAttachments, false)?.between(0, view.state.doc.length, (_f, _t, d) => { ids.push(d.spec.id); });
-  if (!ids.length) return false;
-  view.dispatch({ effects: cancelPending.of(ids) });
+  const pastes = view.state.field(pendingPastes, false) ?? [];
+  if (!ids.length && !pastes.length) return false;
+  view.dispatch({ effects: [...(ids.length ? [cancelPending.of(ids)] : []), ...pastes.map((p) => endPaste.of(p.id))] });
   return true;
 }
 // Undo's own transactions skip filters, so the keys and the browser's undo input are caught before the history's.
@@ -87,8 +112,8 @@ const undoCancels = Prec.highest([
   }),
 ]);
 
-/** What attaching needs in the editor: the markers, Undo for them, and the note of closed editors. */
-export const attaching = [pendingAttachments, undoCancels, closing];
+/** What attaching needs in the editor: the markers and pending pastes, Undo for them, and the note of closed editors. */
+export const attaching = [pendingAttachments, pendingPastes, undoCancels, closing];
 
 /** Where the marker `id` is now, or null when it is gone. */
 function markerAt(state: EditorState, id: number): number | null {

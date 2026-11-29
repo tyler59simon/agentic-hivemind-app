@@ -1,9 +1,9 @@
 // HTML pasted into a Markdown page becomes Markdown (NS-9A): Word's list markup is turned into real lists, DOMPurify
 // removes everything but a small set of tags, and turndown writes the Markdown. The libraries load on first paste, so
 // they stay out of the main bundle. Pictures that came as data URLs are attached and linked, like pasted pictures.
-import { StateEffect, StateField } from "@codemirror/state";
+import { EditorSelection } from "@codemirror/state";
 import { keymap, type EditorView } from "@codemirror/view";
-import { pictureExt } from "./attach";
+import { attachAt, beginPaste, endPaste, isClosed, pendingPastes, pictureExt } from "./attach";
 import type { RichContext } from "./context";
 import { pastedName } from "./parse";
 
@@ -12,8 +12,16 @@ let loading: Promise<Libs> | null = null;
 
 function loadLibs(): Promise<Libs> {
   loading ??= Promise.all([import("dompurify"), import("turndown"), import("turndown-plugin-gfm")])
-    .then(([p, t, g]) => ({ purify: p.default, Turndown: t.default, gfm: g }));
+    .then(([p, t, g]) => ({ purify: p.default, Turndown: t.default, gfm: g }))
+    .catch((e) => { loading = null; throw e; });
   return loading;
+}
+
+/** Start loading the libraries when the browser is idle, so the first paste converts at once. */
+export function preloadPasteLibs() {
+  if (typeof window === "undefined") return;
+  const later = window.requestIdleCallback ?? ((f: () => void) => window.setTimeout(f, 500));
+  later(() => { loadLibs().catch(() => undefined); });
 }
 
 /** A picture whose bytes came with the clipboard. `token` stands for it in the Markdown until it is attached. */
@@ -110,7 +118,7 @@ export async function htmlToMarkdown(html: string): Promise<{ markdown: string; 
   const { purify, Turndown, gfm } = await loadLibs();
   const doc = new DOMParser().parseFromString(html, "text/html");
   normaliseOffice(doc.body);
-  const clean = purify.sanitize(doc.body.innerHTML, { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ["href", "src", "alt"], RETURN_DOM: true }) as HTMLElement;
+  const clean = purify.sanitize(doc.body.innerHTML, { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ["href", "src", "alt", "start"], RETURN_DOM: true }) as HTMLElement;
   shape(clean);
   const images = takeImages(clean);
   const service = new Turndown({ headingStyle: "atx", bulletListMarker: "-", codeBlockStyle: "fenced", emDelimiter: "_", strongDelimiter: "**", hr: "---" });
@@ -120,11 +128,14 @@ export async function htmlToMarkdown(html: string): Promise<{ markdown: string; 
     filter: "li",
     replacement: (content, node) => {
       const parent = node.parentNode as HTMLElement;
-      const prefix = parent.nodeName === "OL" ? `${Array.prototype.indexOf.call(parent.children, node) + 1}. ` : "- ";
+      const start = parseInt(parent.getAttribute("start") ?? "", 10);
+      const prefix = parent.nodeName === "OL" ? `${(start >= 0 ? start : 1) + Array.prototype.indexOf.call(parent.children, node)}. ` : "- ";
       const body = content.replace(/^\n+/, "").replace(/\n+$/, "\n").replace(/\n/g, `\n${" ".repeat(prefix.length)}`);
       return prefix + body + (node.nextSibling && !/\n$/.test(body) ? "\n" : "");
     },
   });
+  // GFM strikethrough is two tildes; the plugin writes one.
+  service.addRule("strikethrough", { filter: ["del", "s"], replacement: (content) => `~~${content}~~` });
   // A table cell is one line, and a pipe in it is text.
   service.addRule("cellText", {
     filter: ["th", "td"],
@@ -138,41 +149,28 @@ export async function htmlToMarkdown(html: string): Promise<{ markdown: string; 
 
 // In the editor -------------------------------------------------------------------------------------------------------
 
-/** Attach each picture and put its link (or, when it cannot be attached, its alt text) where its token is. */
-async function placeImages(markdown: string, images: PastedImage[], ctx: RichContext): Promise<string> {
-  const placed = new Map<string, string>();
-  const now = Date.now();
-  for (const [i, img] of images.entries()) {
-    placed.set(img.token, img.alt);
-    const comma = img.src.indexOf(",");
-    const [mime, base64] = img.src.slice(5, comma).split(";");
-    const ext = pictureExt(mime);
-    if (!ctx.attach || comma < 0 || base64 !== "base64" || !ext) continue;
-    try {
-      const bytes = Uint8Array.from(atob(img.src.slice(comma + 1)), (c) => c.charCodeAt(0));
-      placed.set(img.token, await ctx.attach(bytes, pastedName(new Date(now + i * 1000), ext)));
-    } catch (e) {
-      ctx.fail(`${img.alt || "A pasted picture"} was not attached: ${e instanceof Error ? e.message : String(e)}`);
-    }
+/** The Markdown with each attachable picture's token removed (its marker goes there) and the other pictures' tokens
+ *  replaced by their alt text. `spots` are the offsets in the result, and the pictures to attach there. */
+function markersFor(markdown: string, images: PastedImage[], attachable: boolean[]): { text: string; spots: { at: number; i: number }[] } {
+  let text = "";
+  let last = 0;
+  const spots: { at: number; i: number }[] = [];
+  for (const m of markdown.matchAll(TOKEN)) {
+    text += markdown.slice(last, m.index);
+    last = m.index + m[0].length;
+    const i = Number(/\d+/.exec(m[0])![0]);
+    if (attachable[i]) spots.push({ at: text.length, i }); else text += images[i].alt;
   }
-  return markdown.replace(TOKEN, (t) => placed.get(t) ?? "");
+  return { text: text + markdown.slice(last), spots };
 }
 
-// The range a paste replaces is kept while the conversion runs, and follows any edit made meanwhile.
-interface Pending { id: number; from: number; to: number }
-const begin = StateEffect.define<Pending>();
-const end = StateEffect.define<number>();
-export const pendingPastes = StateField.define<Pending[]>({
-  create: () => [],
-  update(pending, tr) {
-    let next = tr.docChanged ? pending.map((p) => { const from = tr.changes.mapPos(p.from, 1); return { ...p, from, to: Math.max(from, tr.changes.mapPos(p.to, 1)) }; }) : pending;
-    for (const e of tr.effects) {
-      if (e.is(begin)) next = [...next, e.value];
-      else if (e.is(end)) next = next.filter((p) => p.id !== e.value);
-    }
-    return next;
-  },
-});
+/** The picture's type and base64 when `src` is a data URL Hivemind attaches, else null. */
+function decodable(src: string): { ext: string; base64: string } | null {
+  const comma = src.indexOf(",");
+  const [mime, encoding] = src.slice(5, comma).split(";");
+  const ext = pictureExt(mime);
+  return comma < 0 || encoding !== "base64" || !ext ? null : { ext, base64: src.slice(comma + 1) };
+}
 
 let counter = 0;
 /** Editors where Ctrl+Shift+V was just pressed: the paste that follows is plain text. */
@@ -188,8 +186,9 @@ export const plainPasteKey = keymap.of([{
   },
 }]);
 
-/** Convert pasted HTML to Markdown and insert it in place of the selection. Returns whether it took the paste; when it
- *  did not (plain paste, no HTML, a code editor's copy, a read-only page), the editor pastes the text as usual. */
+/** Convert pasted HTML to Markdown and insert it in place of every selection range. Returns whether it took the paste;
+ *  when it did not (plain paste, no HTML, a code editor's copy, a read-only page), the editor pastes the text as usual.
+ *  Only the conversion is awaited: pictures become attachment markers, saved like pasted picture files. */
 export function pasteHtml(view: EditorView, ctx: RichContext, e: ClipboardEvent): boolean {
   const data = e.clipboardData;
   const plain = plainNext.delete(view);
@@ -198,25 +197,37 @@ export function pasteHtml(view: EditorView, ctx: RichContext, e: ClipboardEvent)
   if (plain || !data || !html || data.types.includes("vscode-editor-data") || view.state.readOnly) return false;
   e.preventDefault();
   const text = data.getData("text/plain");
-  const { from, to } = view.state.selection.main;
   const id = ++counter;
-  view.dispatch({ effects: begin.of({ id, from, to }) });
+  view.dispatch({ effects: beginPaste.of({ id, ranges: view.state.selection.ranges.map((r) => ({ from: r.from, to: r.to })) }) });
   void (async () => {
-    let insert = text;
+    let markdown = text;
+    let images: PastedImage[] = [];
     try {
-      const { markdown, images } = await htmlToMarkdown(html);
-      if (markdown) insert = await placeImages(markdown, images, ctx);
+      const done = await htmlToMarkdown(html);
+      if (done.markdown) ({ markdown, images } = done);
     } catch {
       // The text on the clipboard stands.
     }
-    if (!view.dom.isConnected) return;
-    const at = view.state.field(pendingPastes).find((p) => p.id === id);
-    if (!at) return;
-    view.dispatch({
-      changes: insert ? { from: at.from, to: at.to, insert } : undefined,
-      selection: insert ? { anchor: at.from + insert.length } : undefined,
-      effects: end.of(id), scrollIntoView: true, userEvent: "input.paste",
+    const at = view.state.field(pendingPastes, false)?.find((p) => p.id === id);
+    if (!at || isClosed(view)) return;
+    const decoded = images.map((img) => (ctx.attach ? decodable(img.src) : null));
+    const { text: insert, spots } = markersFor(markdown.replace(/\r\n?/g, "\n"), images, decoded.map(Boolean));
+    if (!insert) { view.dispatch({ effects: endPaste.of(id) }); return; }
+    const changes = view.state.changes(at.ranges.map((r) => ({ from: r.from, to: r.to, insert })));
+    const tr = view.state.update({
+      changes,
+      selection: EditorSelection.create(at.ranges.map((r) => EditorSelection.cursor(changes.mapPos(r.to, 1)))),
+      effects: endPaste.of(id), scrollIntoView: true, userEvent: "input.paste",
     });
+    view.dispatch(tr);
+    // Each picture is saved once, however many ranges got it.
+    const saves: Promise<string>[] = [];
+    const now = Date.now();
+    const save = (i: number) => (saves[i] ??= ctx.attach!(Uint8Array.from(atob(decoded[i]!.base64), (c) => c.charCodeAt(0)), pastedName(new Date(now + i * 1000), decoded[i]!.ext)));
+    for (const r of at.ranges) {
+      const start = changes.mapPos(r.from, -1);
+      for (const { at: offset, i } of spots) void attachAt(view, ctx, start + offset, [pastedName(new Date(now + i * 1000), decoded[i]!.ext)], () => save(i));
+    }
   })();
   return true;
 }
