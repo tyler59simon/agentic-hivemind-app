@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// CON-16: the Inbox card for a paused skill calls skill_resolve with the right action, and the merge sends the edited text.
+// CON-16: the sync card for a paused skill calls skill_resolve with the right action, and the merge sends the edited text.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";

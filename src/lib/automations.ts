@@ -8,7 +8,7 @@ export type Trigger =
   | { kind: "every"; hours: number }
   | { kind: "daily"; at: number }
   | { kind: "weekly"; days: number[]; at: number }
-  | { kind: "session_failed" } | { kind: "review_approved" } | { kind: "commit" } | { kind: "manual" };
+  | { kind: "session_failed" } | { kind: "commit" } | { kind: "manual" };
 export type TriggerKind = Trigger["kind"];
 
 export type Action =

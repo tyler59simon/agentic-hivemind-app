@@ -11,8 +11,8 @@ function stateText(tree: UninstallTree): string {
   if (!tree.exists) return "folder already gone";
   switch (treeStep(tree)) {
     case "terminal": case "stop": case "end": return `the session is ${tree.status}`;
-    case "review": return tree.files === null ? "git could not read its edits" : tree.files === 1 ? "1 file not approved" : `${tree.files} files not approved`;
-    case "remove": return "nothing to approve";
+    case "review": return tree.files === null ? "git could not read its edits" : tree.files === 1 ? "1 changed file" : `${tree.files} changed files`;
+    case "remove": return "no changed files";
   }
 }
 
@@ -72,7 +72,7 @@ export function PublishedSkills() {
 }
 
 /** REG-8, REG-9: what an uninstall would leave in the user's repositories, and the steps to clean it up first. */
-export function BeforeUninstall({ onOpenReview, onOpenSession }: { onOpenReview?: (session: string) => void; onOpenSession?: (session: string) => void }) {
+export function BeforeUninstall({ onOpenSession }: { onOpenSession?: (session: string) => void }) {
   const [found, setFound] = useState<UninstallInventory | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +97,7 @@ export function BeforeUninstall({ onOpenReview, onOpenSession }: { onOpenReview?
       case "stop": return <button type="button" disabled={busy} onClick={() => run(() => agentCancel(tree.session).then(() => waitStopped(tree.session, agentSessions)))}>Stop session</button>;
       case "end": return <button type="button" disabled={busy} onClick={() => run(() => agentEnd(tree.session))}>End session</button>;
       case "review": return <>
-        {onOpenReview && <button type="button" disabled={busy} onClick={() => onOpenReview(tree.session)}>Open in the Inbox</button>}
+        {onOpenSession && <button type="button" disabled={busy} onClick={() => onOpenSession(tree.session)}>Open session</button>}
         <button type="button" className="danger-text" disabled={busy} onClick={() => setDiscarding(tree)}>Discard…</button>
       </>;
       case "remove": return <button type="button" disabled={busy} onClick={() => run(() => uninstallRemoveWorktree(tree.session))}>Remove worktree</button>;
@@ -108,7 +108,7 @@ export function BeforeUninstall({ onOpenReview, onOpenSession }: { onOpenReview?
   return (
     <section className="settings">
       <h2>Before you uninstall</h2>
-      <p className="muted small">Uninstalling Hivemind can delete its app data, and with it the session worktrees that hold edits you have not approved. Approved work stays on <code>hivemind/…</code> branches in your repositories. Check here first. Removing a worktree also deletes the files git ignores in it, such as build output.</p>
+      <p className="muted small">Uninstalling Hivemind can delete its app data, and with it the session worktrees and the edits in them. Work committed on <code>hivemind/…</code> branches stays in your repositories. Check here first. Removing a worktree also deletes the files git ignores in it, such as build output.</p>
       <button type="button" disabled={busy} onClick={() => run(async () => {})}>{busy ? "Checking…" : found ? "Check again" : "Check"}</button>
       {error && <p className="error">{error}</p>}
       {empty && <p className="muted small">Nothing to clean up: no session worktrees and no <code>hivemind/…</code> branches.</p>}

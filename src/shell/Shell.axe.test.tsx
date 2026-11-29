@@ -17,12 +17,10 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {} }) }));
-vi.mock("../features/review/useInboxItems", () => ({ useInboxItems: () => ({ total: 2 }) }));
 vi.mock("../lib/connection", async (original) => ({ ...(await original<object>()), useSystemsEnabled: () => false, useProjectsEnabled: () => false }));
 vi.mock("../features/home/HomePage", () => ({ HomePage: () => <div><h1>Home</h1><button type="button">In the page</button></div> }));
 vi.mock("../features/notes/NotesPage", () => ({ NotesPage: () => null }));
 vi.mock("../features/agents/AgentWorkspace", () => ({ AgentWorkspace: () => null }));
-vi.mock("../features/review/InboxPage", () => ({ InboxPage: () => null }));
 
 const { Shell } = await import("./Shell");
 const { useLayout } = await import("./layout");
@@ -56,13 +54,12 @@ describe("the shell frame with the real Sidebar and Topbar", () => {
     expect(document.querySelector("aside.sidebar nav.nav")).not.toBeNull();
     expect(document.querySelector("header.topbar input[role=combobox]")).not.toBeNull();
     expect(document.querySelector("main.page-host h1")).not.toBeNull();
-    expect(document.querySelector(".nav-count")).not.toBeNull();
   });
 
   it("names the sections with their state in words, the account button by the user's name, and the sidebar as a landmark", () => {
-    const text = (label: string) => [...document.querySelectorAll<HTMLElement>(".nav-item")].find((b) => b.title === label)!.textContent;
-    expect(text("Inbox")).toBe("Inbox2, 2 waiting for you");
-    expect(document.querySelector(".nav-count")!.getAttribute("aria-hidden")).toBe("true");
+    const text = (label: string) => [...document.querySelectorAll<HTMLElement>(".nav-item")].find((b) => b.title === label)?.textContent;
+    expect(text("Notes")).toBe("Notes");
+    expect(text("Inbox")).toBeUndefined();
     const account = document.querySelector<HTMLElement>(".user-menu .menu-button")!;
     expect(account.hasAttribute("aria-label")).toBe(false);
     expect(account.textContent).toContain("Ada");

@@ -21,15 +21,11 @@ describe("hidden sidebar sections", () => {
     expect(hidden()).toEqual(["notes"]);
   });
 
-  it("drops saved hides of removed sections (architecture, changes, overview, executive, recap, memory, dashboards, wiki, workflows, maintenance, skills)", () => {
-    expect(migrateHidden({ hidden: ["architecture", "agents", "changes", "overview", "executive", "recap", "memory", "dashboards", "wiki", "workflows", "maintenance", "skills"] })).toEqual({ hidden: ["agents"] });
+  it("drops saved hides of removed sections (architecture, changes, overview, executive, recap, memory, dashboards, wiki, workflows, maintenance, skills, review, inbox)", () => {
+    expect(migrateHidden({ hidden: ["architecture", "agents", "changes", "overview", "executive", "recap", "memory", "dashboards", "wiki", "workflows", "maintenance", "skills", "review", "inbox"] })).toEqual({ hidden: ["agents"] });
+    expect(migrateHidden({ hidden: ["notes", "inbox"] })).toEqual({ hidden: ["notes"] });
     expect(migrateHidden(null)).toBeNull();
-    expect(useHidden.persist.getOptions().version).toBe(8);
-  });
-
-  it("hides the Inbox where the user hid Review", () => {
-    expect(migrateHidden({ hidden: ["notes", "review"] })).toEqual({ hidden: ["notes", "inbox"] });
-    expect(migrateHidden({ hidden: ["review", "inbox"] })).toEqual({ hidden: ["inbox"] });
+    expect(useHidden.persist.getOptions().version).toBe(9);
   });
 
   it("never hides Home", () => {

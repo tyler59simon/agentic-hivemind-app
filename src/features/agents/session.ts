@@ -49,10 +49,6 @@ export function usageText(u: ResourceUsage): string {
   return `${Math.round(u.cpu)}% CPU · ${memory} · ${u.processes} process${u.processes === 1 ? "" : "es"}`;
 }
 
-/** README 7.3: files changed, no turn in progress, and the user has not decided. */
-export const waitingForReview = (s: SessionInfo) =>
-  (s.filesChanged?.files ?? 0) > 0 && s.status !== "running" && s.status !== "waiting" && (!s.review || s.review.state === "pending");
-
 const NOTE_CHARS = 1200;
 
 /** The notes' summaries and key details under a `## heading`; nothing for no notes. */

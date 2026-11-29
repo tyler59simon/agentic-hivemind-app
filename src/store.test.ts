@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { wikiRoute } from "./features/wiki/wiki";
-import { migrateNav, openInbox, openProject, openSession, openSettings, openSystem, setLeaveGuard, startSession, useApp } from "./store";
+import { migrateNav, openPageEdits, openProject, openSession, openSettings, openSystem, setLeaveGuard, startSession, useApp } from "./store";
 
 const app = () => useApp.getState();
 
@@ -9,8 +9,8 @@ describe("navigation", () => {
 
   it("go shows a page and Back returns to the one before", () => {
     app().go({ page: "notes" });
-    app().go({ page: "inbox" });
-    expect(app().route).toEqual({ page: "inbox" });
+    app().go({ page: "agents" });
+    expect(app().route).toEqual({ page: "agents" });
     app().goBack();
     expect(app().route).toEqual({ page: "notes" });
     app().goBack();
@@ -53,14 +53,12 @@ describe("navigation", () => {
     expect(app().project).toBeNull();
   });
 
-  it("openInbox routes to a session and file, or to a group", () => {
-    openInbox("s1", "a/b.ts");
-    expect(app().route).toEqual({ page: "inbox", session: "s1", file: "a/b.ts" });
+  it("openPageEdits routes to Notes > Agent edits, on a notebook when given", () => {
+    openPageEdits("nb-1");
+    expect(app().route).toEqual({ page: "notes", view: "edits", notebook: "nb-1" });
     expect(app().back).toEqual([{ page: "home" }]);
-    openInbox();
-    expect(app().route).toEqual({ page: "inbox" });
-    openInbox(undefined, undefined, "captures");
-    expect(app().route).toEqual({ page: "inbox", kind: "captures" });
+    openPageEdits();
+    expect(app().route).toEqual({ page: "notes", view: "edits" });
   });
 
   it("opens the New session screen", () => {
@@ -90,7 +88,7 @@ describe("navigation", () => {
     let later: (() => void) | null = null;
     const clear = setLeaveGuard((proceed) => { later = proceed; return false; });
     app().goBack();
-    app().go({ page: "inbox" });
+    app().go({ page: "agents" });
     expect(app().route).toEqual({ page: "home", capture: "b1" });
     app().go({ page: "home" }, { force: true });
     expect(app().route).toEqual({ page: "home" });
@@ -102,8 +100,8 @@ describe("navigation", () => {
     app().goBack();
     expect(app().route).toEqual({ page: "home", capture: "b1" });
     const allow = setLeaveGuard(() => true);
-    app().go({ page: "inbox" });
-    expect(app().route).toEqual({ page: "inbox" });
+    app().go({ page: "agents" });
+    expect(app().route).toEqual({ page: "agents" });
     allow();
   });
 
@@ -142,8 +140,8 @@ describe("Settings", () => {
 describe("saved navigation", () => {
   const migrate = (route: object, version = 1) => useApp.persist.getOptions().migrate!({ project: "pay", domain: "demo", route }, version);
 
-  it("is version 12, and moves the Overview, Executive and Recap pages to Home", () => {
-    expect(useApp.persist.getOptions().version).toBe(12);
+  it("is version 13, and moves the Overview, Executive and Recap pages to Home", () => {
+    expect(useApp.persist.getOptions().version).toBe(13);
     for (const page of ["overview", "executive", "recap"]) expect(migrate({ page })).toEqual({ project: "pay", domain: "demo", route: { page: "home" } });
     expect(migrate({ page: "overview", view: "work" })).toMatchObject({ route: { page: "home" } });
   });
@@ -185,16 +183,14 @@ describe("saved navigation", () => {
     expect(migrate({ page: "changes", id: 14, view: "detail" }, 2)).toEqual({ project: "pay", domain: "demo", route: { page: "home" } });
   });
 
-  // CON-6: the Review page became the Inbox.
-  it("moves a saved Review route to the Inbox, keeping its session and file", () => {
-    expect(migrate({ page: "review" }, 3)).toEqual({ project: "pay", domain: "demo", route: { page: "inbox" } });
-    expect(migrate({ page: "review", session: "s1", file: "a/b.ts" }, 3)).toEqual({ project: "pay", domain: "demo", route: { page: "inbox", session: "s1", file: "a/b.ts" } });
-    expect(migrate({ page: "review" }, 1)).toMatchObject({ route: { page: "inbox" } });
+  // CON-6 made the Review page the Inbox; INBOX-2 removed the Inbox.
+  it("moves a saved Review route to Home", () => {
+    expect(migrate({ page: "review" }, 3)).toEqual({ project: "pay", domain: "demo", route: { page: "home" } });
+    expect(migrate({ page: "review", session: "s1", file: "a/b.ts" }, 1)).toEqual({ project: "pay", domain: "demo", route: { page: "home" } });
   });
 
   it("does not rerun older migrations on a version 4 save", () => {
     expect(migrate({ page: "home", tab: "architecture", system: "s" }, 4)).toMatchObject({ route: { page: "home", tab: "architecture", system: "s" } });
-    expect(migrate({ page: "review" }, 4)).toMatchObject({ route: { page: "review" } });
   });
 
   // CON-13: the Dashboards page became Notes > Views.
@@ -229,8 +225,16 @@ describe("saved navigation", () => {
     expect(migrate({ page: "maintenance" }, 10)).toEqual({ project: "pay", domain: "demo", route: { page: "home" } });
   });
 
+  // INBOX-2: a saved Inbox route opens where its group is decided now.
+  it("moves a saved Inbox route to the page of its group", () => {
+    expect(migrate({ page: "inbox", kind: "pages" }, 12)).toEqual({ project: "pay", domain: "demo", route: { page: "notes", view: "edits" } });
+    expect(migrate({ page: "inbox", kind: "skills" }, 11)).toEqual({ project: "pay", domain: "demo", route: { page: "notes", view: "skills" } });
+    expect(migrate({ page: "inbox", kind: "architecture" }, 12)).toEqual({ project: "pay", domain: "demo", route: { page: "home", tab: "architecture" } });
+    expect(migrate({ page: "inbox", session: "s1", file: "a/b.ts" }, 12)).toEqual({ project: "pay", domain: "demo", route: { page: "home" } });
+    expect(migrate({ page: "inbox", kind: "captures" }, 12)).toEqual({ project: "pay", domain: "demo", route: { page: "home" } });
+  });
+
   it("leaves a version 11 save alone", () => {
-    expect(migrate({ page: "inbox", kind: "skills" }, 11)).toMatchObject({ route: { page: "inbox", kind: "skills" } });
     expect(migrate({ page: "notes", view: "skills", skill: "x" }, 11)).toMatchObject({ route: { page: "notes", view: "skills", skill: "x" } });
   });
 

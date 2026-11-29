@@ -193,14 +193,6 @@ impl Adapter for ClaudeCode {
         Box::new(ClaudeDriver)
     }
 
-    fn tool_result(&self, line: &str, tool_use_id: &str) -> Option<(bool, String)> {
-        let value: Value = serde_json::from_str(line).ok()?;
-        if text_of(&value, "type") != Some("user") {
-            return None;
-        }
-        let block = blocks(&value).find(|block| text_of(block, "type") == Some("tool_result") && text_of(block, "tool_use_id") == Some(tool_use_id))?;
-        Some((block.get("is_error").and_then(Value::as_bool) != Some(true), result_text(block.get("content"))))
-    }
 }
 
 /// The Claude Code conversation: stream-json lines both ways, no handshake and no memory between lines.
@@ -562,22 +554,6 @@ mod tests {
         );
         // A plain-text user message has no blocks to report.
         assert!(parse(r#"{"type":"user","message":{"role":"user","content":"hello"}}"#).is_empty());
-    }
-
-    #[test]
-    fn tool_result_gives_the_whole_text() {
-        let long = "é".repeat(700);
-        let line = json!({"type": "user", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": "toolu_01", "content": long},
-            {"type": "tool_result", "tool_use_id": "toolu_02", "content": "No such file", "is_error": true},
-        ]}})
-        .to_string();
-        assert_eq!(ClaudeCode.tool_result(&line, "toolu_02"), Some((false, "No such file".to_string())));
-        assert_eq!(ClaudeCode.tool_result(&line, "toolu_01"), Some((true, long)));
-        assert_eq!(ClaudeCode.tool_result(&line, "toolu_09"), None);
-        let assistant = r#"{"type":"assistant","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"x"}]}}"#;
-        assert_eq!(ClaudeCode.tool_result(assistant, "toolu_01"), None);
-        assert_eq!(ClaudeCode.tool_result("not json", "toolu_01"), None);
     }
 
     #[test]

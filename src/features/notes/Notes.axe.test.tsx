@@ -18,11 +18,9 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {} }) }));
-vi.mock("../review/useInboxItems", () => ({ useInboxItems: () => ({ total: 0 }) }));
 vi.mock("../../lib/connection", async (original) => ({ ...(await original<object>()), useSystemsEnabled: () => false, useProjectsEnabled: () => false }));
 vi.mock("../home/HomePage", () => ({ HomePage: () => null }));
 vi.mock("../agents/AgentWorkspace", () => ({ AgentWorkspace: () => null }));
-vi.mock("../review/InboxPage", () => ({ InboxPage: () => null }));
 // The tab bodies are editors, and the graphs need WebGL; neither is what this test looks at.
 vi.mock("../editor/NoteTab", () => ({ NoteTab: () => null }));
 vi.mock("../editor/NewNote", () => ({ NewNote: () => null }));

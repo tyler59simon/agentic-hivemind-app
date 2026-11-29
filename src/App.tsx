@@ -37,7 +37,7 @@ import { toggleFocusMode, toggleFullscreen, toggleSidebar } from "./shell/layout
 import { cycleRegion } from "./shell/regions";
 import { useWindowTitle } from "./shell/title";
 import { Shell } from "./shell/Shell";
-import { closeSettings, openInbox, openSession, openSettings, useApp } from "./store";
+import { closeSettings, openSession, openSettings, useApp } from "./store";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { toast, Toasts } from "./ui/toast";
 import { ZoomBadge } from "./ui/ZoomBadge";
@@ -352,7 +352,6 @@ export default function App() {
             <HelpRow />
             {link.isSuccess && !outdated && <><SchedulesSection /><MaintenanceSection /><BrandSection /></>}
             <BeforeUninstall
-              onOpenReview={link.isSuccess && !outdated ? (id) => { setSettings(false); openInbox(id); } : undefined}
               onOpenSession={link.isSuccess && !outdated ? (id) => { setSettings(false); openSession(id); } : undefined} />
             {closable && <button className="link" onClick={() => setSettings(false)}>Back</button>}
           </div>

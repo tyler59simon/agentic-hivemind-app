@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionInfo } from "../../lib/agent";
 import type { Project } from "../../lib/lm";
-import { changeRows, codexPermissionLines, draftCounts, engineLabel, isCodex, isUnattended, permissionLines, POLICIES, policyHelp, resumeCommand, relativeTo, sessionBriefing, sessionForNote, usageText, waitingForReview } from "./session";
+import { changeRows, codexPermissionLines, draftCounts, engineLabel, isCodex, isUnattended, permissionLines, POLICIES, policyHelp, resumeCommand, relativeTo, sessionBriefing, sessionForNote, usageText } from "./session";
 
 let n = 0;
 const session = (o: Partial<SessionInfo>): SessionInfo => ({
@@ -30,22 +30,6 @@ describe("session helpers", () => {
     ];
     expect(sessionForNote(sessions, "paystream", "a:1")?.id).toBe("new");
     expect(sessionForNote(sessions, "paystream", "a:9")).toBeUndefined();
-  });
-
-  it("waiting for review needs changes and a quiet session", () => {
-    const totals = { files: 2, added: 3, removed: 1 };
-    const state = (s: NonNullable<SessionInfo["review"]>["state"]) => ({ state: s, commit: null, at: 1 });
-    const a = session({ status: "idle", filesChanged: totals });
-    const b = session({ status: "idle", filesChanged: totals, review: state("approved") });
-    const c = session({ status: "idle", filesChanged: totals, review: state("dismissed") });
-    const d = session({ status: "idle", filesChanged: { files: 0, added: 0, removed: 0 } });
-    const e = session({ status: "idle", filesChanged: totals, review: state("changes_requested") });
-    expect(waitingForReview(a)).toBe(true);
-    expect(waitingForReview({ ...a, review: state("pending") })).toBe(true);
-    for (const x of [b, c, d, e]) expect(waitingForReview(x)).toBe(false);
-    expect(waitingForReview({ ...a, status: "waiting" })).toBe(false);
-    expect(waitingForReview({ ...a, status: "running" })).toBe(false);
-    expect(waitingForReview(session({ status: "idle", filesChanged: null }))).toBe(false);
   });
 
   it("permission lines follow the policy", () => {

@@ -958,12 +958,6 @@ fn orchestration_reports(app: AppHandle) -> conductor::Handler {
                     let event = format!("A session failed: \"{}\" in {}. Error: {}. Session {}.", info.title, repo, error, &info.id[..8]);
                     state.automations.on_event(&automations::Trigger::SessionFailed, &project, &repo, event, &doer);
                 }
-                agent::Lifecycle::Reviewed { state: agent::ReviewState::Approved, .. } => {
-                    let branch = info.worktree.as_ref().map(|w| w.branch.clone()).unwrap_or_default();
-                    let commit = info.review.as_ref().and_then(|r| r.commit.clone()).unwrap_or_default();
-                    let event = format!("You approved the session \"{}\" on branch {branch} (commit {}) in {repo}.", info.title, &commit[..7.min(commit.len())]);
-                    state.automations.on_event(&automations::Trigger::ReviewApproved, &project, &repo, event, &doer);
-                }
                 _ => {}
             }
         });
@@ -1217,87 +1211,11 @@ async fn review_files(state: State<'_, AppState>, session_id: String) -> Result<
     .await
 }
 
-/// The two versions of one file a work session changed.
-#[tauri::command]
-async fn review_file(state: State<'_, AppState>, session_id: String, path: String) -> Result<review::FileContents, String> {
-    let (agents, root, bridge, settings_path) = (state.agents.clone(), state.worktrees_dir.clone(), state.bridge.clone(), state.settings_path.clone());
-    blocking(move || {
-        let (saved, registry) = (settings::load(&settings_path), |slug: &str| git::project_entry(&bridge, slug));
-        review::file(&agents, &root, &review::DirectEnv { saved: &saved, registry: &registry }, &session_id, &path)
-    })
-    .await
-}
-
-/// Commit the session's edits on its own branch. Never merges, never pushes.
-#[tauri::command]
-async fn review_approve(state: State<'_, AppState>, session_id: String, message: String) -> Result<String, String> {
-    let (agents, root) = (state.agents.clone(), state.worktrees_dir.clone());
-    blocking(move || review::approve(&agents, &root, &session_id, &message)).await
-}
-
-/// Close a terminal session's program, then commit its edits as `review_approve` does.
-#[tauri::command]
-async fn review_stop_and_approve(state: State<'_, AppState>, session_id: String, message: String) -> Result<String, String> {
-    let (agents, terminals, root) = (state.agents.clone(), state.terminals.clone(), state.worktrees_dir.clone());
-    blocking(move || review::stop_and_approve(&agents, &terminals, &root, &session_id, &message)).await
-}
-
-/// Write a terminal session's review comments to a file and resume its program with a pointer to it.
-#[tauri::command]
-async fn review_request_terminal_changes(state: State<'_, AppState>, session_id: String, text: String) -> Result<(), String> {
-    let (agents, terminals) = (state.agents.clone(), state.terminals.clone());
-    blocking(move || review::request_terminal_changes(&agents, &terminals, &session_id, &text).map(|_| ())).await
-}
-
-/// Send the session a message asking for changes.
-#[tauri::command]
-async fn review_request_changes(state: State<'_, AppState>, session_id: String, text: String) -> Result<(), String> {
-    let (agents, bridge, path) = (state.agents.clone(), state.bridge.clone(), state.settings_path.clone());
-    blocking(move || review::request_changes(&agents, &bridge, &settings::load(&path), &session_id, &text)).await
-}
-
-/// Commit the session's edits as a checkpoint and start a read-only Codex reviewer on them. Returns the reviewer's session.
-#[tauri::command]
-async fn review_ask_codex(state: State<'_, AppState>, session_id: String) -> Result<agent::SessionInfo, String> {
-    let (agents, bridge, path) = (state.agents.clone(), state.bridge.clone(), state.settings_path.clone());
-    let (worktrees, terminals) = (state.worktrees_dir.clone(), state.terminals_dir.clone());
-    blocking(move || {
-        let saved = settings::load(&path);
-        // Before the checkpoint: a missing Codex CLI should leave the session's edits as they are.
-        term::launch::program(agent::Engine::Codex, &saved)?;
-        review::ask_codex(&agents, &worktrees, &saved, &session_id, |task, prompt, options| {
-            agent::start_task(&agents, &bridge, &saved, &worktrees, &terminals, task, prompt, options)
-        })
-    })
-    .await
-}
-
-/// Take a session's edits out of the review queue and leave them where they are.
-#[tauri::command]
-async fn review_dismiss(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
-    let agents = state.agents.clone();
-    blocking(move || review::dismiss(&agents, &session_id)).await
-}
-
 /// Throw the session's edits away: reset its worktree to its review base and remove untracked files.
 #[tauri::command]
 async fn review_discard(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
     let (agents, root) = (state.agents.clone(), state.worktrees_dir.clone());
     blocking(move || review::discard(&agents, &root, &session_id)).await
-}
-
-/// The full text of one tool result of a session, read back from its raw log.
-#[tauri::command]
-async fn review_tool_output(state: State<'_, AppState>, session_id: String, tool_use_id: String) -> Result<agent::ToolOutput, String> {
-    let agents = state.agents.clone();
-    blocking(move || agents.tool_output(&session_id, &tool_use_id)).await
-}
-
-/// Look at every session's worktree again, so edits made outside a turn are noticed.
-#[tauri::command]
-async fn review_refresh(state: State<'_, AppState>) -> Result<usize, String> {
-    let (agents, root) = (state.agents.clone(), state.worktrees_dir.clone());
-    blocking(move || Ok(review::refresh(&agents, &root))).await
 }
 
 /// The local branches of one of a project's repositories (the repository must be registered for the project).
@@ -2246,7 +2164,7 @@ pub fn run() {
             agent_available, agent_roles, learning_status, learning_review, skills_list, skill_proposals, skill_decide, skill_action, skill_version, skill_history,
             skills_upkeep, skill_from_note, skills_sync, skill_link, skill_unlink, skill_resolve, uninstall_skills, uninstall_remove_skills,
             automation_list, automation_put, automation_delete, automation_spend, automation_act, architecture_drift, architecture_rules_set, agent_start, agent_send, agent_answer, agent_interrupt, agent_end, agent_files, agent_set_policy, agent_rename, agent_remove_worktree, uninstall_inventory, uninstall_remove_worktree, uninstall_delete_branch, repo_branches,
-            agent_cancel, agent_sessions, agent_session, agent_transcript, agent_usage, review_files, review_file, review_approve, review_stop_and_approve, review_ask_codex, review_request_changes, review_request_terminal_changes, review_dismiss, review_discard, review_tool_output, review_refresh,
+            agent_cancel, agent_sessions, agent_session, agent_transcript, agent_usage, review_files, review_discard,
             system_staleness, system_snapshots, system_snapshot, term_open, term_login, term_shell, term_write, term_resize, term_close, term_list, agent_engines, agent_models, folder_pick, folder_forget, cli_history, agent_import, agent_auth_status, wiki_export, brand_logo, wiki_agent_build, wiki_agent_cancel, wiki_agent_running,
             studio::notebooks_list, studio::notebook_add, studio::notebook_remove, studio::notebook_rename, studio::notebook_tree, studio::notebook_meta_get,
             studio::notebook_meta_set, studio::notebook_append, studio::obsidian_setting, studio::notebook_vault_info, studio::file_read, studio::file_reopen, studio::file_save, studio::file_create, studio::file_mkdir, studio::file_rename, studio::file_delete,

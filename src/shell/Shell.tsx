@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode,
 import { AgentWorkspace } from "../features/agents/AgentWorkspace";
 import { NotesPage } from "../features/notes/NotesPage";
 import { HomePage } from "../features/home/HomePage";
-import { InboxPage } from "../features/review/InboxPage";
 import type { ConnectInfo } from "../lib/lm";
 import { useApp, type Page } from "../store";
 import { useLayout } from "./layout";
@@ -22,7 +21,6 @@ const PAGES: Record<Page, () => ReactNode> = {
   home: () => <HomePage />,
   agents: () => <AgentWorkspace />,
   notes: () => <NotesPage />,
-  inbox: () => <InboxPage />,
 };
 
 /** Focus never stays on something the layout just hid, nor falls to the top of the page when the control that was used goes:

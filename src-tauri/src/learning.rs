@@ -31,7 +31,7 @@ pub enum Trigger {
     Approved,
     /// The user discarded the edits: memory only (what did not work).
     Dismissed,
-    /// The session ended without edits after many tool calls: memory only.
+    /// The session ended with edits, or after many tool calls: memory only.
     Finished,
     /// The user asked from the session view.
     Manual,
@@ -152,8 +152,8 @@ pub fn wanted(info: &SessionInfo, trigger: Trigger, tool_calls: usize) -> Option
     match trigger {
         Trigger::Approved => Some(true),
         Trigger::Dismissed => Some(false),
-        // A session with edits waits for the user's decision.
-        Trigger::Finished => (!files && tool_calls >= MIN_TOOL_CALLS).then_some(false),
+        // Since INBOX-2 nobody approves or discards edits, so a session with edits is reviewed when it ends (memory only).
+        Trigger::Finished => (files || tool_calls >= MIN_TOOL_CALLS).then_some(false),
         Trigger::Manual => Some(approved),
         Trigger::Commits => None,
     }
@@ -786,7 +786,7 @@ mod tests {
         assert_eq!(wanted(&s, Trigger::Finished, 3), None, "a short session without edits");
         assert_eq!(wanted(&s, Trigger::Finished, MIN_TOOL_CALLS), Some(false));
         s.files_changed = Some(Totals { files: 2, added: 1, removed: 0 });
-        assert_eq!(wanted(&s, Trigger::Finished, 40), None, "edits wait for the user's decision");
+        assert_eq!(wanted(&s, Trigger::Finished, 0), Some(false), "a session with edits is reviewed when it ends, memory only");
         assert_eq!(wanted(&s, Trigger::Approved, 0), Some(true));
         assert_eq!(wanted(&s, Trigger::Dismissed, 0), Some(false));
         assert_eq!(wanted(&s, Trigger::Manual, 0), Some(false));
@@ -915,8 +915,7 @@ mod tests {
         let deps = Deps { bridge: &bridge, skills: &skills, claude: "missing-claude".into(), allow_managed: false, daily_usd: 0.0, review_usd: 0.25, auto_patch: false, cancel: None };
         let mut s = info();
         s.files_changed = Some(Totals { files: 1, added: 1, removed: 0 });
-        assert!(learning.review(&deps, &s, &[], Trigger::Finished).is_none(), "waits for the decision");
-        let run = learning.review(&deps, &s, &[], Trigger::Approved).unwrap();
+        let run = learning.review(&deps, &s, &[], Trigger::Finished).unwrap();
         assert_eq!((run.state.as_str(), run.error.as_deref().map(|e| e.contains("budget"))), ("failed", Some(true)));
         assert!(!learning.reviewed(&s.id), "a failed review does not count");
         assert_eq!(learning.runs().len(), 1);

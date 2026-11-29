@@ -1,12 +1,10 @@
-// The Inbox card for a linked skill whose sync paused (CON-16): both texts side by side and the four ways to settle it.
+// A linked skill whose sync paused (CON-16), shown in its Skills detail: both texts side by side and the four ways to settle it.
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { classify } from "../../lib/errors";
 import { skillResolve, type ResolveAction, type Skill, type SkillText } from "../../lib/skills";
-import { openSkills } from "../../store";
 import { Markdown } from "../../ui/Markdown";
 import { Confirm } from "../../ui/Modal";
-import { ArrowLink } from "../../ui/Page";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
 import { linkRef, pauseChoices, PAUSE_WORDS, syncTitle } from "./skills";
@@ -58,8 +56,7 @@ export function SkillSyncCard({ skill, onDone }: { skill: Skill; onDone: () => v
       {pause.reason && <p className="muted small">{pause.reason}</p>}
       <p className="muted small">
         Linked to{" "}
-        <button className="link" onClick={() => useWorkspace.getState().openNote(noteRef, { title: link.title })}>{link.title}</button>.{" "}
-        <ArrowLink onClick={() => openSkills(skill.name)}>Open Skills</ArrowLink>
+        <button className="link" onClick={() => useWorkspace.getState().openNote(noteRef, { title: link.title })}>{link.title}</button>.
       </p>
       <div className="sync-texts">
         <Text label="Note" text={pause.noteText} missing={pause.kind === "note_missing" ? "The note cannot be read." : "The note's text is not shown for this pause."} />

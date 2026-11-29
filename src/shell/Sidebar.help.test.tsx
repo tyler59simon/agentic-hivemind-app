@@ -11,7 +11,6 @@ const diagnostics = vi.hoisted(() => ({ copyDiagnostics: vi.fn(), openLogsFolder
 vi.mock("../lib/diagnostics", () => diagnostics);
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("../features/projects/ProjectSwitcher", () => ({ ProjectSwitcher: () => null }));
-vi.mock("../features/review/useInboxItems", () => ({ useInboxItems: () => ({ total: 0 }) }));
 vi.mock("../lib/connection", () => ({ useSystemsEnabled: () => false }));
 
 const { Sidebar } = await import("./Sidebar");

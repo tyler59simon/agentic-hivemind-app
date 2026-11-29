@@ -69,11 +69,11 @@ describe("the default keys", () => {
   });
 
   it("Ctrl+G opens the graph, Ctrl+N a new note, Alt+Left goes back", () => {
-    useApp.getState().go({ page: "inbox" });
+    useApp.getState().go({ page: "notes", view: "tasks" });
     press("g", { ctrlKey: true });
     expect(useApp.getState().route).toEqual({ page: "notes", view: "graph" });
     press("ArrowLeft", { altKey: true });
-    expect(useApp.getState().route.page).toBe("inbox");
+    expect(useApp.getState().route).toEqual({ page: "notes", view: "tasks" });
     useApp.getState().go({ page: "agents" });
     press("n", { ctrlKey: true });
     expect(useWorkspace.getState().panes[0].tabs.map((t) => t.kind)).toEqual(["new-note"]);
@@ -105,12 +105,12 @@ describe("the default keys", () => {
     expect(useApp.getState().palette).toBeNull();
     press("p", { metaKey: true });
     expect(useApp.getState().palette).toBe("commands");
-    useApp.getState().go({ page: "inbox" });
+    useApp.getState().go({ page: "notes", view: "tasks" });
     useApp.getState().go({ page: "agents" });
     press("ArrowLeft", { altKey: true }, document.getElementById("in-editor")!);
     expect(useApp.getState().route.page).toBe("agents");
     press("ArrowLeft", { altKey: true });
-    expect(useApp.getState().route.page).toBe("inbox");
+    expect(useApp.getState().route).toEqual({ page: "notes", view: "tasks" });
   });
 });
 

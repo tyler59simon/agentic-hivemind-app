@@ -45,18 +45,6 @@ impl Adapter for Codex {
         Box::new(CodexDriver::new(cwd, policy, engine_session, model))
     }
 
-    fn tool_result(&self, line: &str, tool_use_id: &str) -> Option<(bool, String)> {
-        let value: Value = serde_json::from_str(line).ok()?;
-        if text_of(&value, "method") != Some("item/completed") {
-            return None;
-        }
-        let item = value.pointer("/params/item")?;
-        if text_of(item, "type") != Some("commandExecution") || text_of(item, "id") != Some(tool_use_id) {
-            return None;
-        }
-        Some((command_ok(item), text_of(item, "aggregatedOutput").unwrap_or_default().to_string()))
-    }
-
     fn marks_process_start(&self) -> bool {
         true
     }
@@ -753,18 +741,6 @@ pub(super) mod tests {
         assert_eq!(step.events, vec![RunEvent::Denied { tool: "Shell".into(), summary: GOVERNED.into() }]);
         assert_eq!(step.write, vec![r#"{"id":7,"result":{"decision":"decline"}}"#.to_string()]);
         assert_eq!(d.answer("exec-1", request, Decision::Allow), None, "nothing is open");
-    }
-
-    #[test]
-    fn tool_results_can_be_read_back() {
-        assert_eq!(Codex.tool_result(ITEM_COMPLETED_COMMAND, COMMAND), Some((true, String::new())));
-        assert_eq!(Codex.tool_result(ITEM_COMPLETED_DECLINED, DECLINED_COMMAND), Some((false, String::new())));
-        assert_eq!(Codex.tool_result(ITEM_COMPLETED_COMMAND, "exec-other"), None);
-        assert_eq!(Codex.tool_result(ITEM_COMPLETED_PATCH, PATCH), None);
-        assert_eq!(Codex.tool_result(ITEM_STARTED_COMMAND, COMMAND), None);
-        assert_eq!(Codex.tool_result("not json", COMMAND), None);
-        let printed = ITEM_COMPLETED_COMMAND.replace(r#""aggregatedOutput":null"#, r#""aggregatedOutput":"hi\n""#);
-        assert_eq!(Codex.tool_result(&printed, COMMAND), Some((true, "hi\n".into())));
     }
 
     #[test]

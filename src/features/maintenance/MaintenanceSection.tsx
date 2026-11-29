@@ -1,5 +1,5 @@
 // Settings > Maintenance (CON-22): Living Memory's automatic note review. On and off with the domain it covers, its limits, the next
-// run and today's spending, and its runs with each decision and Restore. Applied decisions are also in the Inbox.
+// run and today's spending, and its runs with each decision and Restore.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useMaintenanceEnabled, useRestoreEnabled } from "../../lib/connection";

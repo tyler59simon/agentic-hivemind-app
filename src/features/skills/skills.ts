@@ -82,7 +82,7 @@ export function linkState(s: Pick<Skill, "link">): { label: string; tone: "activ
   return s.link.paused ? { label: "Sync paused", tone: "waiting" } : { label: "Synced with note", tone: "active" };
 }
 
-/** The skills whose sync is paused and waits for a choice in the Inbox. */
+/** The skills whose sync is paused and waits for a choice in Notes > Skills. */
 export const pausedSkills = (skills: Skill[]) => skills.filter((s) => !s.archived && !!s.link?.paused);
 
 export const syncTitle = (name: string) => `Sync paused: ${name}`;

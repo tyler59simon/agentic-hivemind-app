@@ -115,7 +115,7 @@ export function retargetAll(notebook: string, from: string, to: string) {
 /** The `docs-changed` event: staged edits of folder notebook pages changed in the store (a proposal was written, accepted or rejected). */
 export interface DocsChanged { domain: string; notebook: string; paths: string[] }
 
-/** Living Memory staged, settled or removed a folder page proposal: the Inbox's list and the open proposal read again. */
+/** Living Memory staged, settled or removed a folder page proposal: Agent edits' list and the open proposal read again. */
 export function onDocsChanged(client: QueryClient, { paths }: DocsChanged) {
   if (!paths.some((p) => p.startsWith(".folder-proposals/"))) return;
   client.invalidateQueries({ queryKey: ["lm-proposals", "*"] });

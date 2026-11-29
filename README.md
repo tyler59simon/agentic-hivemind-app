@@ -6,14 +6,14 @@ It runs on Tauri 2 with React and TypeScript, on Windows, macOS and Linux. It is
 
 ## What it does
 
-- **Layout:** a sidebar with a project picker and its sections (Home, Inbox, Agents, Notes, and Settings; the project's wiki and skills are Notes > Wiki and Notes > Skills; schedules, spending and memory maintenance are in Settings), and a top bar with a breadcrumb and a search field. Every section is scoped to the picked project, or to all memory.
+- **Layout:** a sidebar with a project picker and its sections (Home, Agents, Notes, and Settings; the project's wiki and skills are Notes > Wiki and Notes > Skills; schedules, spending and memory maintenance are in Settings), and a top bar with a breadcrumb and a search field. Every section is scoped to the picked project, or to all memory.
 - **Memory:**
   - a library with search, tabs by note type, and Status, Scope (project, domain, all domains) and Tag filters; the selected note is previewed beside the list
   - a quick switcher (Ctrl+O) and a command palette (Ctrl+P)
   - live refresh when agents write
 - **Notes:** open as tabs, side by side in up to three panes. A note page has Reading, Source and History tabs, and a context rail with its connections (backlinks, outgoing links, replaces / replaced by, links to missing notes), recent history, outline, details and a local graph. Hovering a note link shows its summary.
 - **Home:** the picked project's current plan, next open items, recent notes and commits, and what needs review. Its Architecture tab shows the project's systems (all systems when no project is picked).
-- **Inbox:** everything that waits for you, across projects, with one count on the sidebar. Its groups are agent code edits (with an Ask Codex button that has a read-only Codex review a diff), notes due for confirmation and drafts, notebook page edits agents proposed (store notebooks and folder notebooks; a folder notebook also shows "N agent edits" on the Notes page, and an accepted edit is kept in the page's file history), Executive captures, what maintenance changed in the last week (each with Undo and Looks right), registry updates an agent proposed, and skill proposals.
+- **What waits for you:** each kind is decided on its own page, and Home's Needs you links to it. Page edits agents proposed to folder notebooks are in Notes > Agent edits (a notebook with some shows "N agent edits"; an accepted edit is kept in the page's file history). Skill proposals and paused skill syncs are in Notes > Skills. Registry updates an agent proposed are on the system's Architecture tab, and Executive captures open from Home. Hivemind has no local code review: review agent work in GitHub.
 - **Architecture** (Home tab): a system's containers drawn from its Architecture Suite model (context and container levels, pan, zoom, select a box to inspect it), with its decisions, runbooks and weaknesses. Background agent sessions are listed in Agents.
 - **Editor:**
   - CodeMirror with Obsidian-style live preview, plus a plain Source mode
@@ -28,7 +28,7 @@ It runs on Tauri 2 with React and TypeScript, on Windows, macOS and Linux. It is
 - **Tags** (under Memory): the taxonomy by facet with usage counts. Tags can be added, renamed or merged, and tags in use but not registered can be fixed.
 - **Quick capture:** a global hotkey (default Ctrl+Alt+M) or the tray icon opens a small window to save a note without opening the app.
 - **Agent roles:** chat sessions start as an architect, developer, reviewer, researcher or tester, each with a permission profile Hivemind builds (read only, research, or edit its own worktree), live CPU and memory use, and a verdict from reviewers and testers.
-- **Learning:** after you approve or dismiss a session's edits, a capped, tool-free reviewer drafts notes for Living Memory and skill proposals; you approve them in the Inbox.
+- **Learning:** when a chat session ends after edits or a long run, a capped, tool-free reviewer drafts notes into Living Memory's proposal inbox (`alm proposals list`).
 - **Skills** (Notes > Skills): approved procedures are kept with every version and published to Claude Code and Codex (`~/.claude/skills`, `~/.codex/skills`), with use counts and how the sessions that used them were reviewed.
 - **Schedules (Settings):** scheduled or event-driven work (morning briefings, memory maintenance, weekly wiki rebuilds, and custom automations such as reviews of new commits, skill upkeep, drift checks and failure investigations) with ask-first, budgets and notifications. Custom automations are listed only while "Show custom automations" is on.
 - **Architecture drift:** the Architecture Suite's diff, check and verify, plus hand-edited outputs and commits since the output was made.
@@ -46,7 +46,7 @@ Living Memory stays the only writer, and Hivemind never touches the store's file
 
 ## Requirements
 
-- **Living Memory with the app bridge and direct writes:** its `version` reports API level 1 or later, the `serve`, `list`, `domains` and `version` commands, and `capabilities.direct_writes` 1 or later. Hivemind will not open an older one and says to update it. The Inbox settles staged notes and page edits through the one `proposals` command (`capabilities.proposals` 1; it replaced `doc proposals`, `doc accept` and `doc reject`), so update Living Memory and Hivemind together. Backlinks and the graph also need `links`; without it Hivemind says so and the rest still works.
+- **Living Memory with the app bridge and direct writes:** its `version` reports API level 1 or later, the `serve`, `list`, `domains` and `version` commands, and `capabilities.direct_writes` 1 or later. Hivemind will not open an older one and says to update it. Agent edits settles page edits through the one `proposals` command (`capabilities.proposals` 1; it replaced `doc proposals`, `doc accept` and `doc reject`), so update Living Memory and Hivemind together. Backlinks and the graph also need `links`; without it Hivemind says so and the rest still works.
 - **Python 3.10+** with SQLite FTS5. Hivemind uses the interpreter Living Memory's installer recorded, so the app and Living Memory's hooks run the same one.
 - **To build:** Rust (stable), Node 20+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/). On Windows that means the MSVC C++ Build Tools and WebView2. On Linux the tray icon needs `libayatana-appindicator3`.
 
@@ -93,7 +93,7 @@ What managed policy turns off in Hivemind: when Claude Code has any managed poli
 
 ## Uninstall
 
-1. **Before you uninstall:** in Settings, under **Before you uninstall**, press Check. For each session worktree, end the session, approve or discard its edits, and remove the worktree; then delete the `hivemind/...` branches already merged. Unapproved edits live only in those worktrees, inside the app data folder below. Deleting that folder loses them and leaves stale entries in each repository's `.git/worktrees` until you run `git worktree prune` there. Commits already on a session's branch are in your repository and survive. Branches with unmerged commits are listed but never deleted.
+1. **Before you uninstall:** in Settings, under **Before you uninstall**, press Check. For each session worktree, end the session, keep or discard its edits, and remove the worktree; then delete the `hivemind/...` branches already merged. Uncommitted edits live only in those worktrees, inside the app data folder below. Deleting that folder loses them and leaves stale entries in each repository's `.git/worktrees` until you run `git worktree prune` there. Commits already on a session's branch are in your repository and survive. Branches with unmerged commits are listed but never deleted.
 2. **Run the uninstaller.**
 3. **What stays afterwards:**
    - App data. With Tauri's default installers, the NSIS uninstaller keeps `%APPDATA%\dev.hivemind.app` unless you tick its option to delete app data, and the MSI never removes it. It holds settings, `agent-sessions`, `worktrees`, `terminals`, `learning` and `skills`. WebView2 data is in `%LOCALAPPDATA%\dev.hivemind.app`. Delete both folders to remove everything.

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { agentRename, agentTranscript, agentUsage, engineOf, enginesText, reviewFiles, type SessionInfo } from "../../lib/agent";
 import { getSettings } from "../../lib/lm";
 import { OTHER_FOLDERS, otherFolders, realProject } from "../../lib/folders";
-import { openInbox, openSession, openSystem, startSession, useApp } from "../../store";
+import { openSession, openSystem, startSession, useApp } from "../../store";
 import { ContextMenu } from "../../ui/ContextMenu";
 import { tabKey } from "../../ui/focus";
 import { Menu } from "../../ui/Menu";
@@ -17,8 +17,7 @@ import { RemoveWorktree } from "../agents/Chat";
 import { build } from "../agents/events";
 import { useSessionDraft } from "../agents/draft";
 import { useShownEngines } from "../agents/engines";
-import { isEnded, repoName, waitingForReview } from "../agents/session";
-import { reviewVersion } from "../review/review";
+import { isEnded, repoName } from "../agents/session";
 import { useCurrentProject } from "../projects/useProject";
 import { noteQuery } from "../viewer/NoteView";
 import { termClose, termList, type ShellTarget } from "../../lib/term";
@@ -74,12 +73,15 @@ export function StopSession({ session }: { session?: SessionInfo }) {
   return <button className="outline" disabled={busy} onClick={stop}><Square size="1em" aria-hidden />Stop session</button>;
 }
 
+/** Changes whenever the worktree's listing can have changed. */
+const filesVersion = (info: SessionInfo): string =>
+  [info.turns, info.filesChanged?.files, info.filesChanged?.added, info.filesChanged?.removed, info.worktree?.reviewedSha, info.review?.at].join(":");
+
 /** What the terminal session works on, what it carries, and what it changed. */
 function Rail({ s }: { s: SessionInfo }) {
   const notes = useQueries({ queries: s.context.map((ref) => noteQuery(ref)) });
-  const running = registry.useRunning(s);
   const files = useQuery({
-    queryKey: ["agent", "review-files", s.id, reviewVersion(s)], queryFn: () => reviewFiles(s.id), enabled: !!s.worktree, staleTime: 0, retry: false,
+    queryKey: ["agent", "review-files", s.id, filesVersion(s)], queryFn: () => reviewFiles(s.id), enabled: !!s.worktree, staleTime: 0, retry: false,
   });
   const list = files.data ?? [];
   const tree = s.worktree;
@@ -109,12 +111,6 @@ function Rail({ s }: { s: SessionInfo }) {
           ))}
           {list.length > 8 && <p className="muted small">and {list.length - 8} more</p>}
         </Section>
-      )}
-      {(s.filesChanged?.files ?? 0) > 0 && (
-        <div>
-          <ArrowLink onClick={() => openInbox(s.id)}>Review diff</ArrowLink>
-          {running && <p className="muted small">Stop the session to approve the edits.</p>}
-        </div>
       )}
       {isEnded(s) && tree && <div className="rail-actions"><RemoveWorktree info={s} /></div>}
     </aside>
@@ -283,7 +279,6 @@ function PaneView({ index, tabs, activeId, views, onView, focused, split, over, 
                   <button className="text underline" disabled={live?.starting} title="Start the program again with the briefing, as a new conversation" onClick={() => restart(session, "fresh")}>Start over</button>
                 </>
               )}
-              {session && waitingForReview(session) && <span className="status-chip waiting">Waiting for review</span>}
               <span className="fill" />
               <span className={`term-dot ${line.tone}`} aria-hidden />
               <span className={line.tone === "failed" ? "failed-text" : undefined}>{line.text}</span>

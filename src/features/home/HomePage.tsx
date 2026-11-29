@@ -17,7 +17,7 @@ import { Modal } from "../../ui/Modal";
 import { dayMonth, PageHeader, Section, Split, Tabs } from "../../ui/Page";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
-import { isEnded, sessionForNote, waitingForReview } from "../agents/session";
+import { isEnded, sessionForNote } from "../agents/session";
 import { isoToday } from "../executive/commitments";
 import { CaptureDialog, ReviewDialog } from "../executive/Capture";
 import { HealthChip } from "../executive/parts";
@@ -91,7 +91,7 @@ function Continue({ project, members }: { project: Project; members: NoteRow[] }
   const session = plan && sessionForNote(sessions.data ?? [], project.slug, plan.ref);
   if (!plan) return null;
   const steps = progress(plan);
-  const state = session ? (waitingForReview(session) ? "session waiting for review" : session.status === "running" ? "session running" : session.status === "waiting" ? "session waiting for you" : isEnded(session) ? "" : "session ready") : "";
+  const state = session ? (session.status === "running" ? "session running" : session.status === "waiting" ? "session waiting for you" : isEnded(session) ? "" : "session ready") : "";
   const open = () => (session ? openSession(session.id) : useWorkspace.getState().openNote(plan.ref, { title: plan.title }));
   return (
     <button className="continue-bar" onClick={open} title={session ? "Resume the session" : "Open the plan"}>

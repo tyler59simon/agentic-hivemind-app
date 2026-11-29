@@ -75,8 +75,8 @@ export function useSnapshot(slug: string, id: string | null) {
 
 const DISMISSED = "hivemind.system-proposals-dismissed";
 const dismissedProposals = (): string[] => { try { return JSON.parse(localStorage.getItem(DISMISSED) ?? "[]"); } catch { return []; } };
-/** Every mounted `useSystemProposals` hears the new list when one of them dismisses: the Inbox page and the sidebar badge both
- *  hold one, and their counts must agree. */
+/** Every mounted `useSystemProposals` hears the new list when one of them dismisses: the Architecture tab and Home's Needs you
+ *  both hold one, and their counts must agree. */
 const dismissListeners = new Set<(dismissed: string[]) => void>();
 
 /** For each system: the agent sessions run for it, and the registry update the newest successful one proposed (until dismissed). */

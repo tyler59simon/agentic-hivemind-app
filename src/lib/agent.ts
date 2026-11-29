@@ -60,8 +60,6 @@ export interface RepoBranches { current: string | null; branches: string[] }
 
 export type ReviewState = "pending" | "approved" | "changes_requested" | "dismissed";
 export interface Review { state: ReviewState; commit: string | null; at: number }
-export interface FileContents { base: string | null; head: string | null; binary: boolean; tooLarge: boolean }
-export interface ToolOutput { text: string; ok: boolean; truncated: boolean }
 
 export interface SessionInfo {
   id: string; adapter: string; cliVersion: string | null; task: AgentTask; title: string;
@@ -98,7 +96,7 @@ export interface SessionInfo {
   verdict: Verdict | null;
   /** What started the session when it was not the user: `automation:<id>` or `review:<session>`. */
   origin?: string | null;
-  /** The Codex review session asked for from the Inbox, for this session's edits. */
+  /** The Codex review session once asked for on this session's edits (sessions from before INBOX-2). */
   reviewedBy?: string | null;
 }
 
@@ -205,21 +203,8 @@ export const agentAuthStatus = (engine: Engine) => invoke<AuthStatus>("agent_aut
 export const agentSession = (sessionId: string, fromSeq = 0) => invoke<SessionLog>("agent_session", { sessionId, fromSeq });
 
 export const reviewFiles = (sessionId: string) => invoke<FileChange[]>("review_files", { sessionId });
-export const reviewFile = (sessionId: string, path: string) => invoke<FileContents>("review_file", { sessionId, path });
-export const reviewApprove = (sessionId: string, message: string) => invoke<string>("review_approve", { sessionId, message });
-export const reviewStopAndApprove = (sessionId: string, message: string) => invoke<string>("review_stop_and_approve", { sessionId, message });
-export const reviewRequestTerminalChanges = (sessionId: string, text: string) => invoke<void>("review_request_terminal_changes", { sessionId, text });
-export const reviewRequestChanges = (sessionId: string, text: string) => invoke<void>("review_request_changes", { sessionId, text });
-/** Commit the session's edits as a checkpoint and start a read-only Codex reviewer on them. Resolves to the reviewer's session. */
-export const reviewAskCodex = (sessionId: string) => invoke<SessionInfo>("review_ask_codex", { sessionId });
-export const reviewDismiss = (sessionId: string) => invoke<void>("review_dismiss", { sessionId });
+/** Reset a session's worktree to its base and delete the files the agent created (Before you uninstall). */
 export const reviewDiscard = (sessionId: string) => invoke<void>("review_discard", { sessionId });
-/** Have Rust look at every session's worktree again; resolves to how many sessions changed. */
-export const reviewRefresh = () => invoke<number>("review_refresh");
-export const reviewToolOutput = (sessionId: string, toolUseId: string) => invoke<ToolOutput>("review_tool_output", { sessionId, toolUseId });
-
-/** The commit a session's proposed edits are compared with. */
-export const reviewBase = (w: Worktree) => w.reviewedSha ?? w.baseSha;
 
 export const sessionsQuery = () => ({ queryKey: ["agent", "sessions"], queryFn: agentSessions });
 export const enginesQuery = () => ({ queryKey: ["agent", "engines"], queryFn: agentEngines, staleTime: 60_000 });

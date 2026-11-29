@@ -17,11 +17,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {}, onCloseRequested: async () => () => {} }) }));
-vi.mock("../features/review/useInboxItems", () => ({ useInboxItems: () => ({ total: 0 }) }));
 vi.mock("../lib/connection", async (original) => ({ ...(await original<object>()), useSystemsEnabled: () => false, useProjectsEnabled: () => false }));
 vi.mock("../features/home/HomePage", () => ({ HomePage: () => <p>Home page</p> }));
 vi.mock("../features/agents/AgentWorkspace", () => ({ AgentWorkspace: () => null }));
-vi.mock("../features/review/InboxPage", () => ({ InboxPage: () => null }));
 vi.mock("../features/editor/NoteTab", () => ({ NoteTab: () => null }));
 vi.mock("../features/editor/NewNote", () => ({ NewNote: () => null }));
 // The first page has an editor, the others only text, so a pane's stop is the editor or else its panel. Like a real page, the

@@ -10,7 +10,7 @@ import { lastRun, runText } from "../skills/skills";
 import { useProjectsEnabled, useSystemsEnabled } from "../../lib/connection";
 import { sessionCapture } from "../../lib/executive";
 import { connect } from "../../lib/lm";
-import { openAutomation, openInbox, openProject, openSession, openSystem, startSession, useApp } from "../../store";
+import { openAutomation, openProject, openSession, openSystem, startSession, useApp } from "../../store";
 import { Markdown } from "../../ui/Markdown";
 import { Menu } from "../../ui/Menu";
 import { Confirm } from "../../ui/Modal";
@@ -25,8 +25,7 @@ import { ApprovalCard, Composer, FilesCard, RemoveWorktree } from "./Chat";
 import { announcement, apply, build, cost, duration, EMPTY, merge, type Finished, type Item, type Transcript as State } from "./events";
 import type { SeqEvent as LogEvent } from "../../lib/agent";
 import { announce } from "../../ui/announce";
-import { filesWord, reviewLabel } from "../review/review";
-import { ALLOWED_NOTE, CODEX_ALLOWED_NOTE, CODEX_COST_NOTE, CODEX_MODE_NOTE, codexPermissionLines, engineLabel, isCodex, isUnattended, resumeCommand, isEnded, permissionLines, POLICIES, repoName, usageText, VERDICT_LABELS, waitingForReview } from "./session";
+import { ALLOWED_NOTE, CODEX_ALLOWED_NOTE, CODEX_COST_NOTE, CODEX_MODE_NOTE, codexPermissionLines, engineLabel, isCodex, isUnattended, resumeCommand, isEnded, permissionLines, POLICIES, repoName, usageText, VERDICT_LABELS } from "./session";
 import { useSessionDraft } from "./draft";
 import { useShownEngines } from "./engines";
 import { StartSession } from "./StartSession";
@@ -36,8 +35,8 @@ import { StopSession, TerminalWorkspace } from "../terminal/TerminalWorkspace";
 const when = (ms: number) => new Date(ms).toLocaleString();
 const elapsed = (s: SessionInfo) => duration((s.endedAt ?? Date.now()) - s.startedAt);
 
-/** What an interactive transcript needs beyond the items: the session, which files card is the latest, and how to review it. */
-interface Chat { sessionId: string; engine: string; root?: string; latestFiles: number; chip: { text: string; tone: string } | null; onReview?: () => void }
+/** What an interactive transcript needs beyond the items: the session and which files card is the latest. */
+interface Chat { sessionId: string; engine: string; root?: string; latestFiles: number }
 
 function Entry({ item, index, chat }: { item: Item; index: number; chat?: Chat }) {
   const [open, setOpen] = useState(false);
@@ -75,7 +74,7 @@ function Entry({ item, index, chat }: { item: Item; index: number; chat?: Chat }
     case "approval":
       return <ApprovalCard item={item} sessionId={chat?.sessionId ?? ""} root={chat?.root} />;
     case "files":
-      return <FilesCard files={item.files} latest={index === chat?.latestFiles} chip={index === chat?.latestFiles ? chat.chip : null} onReview={chat?.onReview} />;
+      return <FilesCard files={item.files} latest={index === chat?.latestFiles} />;
     case "turn":
       if (item.outcome === "stopped") return <p className="turn-line">Stopped</p>;
       if (item.outcome === "error") return <div className="banner warn"><strong>The turn failed</strong><span className="small">{item.reason}</span></div>;
@@ -216,7 +215,7 @@ function Toolbar({ info, face, sessions, onAsk }: { info?: SessionInfo; face: In
 }
 
 /** What an interactive session works on, what it may do, what it changed, and how to end it. */
-function InteractiveRail({ info, onReview }: { info: SessionInfo; onReview?: () => void }) {
+function InteractiveRail({ info }: { info: SessionInfo }) {
   const client = useQueryClient();
   const projectsOn = useProjectsEnabled();
   const registry = useQuery({ ...projectsQuery(), enabled: projectsOn });
@@ -234,7 +233,7 @@ function InteractiveRail({ info, onReview }: { info: SessionInfo; onReview?: () 
   const claudeShown = useShownEngines().shows("claude");
   const reviewNow = () => {
     setReviewing(true);
-    learningReview(info.id).then(() => toast("Reviewing the session for lessons. Drafts appear in the Inbox."), (e) => toast(String(e), "error"))
+    learningReview(info.id).then(() => toast("Reviewing the session for lessons."), (e) => toast(String(e), "error"))
       .finally(() => setReviewing(false));
   };
   const refresh = () => client.invalidateQueries({ queryKey: ["agent", "sessions"] });
@@ -270,15 +269,15 @@ function InteractiveRail({ info, onReview }: { info: SessionInfo; onReview?: () 
         <p className="muted small">{isCodex(info) ? CODEX_ALLOWED_NOTE : ALLOWED_NOTE}</p>
       </Section>
       <Section title="Changes">
-        {files ? <Row icon={<FileText size="1.3em" aria-hidden />} onClick={onReview}>{filesWord(files)} {waitingForReview(info) ? "awaiting review" : "changed"}</Row>
+        {files ? <Row icon={<FileText size="1.3em" aria-hidden />}>{files} file{files === 1 ? "" : "s"} changed</Row>
           : <p className="muted small">No file changes yet.</p>}
       </Section>
       {info.interface === "chat" && task && (claudeShown || run) && (
         <Section title="Learning">
           {run ? <Row icon={<Lightbulb size="1.3em" aria-hidden />} meta={when(run.at)}>{runText(run)}</Row>
-            : <p className="muted small">Hivemind reviews a session for notes and skills when you approve or discard its edits, or when a long session ends.</p>}
+            : <p className="muted small">Hivemind reviews a session for notes when it ends after edits or a long run.</p>}
           {claudeShown && (
-            <button className="outline" disabled={reviewing} title="One tool-free Claude call that reads this session and proposes notes (and, after approval, a skill). It counts against the daily learning budget."
+            <button className="outline" disabled={reviewing} title="One tool-free Claude call that reads this session and proposes notes. It counts against the daily learning budget."
               onClick={reviewNow}>{run ? "Review again" : "Review for lessons now"}</button>
           )}
         </Section>
@@ -362,7 +361,6 @@ function Session({ id }: { id: string }) {
   const system = passport ? systems.data?.systems.find((s) => s.slug === passport.slug) : undefined;
   const interactive = info.mode === "interactive";
   const live = { ...info, status };
-  const review = info.worktree ? () => openInbox(info.id) : undefined;
   // What an Executive Assistant conversation decided is captured when it ends; this takes it again, and opens the review.
   const captureChat = async () => {
     setCapturing(true);
@@ -393,11 +391,11 @@ function Session({ id }: { id: string }) {
           )}
         </header>
         <div className="chat-scroll">
-          <Transcript state={state} running={running} chat={interactive ? { sessionId: info.id, engine: engineLabel(info), root: live.worktree?.path, chip: reviewLabel(live), onReview: review } : undefined} />
+          <Transcript state={state} running={running} chat={interactive ? { sessionId: info.id, engine: engineLabel(info), root: live.worktree?.path } : undefined} />
         </div>
         {interactive && <Composer info={live} transcript={state} />}
       </div>
-      {interactive ? <InteractiveRail info={live} onReview={review} /> : (
+      {interactive ? <InteractiveRail info={live} /> : (
         <aside className="split-rail agents-rail" aria-label="Session details">
           <Section title="Session context">
             {passport && (
@@ -484,7 +482,7 @@ export function AgentWorkspace() {
                   {g.items.map((s) => (
                     <button key={s.id} className={`session-item ${s.id === current ? "on" : ""}`} aria-current={s.id === current} onClick={() => openSession(s.id)} title={s.error ?? s.title}>
                       {s.interface === "terminal" ? <SquareTerminal size="1.3em" aria-hidden /> : <MessageSquare size="1.3em" aria-hidden />}
-                      <span className="grow">{s.title}{s.interface === "terminal" && waitingForReview(s) && <><br /><span className="status-chip waiting">Waiting for review</span></>}</span>
+                      <span className="grow">{s.title}</span>
                       {s.status === "running" && <><span className="nav-dot" aria-hidden /><span className="visually-hidden">, running</span></>}
                       {s.status === "waiting" && <><span className="nav-dot waiting" aria-hidden /><span className="visually-hidden">, waiting for you</span></>}
                     </button>

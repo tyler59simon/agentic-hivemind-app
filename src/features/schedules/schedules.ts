@@ -33,7 +33,7 @@ export const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export const TRIGGER_LABELS: Record<TriggerKind, string> = {
   every: "Every few hours", daily: "Daily", weekly: "Weekly", session_failed: "When a session fails",
-  review_approved: "When you approve a session's edits", commit: "After new commits", manual: "Only when run by hand",
+  commit: "After new commits", manual: "Only when run by hand",
 };
 
 /** A trigger of another kind, keeping the time of day where both have one. */

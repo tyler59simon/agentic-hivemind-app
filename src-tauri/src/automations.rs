@@ -30,11 +30,11 @@ pub enum Trigger {
     Weekly { days: Vec<u8>, at: u32 },
     /// A session the user started failed.
     SessionFailed,
-    /// The user approved a session's edits.
-    ReviewApproved,
     /// New commits on the project repository's current branch.
     Commit,
-    /// Only when the user runs it.
+    /// Only when the user runs it. `review_approved` (the user approved a session's edits) was removed with the Inbox
+    /// (INBOX-2); a saved automation with it loads as run by hand.
+    #[serde(alias = "review_approved")]
     Manual,
 }
 
@@ -262,7 +262,6 @@ pub fn trigger_text(trigger: &Trigger) -> String {
         Trigger::Daily { at } => format!("Daily at {}", clock(at)),
         Trigger::Weekly { days, at } => format!("{} at {}", days.iter().filter_map(|d| DAYS.get(*d as usize)).copied().collect::<Vec<_>>().join(", "), clock(at)),
         Trigger::SessionFailed => "When a session fails".into(),
-        Trigger::ReviewApproved => "When you approve a session's edits".into(),
         Trigger::Commit => "After new commits".into(),
         Trigger::Manual => "Only when run by hand".into(),
     }
@@ -1470,14 +1469,20 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_review_approved_trigger_loads_as_run_by_hand() {
+        // INBOX-2 removed "When you approve a session's edits"; an automation saved with it must not break the file.
+        let trigger: Trigger = serde_json::from_str(r#"{"kind":"review_approved"}"#).unwrap();
+        assert_eq!(trigger, Trigger::Manual);
+        assert_eq!(serde_json::to_value(&trigger).unwrap(), serde_json::json!({ "kind": "manual" }));
+    }
+
+    #[test]
     fn event_triggers_fire_matching_automations() {
         let (dir, autos) = store();
         let def = Automation { id: String::new(), enabled: true, project: Some("p".into()), repo: Some("r".into()),
             ..templates().into_iter().find(|t| t.id == "failure-investigation").unwrap() };
         autos.put(def, now_ms()).unwrap();
         let doer = Fake::default();
-        autos.on_event(&Trigger::ReviewApproved, "p", "r", "x".into(), &doer);
-        assert!(doer.ran.lock().unwrap().is_empty());
         autos.on_event(&Trigger::SessionFailed, "other", "C:/other", "A session failed elsewhere".into(), &doer);
         autos.on_event(&Trigger::SessionFailed, "p", "C:/elsewhere", "A session failed in another repository".into(), &doer);
         assert!(doer.ran.lock().unwrap().is_empty(), "another project's or repository's events stay there");

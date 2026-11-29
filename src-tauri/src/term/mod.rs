@@ -362,58 +362,6 @@ impl Manager {
         }
     }
 
-    /// Close a session's program and wait up to `timeout` for it to leave. Returns at once when nothing runs. The close
-    /// runs on a thread of its own, so the wait is bounded even when the program ignores the close for a while.
-    pub fn stop(&self, id: &str, timeout: Duration) -> Result<(), String> {
-        // The close and the wait are bound to this run's entry, not to the id: once it exits, a new run may take the id
-        // over (Request changes starts one), and that one must not be closed or waited for.
-        let Some(entry) = self.inner.terms.lock().unwrap().get(id).cloned() else { return Ok(()) };
-        let closing = entry.clone();
-        std::thread::spawn(move || {
-            closing.shared.close_requested.store(true, Ordering::SeqCst);
-            closing.pty.close();
-        });
-        let waited = Instant::now();
-        // The exit handler removes the entry and stores the status under one lock, so a missing entry means the status is set.
-        while self.inner.terms.lock().unwrap().get(id).is_some_and(|now| Arc::ptr_eq(now, &entry)) {
-            if waited.elapsed() >= timeout {
-                return Err(format!("The program did not stop within {} seconds.", timeout.as_secs()));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Ok(())
-    }
-
-    /// Start the session's program again in the CLI's resume form, with one more final argument that points it at
-    /// `feedback`. The caller holds the session's reservation (`held`). Nothing is attached to the program yet: its output
-    /// goes to the saved history, and the view shows it when the terminal is opened.
-    pub fn resume_with(&self, id: &str, feedback: &Path, held: &agent::Reservation) -> Result<TermInfo, String> {
-        if held.id() != id {
-            return Err("The reservation is for another session".into());
-        }
-        let inner = &self.inner;
-        let info = inner.agents.info(id)?;
-        if info.interface != Interface::Terminal {
-            return Err("This session is not a terminal session".into());
-        }
-        let engine = Engine::of(&info.adapter);
-        // Before the lock: finding a program and reading the CLI's files can take a while.
-        let saved = settings::load(&inner.settings_path);
-        let cli = launch::program(engine, &saved)?;
-        let thread = match engine {
-            Engine::Codex => inner.known_thread(&info),
-            Engine::Claude => info.engine_session.clone(),
-        };
-        let existing = if engine == Engine::Codex && !inner.home.as_os_str().is_empty() { cli_files::codex_thread_ids(&inner.home, agent::now_ms()) } else { Vec::new() };
-        let mut terms = inner.terms.lock().unwrap();
-        if terms.contains_key(id) {
-            return Err("This terminal is still running".into());
-        }
-        // Nobody looks at it yet; the view fits the program when it attaches.
-        let nobody: Output = Arc::new(|_| false);
-        self.launch(&mut terms, &info, StartMode::Resume, cli, thread, existing, &saved, (120, 30), nobody, false, Some(feedback))
-    }
-
     /// The CLI's own conversation file for a terminal session: its engine and path, None while there is no file yet.
     fn conversation_file(&self, session_id: &str) -> Result<Option<(Engine, PathBuf)>, String> {
         let inner = &self.inner;
@@ -963,29 +911,6 @@ pub fn shell_cwd(
         ShellTarget::Folder(path) => return scope::other_folder(saved, path),
     };
     if folder.is_dir() { Ok(folder) } else { Err(format!("The folder no longer exists: {}", folder.display())) }
-}
-
-/// Write the user's review comments to `<dir>/<session id>/context/review-<n>.md`, n being the next free number from 1, and
-/// return the file's path. The file holds the comments as they are written.
-pub fn write_feedback(dir: &Path, session_id: &str, text: &str) -> Result<PathBuf, String> {
-    let context = session_dir(dir, session_id)?.join("context");
-    std::fs::create_dir_all(&context).map_err(|e| format!("Could not create {}: {e}", context.display()))?;
-    let taken = std::fs::read_dir(&context)
-        .map_err(|e| format!("Could not read {}: {e}", context.display()))?
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_string_lossy().strip_prefix("review-")?.strip_suffix(".md")?.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
-    let file = context.join(format!("review-{}.md", taken + 1));
-    std::fs::write(&file, text).map_err(|e| format!("Could not write {}: {e}", file.display()))?;
-    Ok(file)
-}
-
-impl Manager {
-    /// `write_feedback` into this manager's folder.
-    pub fn feedback_file(&self, session_id: &str, text: &str) -> Result<PathBuf, String> {
-        write_feedback(&self.inner.dir, session_id, text)
-    }
 }
 
 /// Write `<dir>/<session id>/context/briefing.md` and return the `context` folder.
@@ -1900,54 +1825,6 @@ mod tests {
     }
 
     #[test]
-    fn stop_waits_for_the_program_to_leave() {
-        let rig = Rig::new("stop");
-        let id = rig.session(Some(rig.plain_tree()));
-        assert_eq!(rig.terms.stop(&id, Duration::from_secs(1)), Ok(()));
-        assert_eq!(rig.agents.info(&id).unwrap().status, Status::Idle);
-        rig.run(&id, lingering());
-        assert_eq!(rig.terms.stop(&id, Duration::from_secs(10)), Ok(()));
-        assert!(rig.terms.list().is_empty());
-        let info = rig.agents.info(&id).unwrap();
-        assert_eq!((info.status, info.error), (Status::Ended, None));
-        rig.clean();
-    }
-
-    #[test]
-    fn stop_gives_up_when_the_program_stays() {
-        let rig = Rig::new("stop-late");
-        let id = rig.session(Some(rig.plain_tree()));
-        rig.run(&id, lingering());
-        // The close needs a moment (the program is asked first); no time at all is never enough.
-        assert_eq!(rig.terms.stop(&id, Duration::ZERO), Err("The program did not stop within 0 seconds.".to_string()));
-        rig.wait_exits(1);
-        assert_eq!(rig.agents.info(&id).unwrap().status, Status::Ended);
-        rig.clean();
-    }
-
-    #[test]
-    fn feedback_files_are_numbered_and_hold_the_comments_only() {
-        let dir = std::env::temp_dir().join(format!("hivemind-feedback-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        let id = uuid::Uuid::new_v4().to_string();
-        let first = write_feedback(&dir, &id, "Rename `a` to `b`.
-
-- src/x.rs: add a test").unwrap();
-        let context = dir.join(&id).join("context");
-        assert_eq!(first, context.join("review-1.md"));
-        assert_eq!(std::fs::read_to_string(&first).unwrap(), "Rename `a` to `b`.
-
-- src/x.rs: add a test");
-        std::fs::write(context.join("briefing.md"), "Briefing").unwrap();
-        std::fs::write(context.join("review-4.md"), "old").unwrap();
-        let next = write_feedback(&dir, &id, "More").unwrap();
-        assert_eq!(next, context.join("review-5.md"));
-        assert!(!std::fs::read_to_string(context.join("review-1.md")).unwrap().contains("Briefing"));
-        assert_eq!(write_feedback(&dir, "../x", "no").unwrap_err(), "Invalid session id");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
     fn a_resume_with_feedback_ends_with_the_pointer_prompt() {
         let rig = Rig::new("resume-args");
         let id = rig.session(Some(rig.plain_tree()));
@@ -1979,33 +1856,4 @@ mod tests {
         rig.clean();
     }
 
-    #[test]
-    fn resume_with_starts_the_program_unattached_under_the_reservation() {
-        let rig = Rig::new("resume-with");
-        let id = rig.session(Some(rig.plain_tree()));
-        let other = rig.session(Some(rig.plain_tree()));
-        let file = rig.terms.feedback_file(&id, "Fix it").unwrap();
-        // Another session's reservation is no reason to start this one; nor is none.
-        let wrong = rig.agents.reserve(&other).unwrap();
-        assert_eq!(rig.terms.resume_with(&id, &file, &wrong).unwrap_err(), "The reservation is for another session");
-        drop(wrong);
-        assert!(rig.terms.list().is_empty());
-
-        let held = rig.agents.reserve(&id).unwrap();
-        // `open` still refuses to start it while the reservation is held; `resume_with` is the holder's way in.
-        let (output, _) = collector();
-        assert_eq!(rig.terms.open(&id, 80, 24, Some(StartMode::Resume), false, output.clone()).unwrap_err(), RESERVED);
-        let started = rig.terms.resume_with(&id, &file, &held).unwrap();
-        assert!(started.running);
-        assert_eq!(rig.agents.info(&id).unwrap().status, Status::Running);
-        assert_eq!(rig.terms.resume_with(&id, &file, &held).unwrap_err(), "This terminal is still running");
-        // Its output is saved although nothing is attached; the view attaches later and replays it.
-        wait_for("output saved", || !rig.saved(&id).is_empty());
-        drop(held);
-        let view = rig.terms.open(&id, 80, 24, None, true, output).unwrap();
-        assert!(view.running || rig.agents.info(&id).unwrap().status != Status::Running);
-        rig.terms.close(&id);
-        rig.wait_exits(1);
-        rig.clean();
-    }
 }

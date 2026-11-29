@@ -12,12 +12,10 @@ const page = vi.hoisted(() => ({ show: "canvas" as "canvas" | "drawio" }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({}) }));
 vi.mock("../features/projects/ProjectSwitcher", () => ({ ProjectSwitcher: () => <div className="project-switcher static">Project</div> }));
-vi.mock("../features/review/useInboxItems", () => ({ useInboxItems: () => ({ total: 0 }) }));
 vi.mock("../lib/connection", () => ({ useSystemsEnabled: () => false }));
 vi.mock("./Topbar", () => ({ Topbar: () => <header className="topbar" /> }));
 vi.mock("../features/notes/NotesPage", () => ({ NotesPage: () => null }));
 vi.mock("../features/agents/AgentWorkspace", () => ({ AgentWorkspace: () => null }));
-vi.mock("../features/review/InboxPage", () => ({ InboxPage: () => null }));
 vi.mock("../features/notes/PageView", () => ({ PageView: () => null }));
 vi.mock("../features/home/HomePage", async () => {
   const { default: CanvasEditor } = await import("../features/canvas/CanvasEditor");

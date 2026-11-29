@@ -4,10 +4,8 @@ import type { Milestone } from "../../lib/executive";
 import type { NoteRow, Project } from "../../lib/lm";
 import type { Notebook } from "../../lib/notebooks";
 import { itemsTagged, looseRefs } from "../executive/portfolio";
-import type { InboxKind } from "../../store";
 import { insideRepos } from "../projects/scope";
 import { dueBucket, sortTasks, type TaskItem } from "../notes/taskList";
-import type { InboxCounts } from "../review/worklist";
 
 /** One row of the open list: a task with a due date, or a milestone. */
 export type Entry =
@@ -104,24 +102,17 @@ export function rememberVisit(scope: string, now = Date.now()) {
   try { localStorage.setItem(`${VISIT_KEY}.${scope}`, String(now)); } catch { /* not remembered */ }
 }
 
-/** A row of "Needs you" for something the Inbox holds, and the group it opens. */
-export interface InboxRow { key: string; text: string; kind: InboxKind }
+/** A row of "Needs you" for a group of things that wait for the user; the page opens where they are decided. */
+export interface WaitingRow { key: "arch-proposals" | "arch-behind" | "pages" | "syncs"; text: string }
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** One row for each Inbox group that has something, except Captures (a row each, built by the page) and drafts/skills (which
- *  appear under agent needs). Includes unconfirmed agent-captured notes and architecture items so Home matches the Inbox badge. */
-export function inboxNeeds(
-  counts: InboxCounts,
-  notesDue: number,
-  extra: { unconfirmed?: number; archProposals?: number; archBehind?: number } = {},
-): InboxRow[] {
-  const out: InboxRow[] = [];
-  if (counts.code) out.push({ key: "code", text: `${plural(counts.code, "proposed file change")}`, kind: "code" });
-  if (extra.archProposals) out.push({ key: "arch-proposals", text: `${plural(extra.archProposals, "architecture update")} proposed`, kind: "architecture" });
-  if (extra.archBehind) out.push({ key: "arch-behind", text: `${plural(extra.archBehind, "architecture snapshot")} behind`, kind: "architecture" });
-  if (notesDue) out.push({ key: "due", text: `${plural(notesDue, "note")} due for review`, kind: "memory" });
-  if (extra.unconfirmed) out.push({ key: "unconfirmed", text: `${plural(extra.unconfirmed, "agent note")} to confirm`, kind: "memory" });
-  if (counts.pages) out.push({ key: "pages", text: `${plural(counts.pages, "page edit")} proposed by agents`, kind: "pages" });
-  if (counts.maintenance) out.push({ key: "maintenance", text: `${plural(counts.maintenance, "change")} made by maintenance to look over`, kind: "maintenance" });
+/** One row for each group that has something. Capture batches get a row each and skill proposals a row under agent needs, both
+ *  built by the page. */
+export function waitingNeeds(c: { archProposals?: number; archBehind?: number; pages?: number; syncs?: number }): WaitingRow[] {
+  const out: WaitingRow[] = [];
+  if (c.archProposals) out.push({ key: "arch-proposals", text: `${plural(c.archProposals, "architecture update")} proposed` });
+  if (c.archBehind) out.push({ key: "arch-behind", text: `${plural(c.archBehind, "architecture snapshot")} behind` });
+  if (c.pages) out.push({ key: "pages", text: `${plural(c.pages, "page edit")} proposed by agents` });
+  if (c.syncs) out.push({ key: "syncs", text: `${plural(c.syncs, "skill sync", "skill syncs")} paused` });
   return out;
 }

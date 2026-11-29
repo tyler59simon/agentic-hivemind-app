@@ -3,9 +3,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 
-/** The Inbox's groups: each is a tab of the page. */
-export type InboxKind = "code" | "memory" | "pages" | "captures" | "maintenance" | "architecture" | "skills";
-
 /** One page per sidebar section. Notes holds the notebook and memory trees and the open documents; `view: "people"` shows the People list and its setup; `view: "skills"` shows the
  *  skills library (on `skill` when given, or on the skill proposal `proposal`); `view: "edits"` shows the page edits agents proposed
  *  (on the proposal `proposal`, or first on `notebook`'s); `view: "wiki"` shows the wiki of the
@@ -16,8 +13,7 @@ export type InboxKind = "code" | "memory" | "pages" | "captures" | "maintenance"
 export type Route =
   | { page: "home"; view?: "briefings"; briefing?: string; capture?: string; tab?: "architecture"; system?: string }
   | { page: "agents"; session?: string; view?: "new" }
-  | { page: "notes"; notebook?: string; path?: string; view?: "tasks" | "views" | "tags" | "graph" | "wiki" | "skills" | "people" | "edits"; ref?: string; domain?: string; at?: string; edition?: "agent"; whole?: true; skill?: string; proposal?: string }
-  | { page: "inbox"; session?: string; file?: string; kind?: InboxKind };
+  | { page: "notes"; notebook?: string; path?: string; view?: "tasks" | "views" | "tags" | "graph" | "wiki" | "skills" | "people" | "edits"; ref?: string; domain?: string; at?: string; edition?: "agent"; whole?: true; skill?: string; proposal?: string };
 export type Page = Route["page"];
 
 /** The Settings sections a link can open at. Settings is not a route: it replaces the whole shell while it is open. */
@@ -75,11 +71,18 @@ const whenFree = (move: () => void) => { if (!stopped(move)) move(); };
  *  Version 9 moves the Wiki into Notes (CON-14): the project it named becomes the picked project.
  *  Version 10 removes the Workflows page (CON-20): its schedules are in Settings, so a saved Workflows route opens Home.
  *  Version 11 moves Skills into Notes > Skills and Maintenance into Settings (CON-22); a saved Maintenance route opens Home.
- *  Version 12 retires hosted notebooks (CON-18): a saved Notes route naming a page of one (`lm:<domain>:<notebook>`) opens Notes. */
+ *  Version 12 retires hosted notebooks (CON-18): a saved Notes route naming a page of one (`lm:<domain>:<notebook>`) opens Notes.
+ *  Version 13 removes the Inbox (INBOX-2): a saved Inbox (or older Review) route opens where its group is decided now: page edits in
+ *  Notes > Agent edits, skills in Notes > Skills, architecture on Home's Architecture tab, anything else on Home. */
 export function migrateNav(persisted: unknown, version = 1): unknown {
-  const saved = persisted as { route?: { page?: string; view?: string; q?: string; capture?: string; briefing?: string; system?: string; ref?: string; domain?: string; at?: string; edition?: string; project?: string; skill?: string; notebook?: string } } | null;
+  const saved = persisted as { route?: { page?: string; view?: string; q?: string; capture?: string; briefing?: string; system?: string; ref?: string; domain?: string; at?: string; edition?: string; project?: string; skill?: string; notebook?: string; kind?: string } } | null;
   const route = saved?.route;
   if (!route) return persisted;
+  if (version < 13 && (route.page === "inbox" || route.page === "review")) {
+    const to: Route = route.kind === "pages" ? { page: "notes", view: "edits" } : route.kind === "skills" ? { page: "notes", view: "skills" }
+      : route.kind === "architecture" ? { page: "home", tab: "architecture" } : { page: "home" };
+    return { ...saved, route: to };
+  }
   if (version < 12 && route.page === "notes" && route.notebook?.startsWith("lm:")) return { ...saved, route: { page: "notes" } };
   if (version < 11 && route.page === "skills") return { ...saved, route: { page: "notes", view: "skills", ...(route.skill ? { skill: route.skill } : {}) } };
   if (version < 11 && route.page === "maintenance") return { ...saved, route: { page: "home" } };
@@ -104,8 +107,6 @@ export function migrateNav(persisted: unknown, version = 1): unknown {
     home = { page: "home", tab: "architecture", ...(route.system ? { system: route.system } : {}) };
   } else if (route.page === "changes") {
     home = { page: "home" };
-  } else if (route.page === "review") {
-    return { ...saved, route: { ...route, page: "inbox" } };
   } else return persisted;
   return { ...saved, route: home };
 }
@@ -132,7 +133,7 @@ export const useApp = create<AppState>()(persist((set) => ({
   },
 }), {
   name: "hivemind.nav",
-  version: 12,
+  version: 13,
   storage: createJSONStorage(() => safeStorage),
   migrate: (persisted, version) => migrateNav(persisted, version) as AppState,
   partialize: (s) => ({ project: s.project, domain: s.domain, route: s.route }),
@@ -144,8 +145,6 @@ export const openProject = (slug: string | null) => whenFree(() => { app().setPr
 /** Show a system on Home's Architecture tab, whichever project is picked. */
 export const openSystem = (slug: string) => app().go({ page: "home", tab: "architecture", system: slug });
 export const openSession = (session: string) => app().go({ page: "agents", session });
-/** Show the Inbox: on one session's edits (and one file) when given, or on one group. */
-export const openInbox = (session?: string, file?: string, kind?: InboxKind) => app().go({ page: "inbox", session, file, kind });
 export const openSkills = (skill?: string) => app().go({ page: "notes", view: "skills", ...(skill ? { skill } : {}) });
 /** Show one skill proposal in Notes > Skills, where it is approved or rejected. */
 export const openSkillProposal = (proposal: string) => app().go({ page: "notes", view: "skills", proposal });

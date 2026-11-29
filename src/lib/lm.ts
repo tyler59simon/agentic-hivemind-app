@@ -678,7 +678,7 @@ export const docProposals = (domain?: string, notebook?: string) =>
   run<{ proposals: DocProposalRow[] }>(proposals("list", undefined, ["--kind", "page", ...(domain ? ["--domain", domain] : []), ...(notebook ? [`--notebook=${notebook}`] : [])], true)).then((r) => r.proposals);
 export const docProposal = (id: string) => run<{ proposal: DocProposal }>(proposals("show", id, [], true)).then((r) => r.proposal);
 export const docAccept = (id: string) => run<DocReceipt>(proposals("accept", id));
-/** Pending page edits of every folder notebook (`proposals list --kind page`), for the Inbox. */
+/** Pending page edits of every folder notebook (`proposals list --kind page`), for Notes > Agent edits. */
 export const allProposalsQuery = () => ({ queryKey: ["lm-proposals", "*"], queryFn: () => docProposals() });
 /** Write the user's merge of a proposal and settle it as accepted, in one Living Memory operation, against the page's
  *  revision the merge was made from (null: the page must not exist). Needs `docs.accept_edited` (Codex review of

@@ -41,11 +41,11 @@ export const useFolderPolicyEnabled = () => useConnection(folderPolicyOn);
 export const folderPolicyEnabled = () => folderPolicyOn(useConnection.getState());
 
 /** Merging an agent's proposal writes and settles it in one operation (`proposals accept --edited`). Without it the write and
- *  the settling would be two steps, so the inbox offers only Accept and Reject (Codex review of 32fee20, D3). */
+ *  the settling would be two steps, so Agent edits offers only Accept and Reject (Codex review of 32fee20, D3). */
 export const useAcceptEditedEnabled = () => useConnection((s) => docsOn(s) && !!s.capabilities?.docs?.accept_edited);
 
 /** Folder notebook pages can be read and proposed to (`doc read --file`, `doc propose --file`), and their proposals settle through
- *  `proposals`: the Inbox then reads, merges and accepts them (CON-9). */
+ *  `proposals`: Notes > Agent edits then reads, merges and accepts them (CON-9). */
 const folderProposalsOn = (s: { commands: string[]; capabilities?: Capabilities }) => docsOn(s) && Number(s.capabilities?.docs?.folder_proposals ?? 0) >= 1;
 export const useFolderProposalsEnabled = () => useConnection(folderProposalsOn);
 

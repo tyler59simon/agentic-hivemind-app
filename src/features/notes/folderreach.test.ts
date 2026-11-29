@@ -177,7 +177,7 @@ describe("folder proposals (CON-9)", () => {
     expect(agentEdits(rows, { path: "E:\\Nothing" })).toBe(0);
   });
 
-  it("the Inbox names a folder page's notebook by its title, else by the folder, never by the nb- id", () => {
+  it("Agent edits names a folder page's notebook by its title, else by the folder, never by the nb- id", () => {
     const books = [{ path: "C:\\Users\\me\\Wiki", title: "Team wiki" }];
     const row = (folder: string) => ({ folder });
     expect(proposalWhere(row("C:/Users/me/Wiki"), books)).toEqual({ short: "Team wiki", long: "Team wiki" });

@@ -7,29 +7,22 @@ const run = (state: string, at = NOW - 1000) => ({ id: state + at, automation: "
 describe("agentNeeds", () => {
   it("lists what waits for the user, with where to go", () => {
     const needs = agentNeeds({
-      memoryDrafts: 2, skillDrafts: 1, runs: [run("waiting"), run("failed"), run("failed", NOW - 2 * 86_400_000)],
-      drift: { system: "pay", attention: true, summary: "3 commits behind" } as never, stale: 4, duplicates: 1, now: NOW,
+      skillDrafts: 1, runs: [run("waiting"), run("failed"), run("failed", NOW - 2 * 86_400_000)],
+      drift: { system: "pay", attention: true, summary: "3 commits behind" } as never, now: NOW,
     });
     expect(needs.map((x) => x.text)).toEqual([
-      "2 learned note drafts to approve or reject", "1 skill proposal to approve or reject", "1 automation run waiting for you to start", "1 automation run failed today",
-      "Architecture drift: 3 commits behind", "4 stale notes and 1 possible duplicate in memory",
+      "1 skill proposal to approve or reject", "1 automation run waiting for you to start", "1 automation run failed today", "Architecture drift: 3 commits behind",
     ]);
-    expect(needs[4].target).toEqual({ page: "architecture", system: "pay" });
-    expect(needs[0].target).toEqual({ page: "inbox", kind: "memory" });
-    expect(needs[1].target).toEqual({ page: "skills" });
-    expect(needs[2].target).toEqual({ page: "schedules" });
-    expect(needs[5].target).toEqual({ page: "inbox", kind: "memory" });
+    expect(needs[0].target).toEqual({ page: "skills" });
+    expect(needs[1].target).toEqual({ page: "schedules" });
+    expect(needs[3].target).toEqual({ page: "architecture", system: "pay" });
     const behindOnly = { system: "pay", attention: true, summary: "3 commits behind", edited: [], findings: null, layout: null } as never;
-    const none = { memoryDrafts: 0, skillDrafts: 0, runs: [], now: NOW };
+    const none = { skillDrafts: 0, runs: [], now: NOW };
     expect(agentNeeds({ ...none, drift: behindOnly, behindShown: true })).toEqual([]);
     expect(agentNeeds({ ...none, drift: behindOnly })).toHaveLength(1);
   });
-  it("sends skill drafts alone to the Inbox's Skills group", () => {
-    const [need] = agentNeeds({ memoryDrafts: 0, skillDrafts: 2, runs: [], now: NOW });
-    expect(need.target).toEqual({ page: "skills" });
-  });
   it("is empty when nothing waits", () => {
-    expect(agentNeeds({ memoryDrafts: 0, skillDrafts: 0, runs: [run("succeeded")], drift: { attention: false } as never, now: NOW })).toEqual([]);
+    expect(agentNeeds({ skillDrafts: 0, runs: [run("succeeded")], drift: { attention: false } as never, now: NOW })).toEqual([]);
   });
 });
 

@@ -2,11 +2,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ContextMenu } from "../ui/ContextMenu";
 import { contextMenuKey, menuPointFor } from "../ui/focus";
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, House, NotebookPen, PanelLeftClose, PanelLeftOpen, Settings, SquareCheck, Terminal, type LucideIcon } from "lucide-react";
+import { ChevronDown, House, NotebookPen, PanelLeftClose, PanelLeftOpen, Settings, Terminal, type LucideIcon } from "lucide-react";
 import logo from "../assets/logo.png";
 import { useAboutDialog } from "../features/help/AboutDialog";
 import { ProjectSwitcher } from "../features/projects/ProjectSwitcher";
-import { useInboxItems } from "../features/review/useInboxItems";
 import { useShortcutsDialog } from "../features/shortcuts/ShortcutsDialog";
 import { dotOf, useAttention } from "../features/terminal/attention";
 import { sessionsQuery } from "../lib/agent";
@@ -24,7 +23,6 @@ import { useLayout } from "./layout";
 /** The sections, in the order the sidebar lists them; Settings follows them (CON-22). Skills is in Notes and Maintenance in Settings. */
 export const SECTIONS: { page: Page; label: string; icon: LucideIcon }[] = [
   { page: "home", label: "Home", icon: House },
-  { page: "inbox", label: "Inbox", icon: SquareCheck },
   { page: "agents", label: "Agents", icon: Terminal },
   { page: "notes", label: "Notes", icon: NotebookPen },
 ];
@@ -61,8 +59,6 @@ export function Sidebar({ info, onSettings, onReconnect }: { info: ConnectInfo; 
   const waiting = sessions.data?.some((s) => s.status === "waiting") || attention === "waiting";
   const running = sessions.data?.some((s) => s.status === "running");
   const unsaved = useWorkspace((s) => s.panes.some((p) => p.tabs.some((t) => s.dirty[t.id])));
-  // One count for the Inbox: the same total as its All tab.
-  const inboxTotal = useInboxItems().total;
   const user = info.user || "You";
   const mark = (p: Page) => (p === "agents" && waiting ? "An agent session is waiting for you" : p === "agents" && attention === "done" ? "A terminal finished" : p === "agents" && running ? "An agent session is running" : p === "notes" && unsaved ? "A document has unsaved edits" : null);
 
@@ -83,7 +79,6 @@ export function Sidebar({ info, onSettings, onReconnect }: { info: ConnectInfo; 
             onContextMenu={(e) => { e.preventDefault(); setMenu(p === "home" ? null : { page: p, x: e.clientX, y: e.clientY, from: e.currentTarget }); }}
             onKeyDown={(e) => { if (contextMenuKey(e) && p !== "home") { e.preventDefault(); setMenu({ page: p, ...menuPointFor(e.currentTarget), from: e.currentTarget }); } }}>
             <Icon size="1.35em" aria-hidden /><span className="grow">{label}</span>
-            {p === "inbox" && inboxTotal > 0 && <><span className="nav-count" title={`${inboxTotal} waiting for you`} aria-hidden>{inboxTotal}</span><span className="visually-hidden">, {inboxTotal} waiting for you</span></>}
             {mark(p) && <><span className={`nav-dot ${p === "agents" && waiting ? "waiting" : p === "agents" && attention === "done" ? "done" : p === "notes" ? "unsaved" : ""}`} title={mark(p)!} aria-hidden /><span className="visually-hidden">, {mark(p)}</span></>}
           </button>
         ))}

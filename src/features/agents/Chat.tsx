@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, AtSign, ChevronDown, ChevronRight, CircleCheck, CircleSlash, CircleX, File, LoaderCircle, Send, ShieldQuestion, Square } from "lucide-react";
+import { AtSign, ChevronDown, ChevronRight, CircleCheck, CircleSlash, CircleX, File, LoaderCircle, Send, ShieldQuestion, Square } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { agentAnswer, agentInterrupt, agentRemoveWorktree, agentSend, type FileChange, type SessionInfo } from "../../lib/agent";
 import { useProjectsEnabled } from "../../lib/connection";
@@ -86,8 +86,8 @@ export function ApprovalCard({ item, sessionId, root }: { item: Extract<Item, { 
   );
 }
 
-/** The files the agent changed in a turn. Only the latest card can be reviewed. */
-export function FilesCard({ files, latest, chip, onReview }: { files: FileChange[]; latest: boolean; chip: { text: string; tone: string } | null; onReview?: () => void }) {
+/** The files the agent changed in a turn. */
+export function FilesCard({ files, latest }: { files: FileChange[]; latest: boolean }) {
   // Until the user toggles it, only the latest card is open.
   const [toggled, setOpen] = useState<boolean | null>(null);
   const open = toggled ?? latest;
@@ -98,8 +98,7 @@ export function FilesCard({ files, latest, chip, onReview }: { files: FileChange
       <button className="files-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? <ChevronDown size="1.2em" aria-hidden /> : <ChevronRight size="1.2em" aria-hidden />}
         <File size="1.2em" aria-hidden />
-        <span>{files.length} file{files.length === 1 ? "" : "s"} proposed · <span className="num-add">+{added}</span> <span className="num-del">−{removed}</span></span>
-        {chip && <span className={"status-chip " + chip.tone}>{chip.text}</span>}
+        <span>{files.length} file{files.length === 1 ? "" : "s"} changed · <span className="num-add">+{added}</span> <span className="num-del">−{removed}</span></span>
       </button>
       {open && (
         <>
@@ -112,7 +111,6 @@ export function FilesCard({ files, latest, chip, onReview }: { files: FileChange
               </li>
             ))}
           </ul>
-          {latest && onReview && <button className="outline" onClick={onReview}>Review changes<ArrowRight size="1.1em" aria-hidden /></button>}
         </>
       )}
     </div>

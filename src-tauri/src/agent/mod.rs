@@ -47,7 +47,6 @@ pub const LIMIT: &str = "3 agent sessions are already working; wait for one to f
 const STOPPED: &str = "The agent process has stopped";
 const STDERR_LINES: usize = 5;
 const TITLE: usize = 60;
-const MAX_OUTPUT: usize = 400_000; // characters of one tool result that `tool_output` returns
 const RESERVED: &str = "A review action is running for this session";
 const BUSY: &str = "This session is busy";
 const ALREADY_RESERVED: &str = "A review action is already running for this session";
@@ -102,10 +101,6 @@ pub trait Adapter: Send + Sync {
     /// also be made to replay a log: the working folder, the permission mode, and the engine's own
     /// conversation id when the session already has one (`SessionInfo.engine_session`), and the model the user picked.
     fn driver(&self, cwd: &Path, policy: PolicyMode, engine_session: Option<&str>, model: Option<&str>) -> Box<dyn Driver>;
-    /// The whole text and the outcome of the tool result with this id, when the line carries it.
-    fn tool_result(&self, _line: &str, _tool_use_id: &str) -> Option<(bool, String)> {
-        None
-    }
     /// Whether the manager records a `processStarted` event each time it starts a process for a session.
     /// True for an engine whose driver must begin again (a handshake) with every process.
     fn marks_process_start(&self) -> bool {
@@ -282,15 +277,6 @@ pub fn review_after_turn(review: Option<Review>, before: Option<&Totals>, after:
         }
         _ => review,
     }
-}
-
-/// The full text of one tool result, read back from the raw log.
-#[derive(Serialize, Debug, PartialEq)]
-pub struct ToolOutput {
-    pub text: String,
-    pub ok: bool,
-    /// The text was longer than MAX_OUTPUT characters; its end is kept.
-    pub truncated: bool,
 }
 
 /// What `agent_start` may be told besides the task and the prompt.
@@ -1212,23 +1198,6 @@ impl Manager {
         }
         saved.map_err(|e| format!("Could not save the session list: {e}"))?;
         Ok(info)
-    }
-
-    /// The full text of one tool result, read back from the raw log. The summary in the event is clipped from the start; a
-    /// test run's totals are at the end, so only the end of a very long result is kept.
-    pub fn tool_output(&self, id: &str, tool_use_id: &str) -> Result<ToolOutput, String> {
-        let info = self.info(id)?;
-        let records = store::read_log(&self.inner.dir, id)?;
-        let found = records.iter().rev().find_map(|record| match record {
-            Record::Raw { raw, .. } => self.inner.adapter_of(&info).tool_result(raw, tool_use_id),
-            Record::Event { .. } => None,
-        });
-        let (ok, text) = found.ok_or("That tool call has no result in this session's log")?;
-        let length = text.chars().count();
-        if length <= MAX_OUTPUT {
-            return Ok(ToolOutput { text, ok, truncated: false });
-        }
-        Ok(ToolOutput { text: text.chars().skip(length - MAX_OUTPUT).collect(), ok, truncated: true })
     }
 
     /// The process id of every chat session that has a process now.
@@ -2298,12 +2267,6 @@ mod tests {
                 return codex::Codex.driver(cwd, policy, engine_session, model);
             }
             ClaudeCode.driver(cwd, policy, engine_session, model)
-        }
-        fn tool_result(&self, line: &str, id: &str) -> Option<(bool, String)> {
-            if self.codex {
-                return codex::Codex.tool_result(line, id);
-            }
-            ClaudeCode.tool_result(line, id)
         }
         fn marks_process_start(&self) -> bool {
             self.codex
@@ -3537,33 +3500,6 @@ mod tests {
         assert_eq!(rig.manager.set_policy(&started.id, PolicyMode::PreApproved).unwrap_err(), "Unknown policy");
         rig.manager.end(&started.id).unwrap();
         assert_eq!(rig.manager.set_policy(&started.id, PolicyMode::Ask).unwrap_err(), "This session has ended");
-    }
-
-    #[test]
-    fn tool_output_is_read_from_the_log() {
-        let rig = Rig::printing("tool-output", &WORK);
-        let started = rig.start(None).unwrap();
-        rig.finish(&started.id);
-        assert_eq!(
-            rig.manager.tool_output(&started.id, "toolu_01"),
-            Ok(ToolOutput { text: "print('hi') # 100% <ok> | done".into(), ok: true, truncated: false })
-        );
-        assert_eq!(
-            rig.manager.tool_output(&started.id, "toolu_99"),
-            Err("That tool call has no result in this session's log".to_string())
-        );
-        assert_eq!(rig.manager.tool_output("../index", "toolu_01"), Err("Invalid session id".to_string()));
-        assert_eq!(rig.manager.tool_output("00000000-0000-4000-8000-000000000009", "toolu_01"), Err("Unknown session".to_string()));
-
-        // A result above MAX_OUTPUT keeps its end.
-        let long = format!("{}{}", "a".repeat(10), "é".repeat(MAX_OUTPUT));
-        let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_07", "content": long, "is_error": true}]}}).to_string();
-        let big = Rig::printing("tool-output-big", &[line.as_str()]);
-        let started = big.start(None).unwrap();
-        big.finish(&started.id);
-        let output = big.manager.tool_output(&started.id, "toolu_07").unwrap();
-        assert_eq!((output.ok, output.truncated, output.text.chars().count()), (false, true, MAX_OUTPUT));
-        assert!(output.text.chars().all(|c| c == 'é'));
     }
 
     #[test]
