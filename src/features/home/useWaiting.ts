@@ -43,5 +43,11 @@ export function useWaiting(project?: Project) {
     return stale?.behind ? [{ system, stale }] : [];
   }), [tracked, staleness]);
 
-  return { pages, skills, syncs, captures, proposals, behind };
+  // Still reading, or a read that failed: Home must not call that an empty queue (Codex review of INBOX-2, C3). A failed read
+  // still shows what the others found.
+  const reads = [docsOn ? pageDrafts : null, skillDrafts, skillList, systemsOn ? registry : null].filter((q) => q !== null);
+  const loading = reads.some((q) => q.isLoading);
+  const error = reads.find((q) => q.error)?.error ?? null;
+
+  return { pages, skills, syncs, captures, proposals, behind, loading, error };
 }

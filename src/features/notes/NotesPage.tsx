@@ -119,7 +119,7 @@ export function NotesPage() {
           {wikiOn && <button type="button" className={`link-row${route.page === "notes" && route.view === "wiki" ? " on" : ""}`} onClick={() => go({ page: "notes", view: "wiki" })}><BookOpen size="1em" aria-hidden /> Wiki</button>}
           <button type="button" className={`link-row${route.page === "notes" && route.view === "skills" ? " on" : ""}`} onClick={() => go({ page: "notes", view: "skills" })}><Sparkles size="1em" aria-hidden /> Skills</button>
           <button type="button" className={`link-row${route.page === "notes" && route.view === "people" ? " on" : ""}`} onClick={() => go({ page: "notes", view: "people" })}><Users size="1em" aria-hidden /> People</button>
-          {docsOn && pendingEdits > 0 && <button type="button" className={`link-row${route.page === "notes" && route.view === "edits" ? " on" : ""}`} onClick={() => openPageEdits()}><FilePen size="1em" aria-hidden /> Agent edits <span className="nav-count">{pendingEdits}</span></button>}
+          {docsOn && (pendingEdits > 0 || !!edits.error) && <button type="button" className={`link-row${route.page === "notes" && route.view === "edits" ? " on" : ""}`} onClick={() => openPageEdits()}><FilePen size="1em" aria-hidden /> Agent edits <span className="nav-count">{pendingEdits}</span></button>}
         </div>
         <MemoryTree tree={memory} />
         {notebooks.isLoading && <p className="muted small pad" role="status">Loading notebooks…</p>}

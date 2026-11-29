@@ -417,7 +417,7 @@ fn run_review(app: &AppHandle, id: &str, trigger: learning::Trigger) {
         let _ = app.emit("learning-changed", &run);
         let staged = run.memory.len() + usize::from(run.skill.is_some());
         if staged > 0 {
-            notify::session(app, id, &run.title, &format!("Hivemind learned {staged} thing{} from this session; see Review", if staged == 1 { "" } else { "s" }));
+            notify::session(app, id, &run.title, &format!("Hivemind learned {staged} thing{} from this session; it waits in Living Memory's proposal inbox", if staged == 1 { "" } else { "s" }));
         } else if run.state == "failed" && trigger == learning::Trigger::Manual {
             notify::session(app, id, &run.title, run.error.as_deref().unwrap_or("The review failed"));
         }
@@ -1840,7 +1840,7 @@ fn executive_reports(app: AppHandle) -> conductor::Handler {
         let (app, id) = (app.clone(), id.clone());
         std::thread::spawn(move || {
             match capture_session(&app, &id, false) {
-                Ok(Some(_)) => notify::session(&app, &id, "Executive assistant", "What this conversation decided is ready to review in Inbox"),
+                Ok(Some(_)) => notify::session(&app, &id, "Executive assistant", "What this conversation decided is ready to review on Home, under Needs you"),
                 Ok(None) => {}
                 Err(e) => notify::session(&app, &id, "Executive assistant", &format!("Could not capture what this conversation decided ({e}). Capture it again from the conversation.")),
             }

@@ -148,7 +148,7 @@ export function BeforeUninstall({ onOpenSession }: { onOpenSession?: (session: s
       {found && !empty && <p className="muted small">After this, also see the Uninstall section of the README: the app data the uninstaller keeps and <code>alm maintenance disable</code>.</p>}
       {discarding && (
         <Confirm title="Discard this session's edits?" action="Discard edits" danger
-          message={`This resets the worktree of "${discarding.title}" to its review base (the last approved commit, else where it started) and deletes the files the agent created. It cannot be undone.`}
+          message={`This throws away the uncommitted edits in the worktree of "${discarding.title}" and deletes the files the agent created. Commits on its branch are kept. It cannot be undone.`}
           onAnswer={(yes) => { const tree = discarding; setDiscarding(null); if (yes) run(() => reviewDiscard(tree.session)); }} />
       )}
     </section>

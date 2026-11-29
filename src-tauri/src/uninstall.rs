@@ -151,12 +151,13 @@ fn toplevel(folder: &str) -> Option<String> {
     Some(main).filter(|t| !t.is_empty())
 }
 
-/// Refuse when the worktree has changed files now (tracked or untracked; files git ignores are not counted).
+/// Refuse when the worktree has uncommitted changes now (tracked or untracked; files git ignores are not counted). Commits on
+/// the session's branch stay in the repository when the worktree goes, so they do not count.
 pub fn check_clean(tree: &worktree::Worktree) -> Result<(), String> {
     if !Path::new(&tree.path).is_dir() {
         return Ok(());
     }
-    match worktree::changes(tree)?.len() {
+    match worktree::uncommitted(tree)?.len() {
         0 => Ok(()),
         n => Err(format!("The worktree has {n} changed file{} now; review or discard them first, then check again", if n == 1 { "" } else { "s" })),
     }
@@ -182,7 +183,7 @@ pub fn inventory(sessions: &[SessionInfo], saved: &Settings) -> Result<Inventory
                 branch: tree.branch.clone(),
                 path: tree.path.clone(),
                 exists,
-                files: exists.then(|| worktree::changes(tree).ok().map(|f| f.len() as u64)).flatten(),
+                files: exists.then(|| worktree::uncommitted(tree).ok().map(|f| f.len() as u64)).flatten(),
                 review: info.review.as_ref().map(|r| r.state),
             })
         })
@@ -385,6 +386,12 @@ mod tests {
         assert!(check_clean(&busy).unwrap_err().starts_with("The worktree has 1 changed file now"));
         std::fs::remove_file(Path::new(&busy.path).join("late.txt")).unwrap();
         assert_eq!(check_clean(&busy), Ok(()));
+        // Work the agent committed on its branch stays in the repository, so it does not block removal (INBOX-2).
+        std::fs::write(Path::new(&busy.path).join("kept.txt"), "committed by the agent\n").unwrap();
+        sh(Path::new(&busy.path), &["add", "kept.txt"]);
+        sh(Path::new(&busy.path), &["-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit", "-q", "-m", "agent work"]);
+        assert_eq!(check_clean(&busy), Ok(()));
+        assert!(!worktree::changes(&busy).unwrap().is_empty(), "the review base still sees the commit");
         // A nested repository is not counted as a change, but git will not remove the worktree without force.
         let nested = Path::new(&busy.path).join("nested");
         std::fs::create_dir_all(&nested).unwrap();

@@ -175,6 +175,8 @@ describe("folder proposals (CON-9)", () => {
     const rows = [row("C:/Users/me/Wiki"), row("c:/users/me/wiki"), row("C:/Users/me/Wiki", "accepted"), row("D:/Other"), row(undefined)];
     expect(agentEdits(rows, { path: "C:\\Users\\me\\Wiki" })).toBe(2);
     expect(agentEdits(rows, { path: "E:\\Nothing" })).toBe(0);
+    // An orphaned proposal is decided under Other folders, so the notebook's badge does not count it (Codex review of INBOX-2, C4).
+    expect(agentEdits(rows.map((r) => ({ ...r, orphaned: true })), { path: "C:\\Users\\me\\Wiki" })).toBe(0);
   });
 
   it("Agent edits names a folder page's notebook by its title, else by the folder, never by the nb- id", () => {

@@ -5,7 +5,7 @@ import { BookOpenCheck, History, RefreshCwOff, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { classify } from "../../lib/errors";
 import { learningQuery, skillAction, skillHistory, skillLink, skillProposalsQuery, skillsQuery, skillsUpkeep, skillUnlink, type Skill } from "../../lib/skills";
-import { openSession, openSettings, useApp } from "../../store";
+import { openSession, openSettings, replaceIfStill, useApp } from "../../store";
 import { Markdown } from "../../ui/Markdown";
 import { Confirm } from "../../ui/Modal";
 import { ArrowLink, Row, Section } from "../../ui/Page";
@@ -128,7 +128,8 @@ export function SkillsPane() {
   const learning = useQuery(learningQuery());
   const [showArchived, setShowArchived] = useState(false);
   const list = (skills.data ?? []).filter((s) => showArchived || !s.archived);
-  const pickedProposal = useApp((s) => (s.route.page === "notes" && s.route.view === "skills" ? s.route.proposal : undefined));
+  const route = useApp((s) => s.route);
+  const pickedProposal = route.page === "notes" && route.view === "skills" ? route.proposal : undefined;
   const waitingList = proposals.data ?? [];
   const proposal = waitingList.find((p) => p.id === pickedProposal);
   const selected = proposal ? undefined : list.find((s) => s.name === picked) ?? list[0];
@@ -145,9 +146,9 @@ export function SkillsPane() {
         <button onClick={upkeep} title="Propose archiving skills unused for 30 days, or whose sessions are mostly rejected">Check for stale skills</button>
       </div>
       <p className="muted small">
-        Procedures learned from approved work, published to Claude Code and Codex. A skill made from a runbook note stays in sync with it.{" "}
+        Procedures published to Claude Code and Codex. A skill made from a runbook note stays in sync with it.{" "}
         {status ? (status.enabled
-          ? <>The reviewer reads finished sessions and proposes notes and skills; you approve skill proposals here.</>
+          ? <>The reviewer reads finished sessions and proposes notes; skill proposals wait here for you.</>
           : <>The post-session reviewer is off.</>) : null}
         {status && <> <ArrowLink onClick={() => openSettings("learning")}>Learning settings</ArrowLink></>}
       </p>
@@ -168,7 +169,8 @@ export function SkillsPane() {
           {waitingList.length > 0 && <h2 className="review-group">Skills</h2>}
           {skills.isLoading && <p className="muted pad">Loading…</p>}
           {skills.error && <p className="error pad">{classify(skills.error).message}</p>}
-          {!skills.isLoading && !list.length && <p className="muted pad">No skills yet. Skills come from sessions whose edits you approved, or from a runbook note (Make a skill).</p>}
+          {proposals.error && <p className="error pad">Skill proposals could not be read: {classify(proposals.error).message}</p>}
+          {!skills.isLoading && !list.length && <p className="muted pad">No skills yet. Make one from a runbook note (Make a skill).</p>}
           {list.map((s) => {
             const state = skillState(s);
             return (
@@ -190,7 +192,7 @@ export function SkillsPane() {
             </button>
           ))}
         </nav>
-        {proposal ? <div className="review-pane"><SkillProposalCard key={proposal.id} proposal={proposal} onDone={() => go({ page: "notes", view: "skills" }, { replace: true })} /></div>
+        {proposal ? <div className="review-pane"><SkillProposalCard key={proposal.id} proposal={proposal} onDone={() => replaceIfStill(route, { page: "notes", view: "skills" })} /></div>
           : selected ? <SkillDetail key={selected.name} skill={selected} /> : <div className="review-pane" />}
       </div>
     </div>

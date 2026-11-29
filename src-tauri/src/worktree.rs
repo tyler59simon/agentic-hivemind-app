@@ -244,9 +244,19 @@ pub(crate) fn parse_changes(numstat: &str, names: &str) -> Vec<FileChange> {
 }
 
 pub fn changes(tree: &Worktree) -> Result<Vec<FileChange>, String> {
+    changes_since(tree, tree.review_base())
+}
+
+/// The files that differ from `HEAD`, untracked ones included: what is not committed. Commits the agent made on the session's
+/// branch are not counted (INBOX-2: nothing advances the review base any more, so `changes` also lists committed work).
+pub fn uncommitted(tree: &Worktree) -> Result<Vec<FileChange>, String> {
+    changes_since(tree, "HEAD")
+}
+
+fn changes_since(tree: &Worktree, base: &str) -> Result<Vec<FileChange>, String> {
     let dir = Path::new(&tree.path);
-    let numstat = run(dir, &["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", tree.review_base()])?;
-    let names = run(dir, &["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", tree.review_base()])?;
+    let numstat = run(dir, &["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base])?;
+    let names = run(dir, &["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base])?;
     let others = run(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let mut files = parse_changes(&numstat, &names);
     for path in others.split('\0').filter(|p| !p.is_empty()) {

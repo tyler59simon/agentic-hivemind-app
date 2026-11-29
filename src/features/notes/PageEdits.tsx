@@ -7,7 +7,7 @@ import { useDocsEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { allProposalsQuery, type DocProposalRow } from "../../lib/lm";
 import { notebooksQuery, type Notebook } from "../../lib/notebooks";
-import { useApp } from "../../store";
+import { replaceIfStill, useApp } from "../../store";
 import { age, ProposalDetail, proposalWhere } from "./ProposalInbox";
 import { notebookForFolder } from "./reach";
 
@@ -40,7 +40,9 @@ export function PageEdits() {
   const from = route.page === "notes" ? route.notebook : undefined;
   // The picked proposal, else the first of the notebook the user came from, else the first of all.
   const selected = all.find((r) => r.id === picked) ?? groups.find((g) => g.key === from)?.rows[0] ?? all[0];
-  const pick = (id?: string) => go({ page: "notes", view: "edits", ...(id ? { proposal: id } : {}) }, { replace: true });
+  const pick = (id: string) => go({ page: "notes", view: "edits", proposal: id }, { replace: true });
+  // After a decision the list moves to the next edit, of the same notebook first.
+  const settled = () => replaceIfStill(route, { page: "notes", view: "edits", ...(from ? { notebook: from } : {}) });
   const where = (row: DocProposalRow) => proposalWhere(row, notebooks.data ?? []);
 
   return (
@@ -71,7 +73,7 @@ export function PageEdits() {
                 <h2>{selected.path}</h2>
                 <p className="muted small">In {where(selected).long} · {selected.base_revision ? "edit" : "new page"} · {age(selected.created)}{selected.orphaned ? " · its folder is no longer registered" : ""}</p>
                 {selected.note && <p>{selected.note}</p>}
-                <ProposalDetail key={selected.id} row={selected} onSettled={() => pick()} />
+                <ProposalDetail key={selected.id} row={selected} onSettled={settled} />
               </div>
             )}
           </div>

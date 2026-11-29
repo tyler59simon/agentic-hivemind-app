@@ -6,6 +6,7 @@ import { Bot, Clock, Inbox, Layers } from "lucide-react";
 import { useMemo } from "react";
 import { sessionsQuery } from "../../lib/agent";
 import { useSystemsEnabled } from "../../lib/connection";
+import { classify } from "../../lib/errors";
 import type { RepoActivity } from "../../lib/git";
 import { driftQuery } from "../../lib/architecture";
 import type { Project } from "../../lib/lm";
@@ -109,8 +110,9 @@ export function NeedsReview({ project }: { project?: Project }) {
   };
   const openRow = (r: WaitingRow) => (r.key === "pages" ? openPageEdits() : r.key === "syncs" ? openSkills(waiting.syncs[0]?.name) : openArchitecture(r.key));
   return (
-    <Section title="Needs you" count={rows.length + needs.length + captures.length}
-      empty={!rows.length && !needs.length && !captures.length ? "Nothing is waiting for you." : undefined}>
+    <Section title="Needs you" count={rows.length + needs.length + captures.length} loading={waiting.loading}
+      empty={!waiting.loading && !waiting.error && !rows.length && !needs.length && !captures.length ? "Nothing is waiting for you." : undefined}>
+      {!!waiting.error && <p className="error small">Some waiting items could not be read: {classify(waiting.error).message}</p>}
       {rows.map((r) => (
         <Row key={r.key} icon={r.key.startsWith("arch") ? <Layers size="1.3em" aria-hidden /> : <Clock size="1.3em" aria-hidden />} onClick={() => openRow(r)}>{r.text}</Row>
       ))}

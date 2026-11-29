@@ -16,6 +16,8 @@ const notebooks = [
   { id: "nb-b", path: "C:\\Notes\\B", title: "Beta" },
 ];
 let rows: DocProposalRow[] = [];
+/** The onSettled each proposal's detail got when it was first drawn, as an accept in flight holds it. */
+let settles: Record<string, () => void> = {};
 
 vi.mock("../../lib/connection", () => ({ useDocsEnabled: () => true }));
 vi.mock("../../lib/lm", () => ({ allProposalsQuery: () => ({ queryKey: ["lm-proposals", "*"], queryFn: async () => rows }) }));
@@ -23,7 +25,10 @@ vi.mock("../../lib/notebooks", () => ({ notebooksQuery: () => ({ queryKey: ["not
 vi.mock("./ProposalInbox", () => ({
   age: () => "now",
   proposalWhere: (r: DocProposalRow) => ({ short: r.folder, long: r.folder }),
-  ProposalDetail: ({ row: r, onSettled }: { row: DocProposalRow; onSettled: () => void }) => <button data-detail={r.id} onClick={onSettled}>settle</button>,
+  ProposalDetail: ({ row: r, onSettled }: { row: DocProposalRow; onSettled: () => void }) => {
+    settles[r.id] ??= onSettled;
+    return <button data-detail={r.id} onClick={onSettled}>settle</button>;
+  },
 }));
 
 const { editGroups, PageEdits } = await import("./PageEdits");
@@ -56,7 +61,7 @@ async function mount() {
 }
 const shown = () => document.querySelector("[data-detail]")?.getAttribute("data-detail");
 
-beforeEach(() => { rows = [row("a1", "C:/Notes/A"), row("b1", "C:/Notes/B")]; });
+beforeEach(() => { rows = [row("a1", "C:/Notes/A"), row("b1", "C:/Notes/B")]; settles = {}; });
 afterEach(async () => { await act(async () => root?.unmount()); root = null; document.body.innerHTML = ""; });
 
 describe("PageEdits", () => {
@@ -73,6 +78,15 @@ describe("PageEdits", () => {
     expect(shown()).toBe("b1");
     await act(async () => (document.querySelector("[data-detail]") as HTMLButtonElement).click());
     expect(useApp.getState().route).toEqual({ page: "notes", view: "edits" });
+  });
+
+  // Codex review of INBOX-2, C2: a decision that settles after the user moved on leaves their route alone.
+  it("does not take the user back when a decision settles after they moved on", async () => {
+    useApp.setState({ route: { page: "notes", view: "edits", proposal: "b1" } });
+    await mount();
+    await act(async () => useApp.setState({ route: { page: "notes", view: "edits", proposal: "a1" } }));
+    await act(async () => settles.b1());
+    expect(useApp.getState().route).toEqual({ page: "notes", view: "edits", proposal: "a1" });
   });
 
   it("says so when no edit waits", async () => {

@@ -37,7 +37,7 @@ export function notebookForFolder<T extends { path: string }>(notebooks: T[], fo
 
 /** How many pending page edits agents proposed to this folder notebook's pages (CON-9). */
 export const agentEdits = (rows: DocProposalRow[], notebook: { path: string }) =>
-  rows.filter((r) => r.status === "pending" && notebookForFolder([notebook], r.folder)).length;
+  rows.filter((r) => r.status === "pending" && !r.orphaned && notebookForFolder([notebook], r.folder)).length;
 
 /** Record Living Memory's answer in Hivemind's registry. */
 const record = (id: string, policy: FolderPolicy) => invoke<Notebook>("notebook_reach_record", { id, ...policy });

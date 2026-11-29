@@ -146,6 +146,9 @@ export const openProject = (slug: string | null) => whenFree(() => { app().setPr
 export const openSystem = (slug: string) => app().go({ page: "home", tab: "architecture", system: slug });
 export const openSession = (session: string) => app().go({ page: "agents", session });
 export const openSkills = (skill?: string) => app().go({ page: "notes", view: "skills", ...(skill ? { skill } : {}) });
+/** Replace the route with `next`, but only while it is still `shown`: a write that settles after the user moved on must not
+ *  take them back (Codex review of INBOX-2, C2). */
+export const replaceIfStill = (shown: Route, next: Route) => { if (same(app().route, shown)) app().go(next, { replace: true }); };
 /** Show one skill proposal in Notes > Skills, where it is approved or rejected. */
 export const openSkillProposal = (proposal: string) => app().go({ page: "notes", view: "skills", proposal });
 /** Show the page edits agents proposed, first those of `notebook` when given. */

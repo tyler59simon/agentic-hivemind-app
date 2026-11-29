@@ -7,7 +7,7 @@ use crate::agent::scope::{self, AgentTask};
 use crate::agent::{self, Manager, Review, ReviewState, SessionInfo};
 use crate::git::{is_sha, run_captured};
 use crate::settings::Settings;
-use crate::worktree::{self, FileChange, Totals, Worktree};
+use crate::worktree::{self, FileChange, Worktree};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,9 +46,11 @@ fn canonical(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Throw the edits away: the branch goes back to the review base and untracked files are removed.
-pub fn reset_to_base(tree: &Worktree) -> Result<(), String> {
+/// Throw away what is not committed: tracked edits and untracked files. Commits on the session's branch are kept (INBOX-2:
+/// nothing approves them any more, so they are the agent's own and may be the only copy of its work).
+pub fn reset_uncommitted(tree: &Worktree) -> Result<(), String> {
     let dir = Path::new(&tree.path);
-    run(dir, &["reset", "--hard", tree.review_base()], WRITE)?;
+    run(dir, &["reset", "--hard", "HEAD"], WRITE)?;
     run(dir, &["clean", "-fd"], WRITE)?;
     Ok(())
 }
@@ -199,9 +201,10 @@ pub fn discard(agents: &Manager, worktrees_dir: &Path, id: &str) -> Result<(), S
     let _held = agents.reserve(id)?;
     let tree = checked_worktree(&agents.info(id)?, worktrees_dir)?;
     checked_for_write(id, &tree)?;
-    reset_to_base(&tree)?;
+    reset_uncommitted(&tree)?;
+    let left = worktree::totals(&worktree::changes(&tree)?);
     agents.amend(id, |info| {
-        info.files_changed = Some(Totals::default());
+        info.files_changed = Some(left);
         info.review = Some(Review { state: ReviewState::Dismissed, commit: None, at: agent::now_ms() });
     })?;
     Ok(())
@@ -419,11 +422,13 @@ mod tests {
         make_edits(&tree);
         std::fs::create_dir_all(dir.join("junk").join("deep")).unwrap();
         std::fs::write(dir.join("junk").join("deep").join("x.txt"), "x\n").unwrap();
-        reset_to_base(&tree).unwrap();
-        assert_eq!(worktree::changes(&tree).unwrap(), vec![]);
-        assert!(!dir.join("new.txt").exists() && !dir.join("junk").exists() && !dir.join("later.txt").exists());
+        let committed = head(dir);
+        reset_uncommitted(&tree).unwrap();
+        assert_eq!(worktree::uncommitted(&tree).unwrap(), vec![]);
+        assert!(!dir.join("new.txt").exists() && !dir.join("junk").exists());
+        assert!(dir.join("later.txt").exists(), "the agent's own commit is kept");
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap().replace("\r\n", "\n"), "bee\n");
-        assert_eq!(head(dir), tree.base_sha);
+        assert_eq!(head(dir), committed);
     }
 
     #[test]
