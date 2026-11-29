@@ -18,6 +18,17 @@ describe("the document zoom in App.css", () => {
     expect(decl(':root[data-doc-width="full"] .note.doc-column', "max-width")).toEqual(["none"]);
   });
 
+  it("lets code and text files, PDFs and the Word preview use the whole pane, not the 54rem note width", () => {
+    for (const child of [".md-editor.text-editor", ".pdf-shell", ".docx-preview-shell"]) {
+      expect(decl(`.note.file-editor:has(> ${child})`, "max-width")).toEqual(["none"]);
+    }
+  });
+
+  it("makes a PDF or Word preview page as tall as the pane, so the viewer scrolls its own pages and Fit page sees the real height", () => {
+    expect(decl(".note-page.file-page:has(.pdf-shell)", "height")).toEqual(["100%"]);
+    expect(decl(".note-page.file-page:has(.docx-preview-shell)", "height")).toEqual(["100%"]);
+  });
+
   it("never sets a minimum width on the column, so it cannot grow past the pane", () => {
     for (const r of rules.filter((x) => x.selectors.some((s) => /^\.(note|markdown|md-editor)(\.doc-column)?$/.test(s)))) {
       expect([r.selectors, r.decls.has("min-width")]).toEqual([r.selectors, false]);

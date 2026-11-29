@@ -850,6 +850,11 @@ input[type="checkbox"] { accent-color: var(--success); }
 /* Full width has no length to multiply (`calc(none * 1)` would be invalid), so it is stated: the column fills the pane at any zoom,
    and the text wraps there. Typography sets the attribute on <html>. */
 :root[data-doc-width="full"] .note.doc-column { max-width: none; }
+/* Code and text files, PDFs and the Word preview use the whole pane (DOC-ZOOM): their lines and pages have their own widths. */
+.note.file-editor:has(> .md-editor.text-editor), .note.file-editor:has(> .pdf-shell), .note.file-editor:has(> .docx-preview-shell) { max-width: none; }
+/* A PDF or Word preview page is as tall as the pane, so the viewer scrolls its own pages: Fit page then measures the real height,
+   and the zoom presets stay inside the window. Without this the page grew to the whole document and the pane scrolled it. */
+.note-page.file-page:has(.pdf-shell), .note-page.file-page:has(.docx-preview-shell) { height: 100%; }
 .properties { display: grid; grid-template-columns: 1fr; gap: var(--sp-3); margin: 0; }
 .properties div { display: grid; grid-template-columns: minmax(4.5rem, 7rem) 1fr; gap: var(--sp-10); }
 .properties dt { color: var(--muted); }
