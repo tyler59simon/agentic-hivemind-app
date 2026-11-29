@@ -16,7 +16,7 @@ describe("agentNeeds", () => {
     ]);
     expect(needs[4].target).toEqual({ page: "architecture", system: "pay" });
     expect(needs[0].target).toEqual({ page: "inbox", kind: "memory" });
-    expect(needs[1].target).toEqual({ page: "inbox", kind: "skills" });
+    expect(needs[1].target).toEqual({ page: "skills" });
     expect(needs[2].target).toEqual({ page: "schedules" });
     expect(needs[5].target).toEqual({ page: "inbox", kind: "memory" });
     const behindOnly = { system: "pay", attention: true, summary: "3 commits behind", edited: [], findings: null, layout: null } as never;
@@ -26,7 +26,7 @@ describe("agentNeeds", () => {
   });
   it("sends skill drafts alone to the Inbox's Skills group", () => {
     const [need] = agentNeeds({ memoryDrafts: 0, skillDrafts: 2, runs: [], now: NOW });
-    expect(need.target).toEqual({ page: "inbox", kind: "skills" });
+    expect(need.target).toEqual({ page: "skills" });
   });
   it("is empty when nothing waits", () => {
     expect(agentNeeds({ memoryDrafts: 0, skillDrafts: 0, runs: [run("succeeded")], drift: { attention: false } as never, now: NOW })).toEqual([]);

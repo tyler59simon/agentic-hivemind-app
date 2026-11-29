@@ -1,6 +1,6 @@
 // Edits agents staged for a folder notebook page (`alm doc propose --file`, CON-9). The user reads each as a diff against the
 // page as it is now, then accepts, merges by hand or rejects it. Agents can only propose. `ProposalDetail` is one proposal's
-// diff and decisions, used by the Inbox's Pages group.
+// diff and decisions, used by Notes > Agent edits (PageEdits.tsx).
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { pageBody, pageText, readFolderPage } from "../../documents/pageText";
@@ -36,7 +36,7 @@ async function loadOne(id: string, client: QueryClient, orphaned = false): Promi
   return { proposal, page, proposed: pageText(proposal.body), nb };
 }
 
-/** Where a page proposal lands, as the Inbox says it: the title of Hivemind's notebook for the folder or else the folder's own
+/** Where a page proposal lands, as Agent edits says it: the title of Hivemind's notebook for the folder or else the folder's own
  *  name (its `nb-` id means nothing to the user). */
 export function proposalWhere(row: Pick<DocProposalRow, "folder">, notebooks: Pick<Notebook, "path" | "title">[]): { short: string; long: string } {
   const name = notebookForFolder(notebooks, row.folder)?.title ?? (row.folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || row.folder);

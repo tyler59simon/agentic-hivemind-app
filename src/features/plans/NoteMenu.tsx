@@ -9,7 +9,7 @@ import { usePdfCapable } from "../../lib/pdfExport";
 import { refreshStore } from "../../lib/refresh";
 import { skillFromNote } from "../../lib/skills";
 import { toastWriteFailure } from "../../lib/stale";
-import { openInbox } from "../../store";
+import { openSkillProposal } from "../../store";
 import { Menu } from "../../ui/Menu";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
@@ -73,7 +73,7 @@ export function NoteMenu({ refId, paper }: { refId: string; paper?: { white: boo
     { label: "Make a skill…", show: n.type === "runbook" && n.status === "active", act: () => {
       skillFromNote(refId).then((p) => {
         client.invalidateQueries({ queryKey: ["skills"] });
-        toast(`Skill proposal ${p.name} is waiting in the Inbox. Once approved, the skill stays in sync with this note`, "info", { label: "Open Inbox", run: () => openInbox(undefined, undefined, "skills") });
+        toast(`Skill proposal ${p.name} is waiting in Skills. Once approved, the skill stays in sync with this note`, "info", { label: "Open Skills", run: () => openSkillProposal(p.id) });
       }, (e) => toast(classify(e).message, "error"));
     } },
     { label: paper?.white ? "Theme background" : "White background", show: !!paper, act: () => { paper?.flip(); } },

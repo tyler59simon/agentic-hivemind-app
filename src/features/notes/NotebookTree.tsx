@@ -92,7 +92,7 @@ function reachLabel(reach: { visibility?: Visibility; private?: boolean }) {
 /** One notebook: its header, and its sections and pages as an expandable tree. */
 export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
   notebook: Notebook; onSettings: () => void;
-  /** Page edits agents proposed to a folder notebook (CON-9) wait in the Inbox's Pages group; `onEdits` opens it. */
+  /** Page edits agents proposed to a folder notebook (CON-9) wait in Notes > Agent edits; `onEdits` opens it. */
   edits?: number; onEdits?: () => void;
 }) {
   const client = useQueryClient();
@@ -234,7 +234,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
           {reach && <span className="badge">{reach}</span>}
         </button>
         {!!edits && (
-          <button className="icon-button proposals-badge" title={`${edits} proposed ${edits === 1 ? "edit" : "edits"} from agents, waiting in the Inbox`}
+          <button className="icon-button proposals-badge" title={`${edits} proposed ${edits === 1 ? "edit" : "edits"} from agents, waiting for you`}
             onClick={onEdits}><Inbox size="1em" aria-hidden />{edits} agent {edits === 1 ? "edit" : "edits"}</button>
         )}
         <button className="icon-button" title="Today's daily page" aria-label="Today" onClick={() => openToday(client, notebook.id).catch(fail)}><CalendarDays size="1.1em" aria-hidden /></button>

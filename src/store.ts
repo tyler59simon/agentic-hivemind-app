@@ -7,7 +7,8 @@ import { createJSONStorage, persist, type StateStorage } from "zustand/middlewar
 export type InboxKind = "code" | "memory" | "pages" | "captures" | "maintenance" | "architecture" | "skills";
 
 /** One page per sidebar section. Notes holds the notebook and memory trees and the open documents; `view: "people"` shows the People list and its setup; `view: "skills"` shows the
- *  skills library (on `skill` when given); `view: "wiki"` shows the wiki of the
+ *  skills library (on `skill` when given, or on the skill proposal `proposal`); `view: "edits"` shows the page edits agents proposed
+ *  (on the proposal `proposal`, or first on `notebook`'s); `view: "wiki"` shows the wiki of the
  *  picked project, at the page `at` of `domain` and in the agent-written `edition`, or with `whole` the wiki of the whole domain.
  *  Home shows the picked project (or all of them); `view: "briefings"` opens its
  *  list of briefings, `briefing` one briefing, and `capture` the review of one capture batch; `tab: "architecture"` shows the
@@ -15,7 +16,7 @@ export type InboxKind = "code" | "memory" | "pages" | "captures" | "maintenance"
 export type Route =
   | { page: "home"; view?: "briefings"; briefing?: string; capture?: string; tab?: "architecture"; system?: string }
   | { page: "agents"; session?: string; view?: "new" }
-  | { page: "notes"; notebook?: string; path?: string; view?: "tasks" | "views" | "tags" | "graph" | "wiki" | "skills" | "people"; ref?: string; domain?: string; at?: string; edition?: "agent"; whole?: true; skill?: string }
+  | { page: "notes"; notebook?: string; path?: string; view?: "tasks" | "views" | "tags" | "graph" | "wiki" | "skills" | "people" | "edits"; ref?: string; domain?: string; at?: string; edition?: "agent"; whole?: true; skill?: string; proposal?: string }
   | { page: "inbox"; session?: string; file?: string; kind?: InboxKind };
 export type Page = Route["page"];
 
@@ -146,6 +147,10 @@ export const openSession = (session: string) => app().go({ page: "agents", sessi
 /** Show the Inbox: on one session's edits (and one file) when given, or on one group. */
 export const openInbox = (session?: string, file?: string, kind?: InboxKind) => app().go({ page: "inbox", session, file, kind });
 export const openSkills = (skill?: string) => app().go({ page: "notes", view: "skills", ...(skill ? { skill } : {}) });
+/** Show one skill proposal in Notes > Skills, where it is approved or rejected. */
+export const openSkillProposal = (proposal: string) => app().go({ page: "notes", view: "skills", proposal });
+/** Show the page edits agents proposed, first those of `notebook` when given. */
+export const openPageEdits = (notebook?: string) => app().go({ page: "notes", view: "edits", ...(notebook ? { notebook } : {}) });
 /** Open Settings, at a section when one is given (Schedules, Spend, Maintenance, Learning). */
 export const openSettings = (section?: SettingsSection) => useApp.setState({ settings: section ? { section } : {} });
 /** Open Settings > Schedules at one automation, shown even when it is a custom one and those are hidden. */

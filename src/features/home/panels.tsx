@@ -12,7 +12,7 @@ import type { Project } from "../../lib/lm";
 import { skillHistory } from "../../lib/skills";
 import { automationsQuery } from "../../lib/automations";
 import { ago } from "../../lib/text";
-import { openAutomation, openInbox, openSession, openSettings, openSkills, openSystem, useApp } from "../../store";
+import { openAutomation, openInbox, openPageEdits, openSession, openSettings, openSkills, openSystem, useApp } from "../../store";
 import { ArrowLink, Row, Section } from "../../ui/Page";
 import { agentActivity, agentNeeds, type Need } from "../projects/agentwork";
 import { useInboxItems } from "../review/useInboxItems";
@@ -109,8 +109,17 @@ export function NeedsReview({ project }: { project?: Project }) {
     runs: automations.data?.runs ?? [],
     drift: drift.data, behindShown: inbox.behind.length > 0, stale: inbox.kindTotals?.stale, duplicates: inbox.kindTotals?.duplicate, now: Date.now(),
   });
+  const go = useApp((s) => s.go);
   const open = (n: Need) => (n.target.page === "inbox" ? openInbox(undefined, undefined, n.target.kind)
+    : n.target.page === "skills" ? openSkills()
     : n.target.page === "architecture" ? openSystem(n.target.system) : openSettings("schedules"));
+  // Architecture rows open the one system they are about, or the Architecture tab when there are several.
+  const openArchitecture = (key: string) => {
+    const slugs = [...new Set((key === "arch-proposals" ? inbox.proposals : inbox.behind).map((i) => i.system.slug))];
+    if (slugs.length === 1) openSystem(slugs[0]);
+    else go({ page: "home", tab: "architecture" });
+  };
+  const openRow = (r: { key: string; kind: string }) => (r.kind === "pages" ? openPageEdits() : openInbox(undefined, undefined, r.kind as Parameters<typeof openInbox>[2]));
   return (
     <Section title="Needs you" count={rows.length + needs.length + captures.length} loading={due.isLoading || inbox.maintenanceLoading} error={due.error}
       empty={!due.isLoading && !inbox.maintenanceLoading && !rows.length && !needs.length && !captures.length ? "Nothing is waiting for you." : undefined}>
@@ -118,13 +127,13 @@ export function NeedsReview({ project }: { project?: Project }) {
         <Row key={r.key} icon={<CodeXml size="1.3em" aria-hidden />} onClick={() => openInbox(undefined, undefined, r.kind)}>{r.text}</Row>
       ))}
       {rows.filter((r) => r.kind === "architecture").map((r) => (
-        <Row key={r.key} icon={<Layers size="1.3em" aria-hidden />} onClick={() => openInbox(undefined, undefined, r.kind)}>{r.text}</Row>
+        <Row key={r.key} icon={<Layers size="1.3em" aria-hidden />} onClick={() => openArchitecture(r.key)}>{r.text}</Row>
       ))}
       {rows.filter((r) => r.kind !== "code" && r.kind !== "architecture").map((r) => (
-        <Row key={r.key} icon={<Clock size="1.3em" aria-hidden />} onClick={() => openInbox(undefined, undefined, r.kind)}>{r.text}</Row>
+        <Row key={r.key} icon={<Clock size="1.3em" aria-hidden />} onClick={() => openRow(r)}>{r.text}</Row>
       ))}
       {captures.map((b) => (
-        <Row key={b.id} icon={<Inbox size="1.3em" aria-hidden />} onClick={() => openInbox(undefined, undefined, "captures")} meta={b.items.filter((i) => i.state === "pending").length || undefined}>
+        <Row key={b.id} icon={<Inbox size="1.3em" aria-hidden />} onClick={() => go({ page: "home", capture: b.id })} meta={b.items.filter((i) => i.state === "pending").length || undefined}>
           Capture to review: {b.source.label}
         </Row>
       ))}

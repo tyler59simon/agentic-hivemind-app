@@ -1,18 +1,20 @@
 // Notes > Skills (CON-22): what Hivemind has learned as procedures, where each is published, how sessions that used it went, its
 // versions and history; and the post-session reviewer's recent runs. Its spending is in Settings, Spend.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpenCheck, History, Sparkles } from "lucide-react";
+import { BookOpenCheck, History, RefreshCwOff, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { classify } from "../../lib/errors";
 import { learningQuery, skillAction, skillHistory, skillLink, skillProposalsQuery, skillsQuery, skillsUpkeep, skillUnlink, type Skill } from "../../lib/skills";
-import { openInbox, openSession, openSettings, useApp } from "../../store";
+import { openSession, openSettings, useApp } from "../../store";
 import { Markdown } from "../../ui/Markdown";
 import { Confirm } from "../../ui/Modal";
 import { ArrowLink, Row, Section } from "../../ui/Page";
 import { toast } from "../../ui/toast";
 import { noteQuery } from "../viewer/NoteView";
 import { useWorkspace } from "../../workspace/store";
-import { COPY_WORDS, copyPlace, ledgerText, linkRef, linkState, PAUSE_WORDS, reliabilityText, runText, skillState } from "./skills";
+import { SkillProposalCard } from "./LearnedCards";
+import { SkillSyncCard } from "./SkillSyncCard";
+import { COPY_WORDS, copyPlace, ledgerText, linkRef, linkState, proposalTitle, reliabilityText, runText, skillState } from "./skills";
 
 const when = (ms: number) => new Date(ms).toLocaleString();
 
@@ -31,7 +33,7 @@ function LinkToNote({ skill, refId }: { skill: Skill; refId: string }) {
   const link = () => {
     setBusy(true);
     skillLink(skill.name, refId).then((linked) => {
-      toast(linked.link?.paused ? "Linked, but the texts differ: resolve it in the Inbox" : "Linked; it syncs from now on");
+      toast(linked.link?.paused ? "Linked, but the texts differ: choose which to keep below" : "Linked; it syncs from now on");
       client.invalidateQueries({ queryKey: ["skills"] });
     }, (e) => toast(classify(e).message, "error")).finally(() => setBusy(false));
   };
@@ -64,12 +66,7 @@ function SkillDetail({ skill }: { skill: Skill }) {
         Version {skill.version} · {skill.uses} use{skill.uses === 1 ? "" : "s"}{skill.lastUsed ? `, last ${when(skill.lastUsed)}` : ""} · {reliabilityText(skill)}
       </p>
       <p className="muted small">Reliability counts how the sessions that used this skill were reviewed. It shows a correlation, not that the skill caused the result.</p>
-      {paused && (
-        <div className="banner warn">
-          <span>{PAUSE_WORDS[paused.kind]}, so sync with the note is paused.</span>
-          <ArrowLink onClick={() => openInbox(undefined, undefined, "skills")}>Resolve in the Inbox</ArrowLink>
-        </div>
-      )}
+      {paused && !skill.archived && <SkillSyncCard skill={skill} onDone={() => {}} />}
       <div className="work-actions">
         {!skill.archived && <button onClick={() => setAsking("archive")}>Archive</button>}
         {!skill.archived && skill.link && <button onClick={() => setAsking("unlink")}>Unlink</button>}
@@ -85,7 +82,7 @@ function SkillDetail({ skill }: { skill: Skill }) {
           <Row key={c.dir} icon={<BookOpenCheck size="1.3em" aria-hidden />} meta={COPY_WORDS[c.state]} title={c.dir}>{copyPlace(c.dir)}</Row>
         ))}
         {edited && (skill.link
-          ? <p className="muted small">Someone edited a published copy. Because the skill is linked, Hivemind writes the edit back to the note and keeps it as a new version on its own. If both changed, sync pauses and the Inbox asks you.</p>
+          ? <p className="muted small">Someone edited a published copy. Because the skill is linked, Hivemind writes the edit back to the note and keeps it as a new version on its own. If both changed, sync pauses and this page asks you.</p>
           : <p className="muted small">Someone changed a published copy. Hivemind will not overwrite it: keep the edit as a new version, or restore a version to replace it.</p>)}
       </Section>
       <Section title="SKILL.md"><div className="markdown"><Markdown>{skill.body}</Markdown></div></Section>
@@ -131,10 +128,12 @@ export function SkillsPane() {
   const learning = useQuery(learningQuery());
   const [showArchived, setShowArchived] = useState(false);
   const list = (skills.data ?? []).filter((s) => showArchived || !s.archived);
-  const selected = list.find((s) => s.name === picked) ?? list[0];
-  const waiting = proposals.data?.length ?? 0;
+  const pickedProposal = useApp((s) => (s.route.page === "notes" && s.route.view === "skills" ? s.route.proposal : undefined));
+  const waitingList = proposals.data ?? [];
+  const proposal = waitingList.find((p) => p.id === pickedProposal);
+  const selected = proposal ? undefined : list.find((s) => s.name === picked) ?? list[0];
   const upkeep = () => skillsUpkeep().then((made) => {
-    toast(made.length ? `${made.length} archive proposal${made.length === 1 ? "" : "s"} added to the Inbox` : "No skill is stale or flagged");
+    toast(made.length ? `${made.length} archive proposal${made.length === 1 ? "" : "s"} added under Waiting for you` : "No skill is stale or flagged");
     client.invalidateQueries({ queryKey: ["skills"] });
   }, (e) => toast(classify(e).message, "error"));
   const status = learning.data;
@@ -148,13 +147,25 @@ export function SkillsPane() {
       <p className="muted small">
         Procedures learned from approved work, published to Claude Code and Codex. A skill made from a runbook note stays in sync with it.{" "}
         {status ? (status.enabled
-          ? <>The reviewer reads finished sessions and proposes notes and skills; you approve them in the Inbox.</>
+          ? <>The reviewer reads finished sessions and proposes notes and skills; you approve skill proposals here.</>
           : <>The post-session reviewer is off.</>) : null}
         {status && <> <ArrowLink onClick={() => openSettings("learning")}>Learning settings</ArrowLink></>}
-        {waiting > 0 && <> <ArrowLink onClick={() => openInbox(undefined, undefined, "skills")}>{waiting} proposal{waiting === 1 ? "" : "s"} waiting in the Inbox</ArrowLink></>}
       </p>
       <div className="review">
         <nav className="review-list" aria-label="Skills">
+          {waitingList.length > 0 && (
+            <div role="group" aria-label="Waiting for you">
+              <h2 className="review-group">Waiting for you</h2>
+              {waitingList.map((p) => (
+                <button key={p.id} className={`review-item ${proposal?.id === p.id ? "on" : ""}`} aria-current={proposal?.id === p.id}
+                  onClick={() => go({ page: "notes", view: "skills", proposal: p.id }, { replace: true })}>
+                  <Sparkles size="1.3em" aria-hidden />
+                  <span className="grow">{proposalTitle(p)}<br /><span className="muted small">proposal</span></span>
+                </button>
+              ))}
+            </div>
+          )}
+          {waitingList.length > 0 && <h2 className="review-group">Skills</h2>}
           {skills.isLoading && <p className="muted pad">Loading…</p>}
           {skills.error && <p className="error pad">{classify(skills.error).message}</p>}
           {!skills.isLoading && !list.length && <p className="muted pad">No skills yet. Skills come from sessions whose edits you approved, or from a runbook note (Make a skill).</p>}
@@ -163,8 +174,8 @@ export function SkillsPane() {
             return (
               <button key={s.name} className={`review-item ${selected?.name === s.name ? "on" : ""}`} aria-current={selected?.name === s.name}
                 onClick={() => go({ page: "notes", view: "skills", skill: s.name }, { replace: true })}>
-                <Sparkles size="1.3em" aria-hidden />
-                <span className="grow">{s.name}<br /><span className={`small ${state.tone === "failed" ? "error" : "muted"}`}>{state.label}</span></span>
+                {s.link?.paused && !s.archived ? <RefreshCwOff size="1.3em" aria-hidden /> : <Sparkles size="1.3em" aria-hidden />}
+                <span className="grow">{s.name}<br /><span className={`small ${state.tone === "failed" ? "error" : "muted"}`}>{s.link?.paused && !s.archived ? "Sync paused: choose a text" : state.label}</span></span>
               </button>
             );
           })}
@@ -179,7 +190,8 @@ export function SkillsPane() {
             </button>
           ))}
         </nav>
-        {selected ? <SkillDetail key={selected.name} skill={selected} /> : <div className="review-pane" />}
+        {proposal ? <div className="review-pane"><SkillProposalCard key={proposal.id} proposal={proposal} onDone={() => go({ page: "notes", view: "skills" }, { replace: true })} /></div>
+          : selected ? <SkillDetail key={selected.name} skill={selected} /> : <div className="review-pane" />}
       </div>
     </div>
   );

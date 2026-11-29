@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// A folder notebook with page edits from agents says "N agent edits" and opens the Inbox (CON-9).
+// A folder notebook with page edits from agents says "N agent edits" and opens Agent edits (CON-9, INBOX-1).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -30,7 +30,7 @@ async function edits(count: number | undefined, onEdits = () => {}) {
 }
 
 describe("the agent edits badge of a folder notebook", () => {
-  it("says how many page edits wait, in the singular and the plural, and opens the Inbox", async () => {
+  it("says how many page edits wait, in the singular and the plural, and opens Agent edits", async () => {
     const opened = vi.fn();
     expect((await edits(1, opened))?.textContent).toBe("1 agent edit");
     await act(async () => (document.querySelector(".proposals-badge") as HTMLButtonElement).click());

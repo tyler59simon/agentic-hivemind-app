@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, GitFork, Hash, Kanban, ListChecks, NotebookPen, Plus, Sparkles, Users } from "lucide-react";
+import { BookOpen, FilePen, GitFork, Hash, Kanban, ListChecks, NotebookPen, Plus, Sparkles, Users } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
-import { useFolderProposalsEnabled, useWikiEnabled } from "../../lib/connection";
+import { useDocsEnabled, useFolderProposalsEnabled, useWikiEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { allProposalsQuery } from "../../lib/lm";
 import { addNotebook, notebooksQuery, type Notebook } from "../../lib/notebooks";
-import { openInbox, useApp } from "../../store";
+import { openPageEdits, useApp } from "../../store";
 import { toast } from "../../ui/toast";
 import { ContextRail } from "../../workspace/RightSidebar";
 import { RailFocusGuard, RailSplitter, TreeSplitter } from "../../shell/RegionSplitters";
@@ -26,6 +26,7 @@ import { NewFromTemplate } from "./DailyViews";
 import { NotebookSettings } from "./NotebookSettings";
 import { MemoryTree, useMemoryTree } from "./MemoryTree";
 import { NotebookTree } from "./NotebookTree";
+import { PageEdits } from "./PageEdits";
 import { agentEdits, announceAdded } from "./reach";
 import { TasksView } from "./TasksView";
 import { ViewsPage } from "./ViewsPage";
@@ -73,8 +74,11 @@ export function NotesPage() {
   const notebooks = useQuery(notebooksQuery());
   const wikiOn = useWikiEnabled();
   const memory = useMemoryTree();
-  // Page edits agents proposed to folder notebooks: each notebook says how many wait, and the Inbox's Pages group decides them (CON-9).
-  const edits = useQuery({ ...allProposalsQuery(), enabled: useFolderProposalsEnabled(), retry: false });
+  // Page edits agents proposed to folder notebooks: each notebook says how many wait, and Agent edits decides them (CON-9, INBOX-1).
+  const folderEdits = useFolderProposalsEnabled();
+  const docsOn = useDocsEnabled();
+  const edits = useQuery({ ...allProposalsQuery(), enabled: folderEdits || docsOn, retry: false });
+  const pendingEdits = (edits.data ?? []).filter((r) => r.status === "pending").length;
   const route = useApp((s) => s.route);
   const go = useApp((s) => s.go);
   const { project } = useCurrentProject();
@@ -115,23 +119,25 @@ export function NotesPage() {
           {wikiOn && <button type="button" className={`link-row${route.page === "notes" && route.view === "wiki" ? " on" : ""}`} onClick={() => go({ page: "notes", view: "wiki" })}><BookOpen size="1em" aria-hidden /> Wiki</button>}
           <button type="button" className={`link-row${route.page === "notes" && route.view === "skills" ? " on" : ""}`} onClick={() => go({ page: "notes", view: "skills" })}><Sparkles size="1em" aria-hidden /> Skills</button>
           <button type="button" className={`link-row${route.page === "notes" && route.view === "people" ? " on" : ""}`} onClick={() => go({ page: "notes", view: "people" })}><Users size="1em" aria-hidden /> People</button>
+          {docsOn && pendingEdits > 0 && <button type="button" className={`link-row${route.page === "notes" && route.view === "edits" ? " on" : ""}`} onClick={() => openPageEdits()}><FilePen size="1em" aria-hidden /> Agent edits <span className="nav-count">{pendingEdits}</span></button>}
         </div>
         <MemoryTree tree={memory} />
         {notebooks.isLoading && <p className="muted small pad" role="status">Loading notebooks…</p>}
         {notebooks.error && <p className="error small pad">{classify(notebooks.error).message}</p>}
-        {list.map((nb) => <NotebookTree key={nb.id} notebook={nb} onSettings={() => setSettings(nb)} edits={agentEdits(edits.data ?? [], nb)} onEdits={() => openInbox(undefined, undefined, "pages")} />)}
+        {list.map((nb) => <NotebookTree key={nb.id} notebook={nb} onSettings={() => setSettings(nb)} edits={folderEdits ? agentEdits(edits.data ?? [], nb) : 0} onEdits={() => openPageEdits(nb.id)} />)}
         <IndexLine />
         <button className="ghost add-notebook" onClick={add}><Plus size="1.1em" aria-hidden />Add a notebook</button>
       </nav>
       <TreeSplitter />
       {route.page === "notes" && route.view
         ? (
-          <div className={`notes-lists${route.view === "graph" ? " notes-graph" : route.view === "skills" ? " notes-skills" : route.view === "people" ? " notes-people" : ""}`}>
+          <div className={`notes-lists${route.view === "graph" ? " notes-graph" : route.view === "skills" || route.view === "edits" ? " notes-skills" : route.view === "people" ? " notes-people" : ""}`}>
             {route.view === "tasks" ? <TasksView />
               : route.view === "views" ? <ViewsPage />
               : route.view === "tags" ? <TaxonomyView />
               : route.view === "wiki" ? <WikiPane />
               : route.view === "skills" ? <SkillsPane />
+              : route.view === "edits" ? <PageEdits />
               : route.view === "people" ? <PeoplePane onAdd={add} />
               : route.view === "graph" ? <GraphView key={project?.tag ?? ""} projectTag={project?.tag} projectName={project?.name} />
               : null}
