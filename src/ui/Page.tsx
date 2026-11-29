@@ -1,6 +1,6 @@
 // The parts every page is built from: a header, a main column with a context rail, flat sections, tabs and link rows.
 import { ArrowRight } from "lucide-react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { classify } from "../lib/errors";
 
 /** "Monday, Nov 9, 2026" */
@@ -68,20 +68,36 @@ export function Section({ title, count, actions, loading, error, empty, classNam
 
 export interface TabItem<T extends string> { id: T; label: string; count?: number }
 
-/** Underlined tabs (or filled pills) with optional counts. */
-export function Tabs<T extends string>({ items, value, onChange, pill, label }: {
-  items: TabItem<T>[]; value: T; onChange: (id: T) => void; pill?: boolean; label?: string;
+/** Underlined tabs (or filled pills) with optional counts. Only the picked tab is in the Tab order; the arrow keys, Home and End
+ *  move to another tab and pick it (PDF1-H12). With `idBase`, each tab names the panel it controls (`tabPanelProps`). */
+export function Tabs<T extends string>({ items, value, onChange, pill, label, idBase }: {
+  items: TabItem<T>[]; value: T; onChange: (id: T) => void; pill?: boolean; label?: string; idBase?: string;
 }) {
+  const current = items.some((t) => t.id === value) ? value : items[0]?.id;
+  const onKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    const n = items.length;
+    const next = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    onChange(items[next].id);
+    (e.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+  };
   return (
     <div className={pill ? "pill-tabs" : "line-tabs"} role="tablist" aria-label={label}>
-      {items.map((t) => (
-        <button key={t.id} role="tab" aria-selected={t.id === value} className={t.id === value ? "on" : ""} onClick={() => onChange(t.id)}>
+      {items.map((t, i) => (
+        <button key={t.id} role="tab" aria-selected={t.id === value} className={t.id === value ? "on" : ""} onClick={() => onChange(t.id)}
+          tabIndex={t.id === current ? 0 : -1} onKeyDown={(e) => onKey(e, i)}
+          id={idBase && `${idBase}-tab-${t.id}`} aria-controls={idBase && `${idBase}-panel-${t.id}`}>
           {t.label}{t.count !== undefined && <span className="tab-count">{t.count}</span>}
         </button>
       ))}
     </div>
   );
 }
+
+/** The attributes of the panel that `Tabs` with the same `idBase` shows for the tab `id`. */
+export const tabPanelProps = (idBase: string, id: string) =>
+  ({ role: "tabpanel", id: `${idBase}-panel-${id}`, "aria-labelledby": `${idBase}-tab-${id}`, tabIndex: 0 }) as const;
 
 /** A text link that ends in an arrow: "Open diagram →". */
 export function ArrowLink({ children, onClick, title }: { children: ReactNode; onClick: () => void; title?: string }) {

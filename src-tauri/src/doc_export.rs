@@ -4,6 +4,7 @@
 //! path is checked as any Save As is, and the file opens in the default viewer. A saved agent document is built like the agent
 //! wiki (`wiki_build::run_job`, `pdf-build-progress`, `pdf-build-done`), in the same single slot for paid builds. Listing, reading
 //! and deleting saved documents are quick, and the webview sends them through the bridge itself.
+use crate::bridge::Bridge;
 use crate::settings::{self, Launch, Settings};
 use crate::wiki_build::{self, check_name, Job, Kind};
 use crate::{blocking, AppState};
@@ -85,12 +86,25 @@ fn head(domain: &str, rest: &[&str]) -> Result<Vec<String>, String> {
     Ok(["--json", "--domain", domain].into_iter().chain(rest.iter().copied()).map(String::from).collect())
 }
 
-/// `--json --domain D pdf export --template T [scope] [--agent] [--archived] [look] --out PATH`. It runs as the main actor (the
-/// child has no `LIVING_MEMORY_ACTOR`): a viewer may not write files. `agent` reads the agent-written wiki (the wiki template only).
+/// Why a project report cannot be exported: it is one project's report, so it needs a project (PDF1-H2).
+pub const PROJECT_NEEDED: &str = "A project report needs a project. Pick one first.";
+
+/// The format and the destination, the last flags of every export: `--format pdf` is sent even though Living Memory infers it
+/// from a `.pdf` destination, since the name typed in the save dialog may have another extension.
+fn out_argv(out: &str) -> [String; 4] {
+    ["--format".into(), "pdf".into(), "--out".into(), out.into()]
+}
+
+/// `--json --domain D pdf export --template T [scope] [--agent] [--archived] [look] --format pdf --out PATH`. It runs as the main
+/// actor (the child has no `LIVING_MEMORY_ACTOR`): a viewer may not write files. `agent` reads the agent-written wiki (the wiki
+/// template only). A project report without a project is refused here, before the save dialog opens.
 #[allow(clippy::too_many_arguments)] // each argument is one flag of the command
 pub fn export_argv(domain: &str, template: &str, project: Option<&str>, refs: &[String], query: Option<&str>, agent: bool, archived: bool, look: &Look, out: &str) -> Result<Vec<String>, String> {
     if !TEMPLATES.contains(&template) {
         return Err(format!("Unknown template {template:?}"));
+    }
+    if template == "project" && project.is_none_or(str::is_empty) {
+        return Err(PROJECT_NEEDED.into());
     }
     let mut argv = head(domain, &["pdf", "export", "--template", template])?;
     argv.extend(scope_argv(project, refs, query)?);
@@ -101,17 +115,23 @@ pub fn export_argv(domain: &str, template: &str, project: Option<&str>, refs: &[
         argv.push("--archived".into());
     }
     argv.extend(look_argv(look)?);
-    argv.extend(["--out".into(), out.into()]);
+    argv.extend(out_argv(out));
     Ok(argv)
 }
 
-/// `--json --domain D pdf agent export NAME [look] --out PATH`: a saved agent document as a PDF.
+/// `--json --domain D pdf agent export NAME [look] --format pdf --out PATH`: a saved agent document as a PDF.
 pub fn agent_export_argv(domain: &str, name: &str, look: &Look, out: &str) -> Result<Vec<String>, String> {
     check_doc_name(name)?;
     let mut argv = head(domain, &["pdf", "agent", "export", name])?;
     argv.extend(look_argv(look)?);
-    argv.extend(["--out".into(), out.into()]);
+    argv.extend(out_argv(out));
     Ok(argv)
+}
+
+/// The launch of a PDF child process: the bridge's own, with the store root it pinned, so an export or a build reads the store the
+/// dialog's list came from (PDF1-H9).
+fn child_launch(bridge: &Bridge) -> Launch {
+    bridge.effective_launch()
 }
 
 /// `--json --domain D pdf agent build NAME [--request=TEXT] [scope] [--restructure] [--dry-run] --progress`. No `--budget`: a
@@ -184,7 +204,7 @@ fn save_and_print(app: &AppHandle, launch: &Launch, suggested: &str, argv: &dyn 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // each argument is one flag of the command
 pub async fn pdf_export(app: AppHandle, state: State<'_, AppState>, domain: String, template: String, project: Option<String>, refs: Vec<String>, query: Option<String>, agent: bool, archived: bool, look: Look) -> Result<Option<Value>, String> {
-    let launch = state.bridge.launch();
+    let launch = child_launch(&state.bridge);
     blocking(move || {
         let argv = |out: &str| export_argv(&domain, &template, project.as_deref(), &refs, query.as_deref(), agent, archived, &look, out);
         argv("")?;
@@ -196,7 +216,7 @@ pub async fn pdf_export(app: AppHandle, state: State<'_, AppState>, domain: Stri
 /// Export a saved agent document as a PDF. Nothing is written by a model: it prints what the last build wrote.
 #[tauri::command]
 pub async fn pdf_agent_export(app: AppHandle, state: State<'_, AppState>, domain: String, name: String, look: Look) -> Result<Option<Value>, String> {
-    let launch = state.bridge.launch();
+    let launch = child_launch(&state.bridge);
     blocking(move || {
         let argv = |out: &str| agent_export_argv(&domain, &name, &look, out);
         argv("")?;
@@ -211,7 +231,7 @@ pub async fn pdf_agent_export(app: AppHandle, state: State<'_, AppState>, domain
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // each argument is one flag of the command
 pub async fn pdf_agent_build(app: AppHandle, state: State<'_, AppState>, domain: String, name: String, request: Option<String>, project: Option<String>, refs: Vec<String>, query: Option<String>, restructure: bool, dry_run: bool) -> Result<Value, String> {
-    let launch = state.bridge.launch();
+    let launch = child_launch(&state.bridge);
     let settings_path = state.settings_path.clone();
     blocking(move || {
         let saved = settings::load(&settings_path);
@@ -238,6 +258,12 @@ pub fn pdf_agent_cancel() {
     wiki_build::cancel_of(Kind::Pdf);
 }
 
+/// Stop the PDF export that is printing (PDF1-H6). Its command then fails with `Export cancelled.`, and nothing is opened.
+#[tauri::command]
+pub fn pdf_export_cancel() {
+    wiki_build::cancel_exports();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,23 +280,23 @@ mod tests {
             argv,
             s(&[
                 "--json", "--domain", "demo", "pdf", "export", "--template", "notes", "--project", "core", "--ref", "demo:aaaa1111", "--ref", "demo:bbbb2222",
-                "--query=wiki work", "--archived", "--cover", "--contents", "--theme", "emerald", "--paper", "a4", "--out", "C:/x/out.pdf",
+                "--query=wiki work", "--archived", "--cover", "--contents", "--theme", "emerald", "--paper", "a4", "--format", "pdf", "--out", "C:/x/out.pdf",
             ])
         );
         let wiki = export_argv("demo", "wiki", None, &[], None, true, false, &Look::default(), "o.pdf").unwrap();
-        assert_eq!(wiki, s(&["--json", "--domain", "demo", "pdf", "export", "--template", "wiki", "--agent", "--out", "o.pdf"]));
+        assert_eq!(wiki, s(&["--json", "--domain", "demo", "pdf", "export", "--template", "wiki", "--agent", "--format", "pdf", "--out", "o.pdf"]));
     }
 
     #[test]
     fn a_left_out_theme_or_paper_sends_no_flag_and_empty_scope_is_dropped() {
-        let argv = export_argv("demo", "project", Some(""), &[], Some("   "), false, false, &Look::default(), "o.pdf").unwrap();
-        assert_eq!(argv, s(&["--json", "--domain", "demo", "pdf", "export", "--template", "project", "--out", "o.pdf"]));
+        let argv = export_argv("demo", "decisions", Some(""), &[], Some("   "), false, false, &Look::default(), "o.pdf").unwrap();
+        assert_eq!(argv, s(&["--json", "--domain", "demo", "pdf", "export", "--template", "decisions", "--format", "pdf", "--out", "o.pdf"]));
         assert!(!argv.iter().any(|a| a == "--theme" || a == "--paper" || a == "--cover" || a == "--contents"));
     }
 
     #[test]
     fn unknown_templates_themes_papers_and_flag_like_names_are_refused() {
-        let out = |template: &str, look: Look| export_argv("demo", template, None, &[], None, false, false, &look, "o.pdf");
+        let out = |template: &str, look: Look| export_argv("demo", template, Some("core"), &[], None, false, false, &look, "o.pdf");
         assert_eq!(out("report", Look::default()), Err("Unknown template \"report\"".into()));
         assert_eq!(out("project", Look { theme: Some("dark".into()), ..Default::default() }), Err("Unknown theme \"dark\"".into()));
         assert_eq!(out("project", Look { paper: Some("legal".into()), ..Default::default() }), Err("Unknown paper size \"legal\"".into()));
@@ -289,11 +315,27 @@ mod tests {
     }
 
     #[test]
+    fn a_project_report_without_a_project_is_refused() {   // PDF1-H2
+        for project in [None, Some("")] {
+            assert_eq!(export_argv("demo", "project", project, &[], None, false, false, &Look::default(), ""), Err(PROJECT_NEEDED.into()));
+        }
+        assert!(export_argv("demo", "project", Some("core"), &[], None, false, false, &Look::default(), "").is_ok());
+        assert!(export_argv("demo", "decisions", None, &[], None, false, false, &Look::default(), "").is_ok());
+    }
+
+    #[test]
+    fn pdf_children_read_the_store_the_bridge_pinned() {   // PDF1-H9
+        let bridge = Bridge::new(Launch { program: "py".into(), args: vec![], script: "x.py".into(), root: None });
+        bridge.pin_root(bridge.generation(), std::path::PathBuf::from("C:/stores/a"));
+        assert_eq!(child_launch(&bridge).root, Some(std::path::PathBuf::from("C:/stores/a")));
+    }
+
+    #[test]
     fn an_agent_document_exports_and_builds_with_its_own_flags() {
         let look = Look { theme: Some("purple".into()), paper: Some("letter".into()), cover: false, contents: true };
         assert_eq!(
             agent_export_argv("demo", "hm-brief", &look, "C:/x/b.pdf").unwrap(),
-            s(&["--json", "--domain", "demo", "pdf", "agent", "export", "hm-brief", "--contents", "--theme", "purple", "--paper", "letter", "--out", "C:/x/b.pdf"])
+            s(&["--json", "--domain", "demo", "pdf", "agent", "export", "hm-brief", "--contents", "--theme", "purple", "--paper", "letter", "--format", "pdf", "--out", "C:/x/b.pdf"])
         );
         assert_eq!(
             agent_build_argv("demo", "hm-brief", Some(" two pages on --the wiki "), Some("core"), &s(&["demo:aaaa1111"]), Some("wiki"), true, true).unwrap(),

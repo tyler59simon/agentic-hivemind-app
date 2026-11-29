@@ -201,7 +201,7 @@ export function WikiPane() {
             <Download size="1.1em" aria-hidden />{exporting ? "Exporting…" : "Export HTML…"}
           </button>
           {pdfOn && (
-            <button className="outline" onClick={() => domain && openPdfDialog({ template: "wiki", domain, project: scope, agent: agentMode })} disabled={!domain || noEdition || noNotes}
+            <button className="outline" onClick={() => domain && openPdfDialog({ template: "wiki", domain, project: scope, agent: agentMode, archived: !agentMode && archived })} disabled={!domain || noEdition || noNotes}
               title={`Print the ${exportName ?? ""} wiki as a PDF book`}>
               <FileText size="1.1em" aria-hidden />Export PDF…
             </button>

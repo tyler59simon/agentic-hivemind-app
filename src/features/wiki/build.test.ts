@@ -157,6 +157,65 @@ describe("a scheduled rebuild", () => {
   });
 });
 
+// PDF1-H3: a document build that outlived a reload of the window is taken up again from Rust's own view, and its end shows.
+describe("a PDF document build after a reload", () => {
+  it("is taken up from Rust when the listeners start, and ends with its toast", async () => {
+    const pdf = await import("../../lib/pdfExport");
+    const running = vi.spyOn(pdf, "pdfAgentRunning").mockResolvedValue({ domain: "demo", scope: "hm-brief" });
+    const { listenPdfOnce, usePdfBuild } = await import("./build");
+    useToasts.setState({ items: [] });
+    usePdfBuild.setState({ running: null, progress: null, cancelling: false });
+    await listenPdfOnce(client);
+    await vi.waitFor(() => expect(usePdfBuild.getState().running).toEqual({ domain: "demo", name: "hm-brief" }));
+    handlers.get("pdf-build-progress")!({ payload: { domain: "demo", scope: "hm-brief", event: "call", kind: "section", page: "s1", title: "A", ok: true, done: 1, total: 3, cost_usd: 0.1 } });
+    expect(usePdfBuild.getState().progress).toMatchObject({ done: 1, cost: 0.1 });
+    handlers.get("pdf-build-done")!({ payload: { domain: "demo", scope: "hm-brief", ok: true, result: { ok: true, name: "hm-brief", written: ["s1"], failed: [], pending: [], stopped: null, cost_usd: 0.1, placed: [] } } });
+    expect(usePdfBuild.getState().running).toBeNull();
+    expect(useToasts.getState().items.map((t) => t.text)).toEqual(["Document build finished: 1 section written for $0.10."]);
+    running.mockRestore();
+  });
+
+  it("is taken up from its progress lines too, but not from its last line alone", async () => {
+    const { listenPdfOnce, usePdfBuild } = await import("./build");
+    await listenPdfOnce(client);
+    usePdfBuild.setState({ running: null, progress: null, cancelling: false });
+    handlers.get("pdf-build-progress")!({ payload: { domain: "demo", scope: "hm-brief", event: "end", ok: true, stopped: null, cost_usd: 0 } });
+    expect(usePdfBuild.getState().running).toBeNull();
+    handlers.get("pdf-build-progress")!({ payload: { domain: "demo", scope: "q4-review", event: "start", calls: 4 } });
+    expect(usePdfBuild.getState().running).toEqual({ domain: "demo", name: "q4-review" });
+    usePdfBuild.setState({ running: null, progress: null, cancelling: false });
+  });
+});
+
+// PDF1-H4: the dialog clears its new-document form only once Rust has taken the build.
+describe("a PDF document build's acceptance", () => {
+  it("is told on the first progress line, once, and never for a build Rust refused", async () => {
+    const pdf = await import("../../lib/pdfExport");
+    const { listenPdfOnce, startPdfBuild, usePdfBuild } = await import("./build");
+    await listenPdfOnce(client);
+    usePdfBuild.setState({ running: null, progress: null, cancelling: false });
+    const build = vi.spyOn(pdf, "pdfAgentBuild");
+    const refused = vi.fn();
+    build.mockRejectedValueOnce("A wiki build is already running.");
+    await startPdfBuild(client, "demo", "q4-review", { request: "x", restructure: false }, refused);
+    expect(refused).not.toHaveBeenCalled();
+
+    let finishBuild: (v: unknown) => void = () => undefined;
+    build.mockImplementationOnce(() => new Promise((r) => { finishBuild = r; }) as never);
+    const taken = vi.fn();
+    const started = startPdfBuild(client, "demo", "q4-review", { request: "x", restructure: false }, taken);
+    await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(2));
+    expect(taken).not.toHaveBeenCalled();
+    handlers.get("pdf-build-progress")!({ payload: { domain: "demo", scope: "q4-review", event: "start", calls: 2 } });
+    handlers.get("pdf-build-progress")!({ payload: { domain: "demo", scope: "q4-review", event: "call", kind: "outline", page: null, title: null, ok: true, done: 1, total: 2, cost_usd: 0.1 } });
+    expect(taken).toHaveBeenCalledTimes(1);
+    finishBuild({ ok: true, name: "q4-review", written: ["s1"], failed: [], pending: [], stopped: null, cost_usd: 0.2, placed: [] });
+    await started;
+    expect(taken).toHaveBeenCalledTimes(1);
+    build.mockRestore();
+  });
+});
+
 describe("a PDF document build (PDF-1)", () => {
   it("shows while it runs and ends with its own words and a refetch of the saved documents", async () => {
     const { startPdfBuild, usePdfBuild } = await import("./build");

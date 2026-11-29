@@ -6,7 +6,8 @@
 //! kind's progress event (`wiki-build-progress`, `pdf-build-progress`), and its done event fires at the end. Lines that are not
 //! such objects are ignored (they only feed the error message). One real build of either kind runs at a time, since both spend on
 //! Claude; a dry run spends nothing and bypasses that slot. `cancel` stops the build's process tree, and the edition keeps the
-//! pages already written.
+//! pages already written. Dry runs and PDF exports are kept in a second slot (`Side`), so a Cancel on an export and the app's exit
+//! still reach them.
 use crate::settings::{Launch, Settings};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
@@ -20,6 +21,7 @@ pub const DONE_EVENT: &str = "wiki-build-done";
 pub const PDF_PROGRESS_EVENT: &str = "pdf-build-progress";
 pub const PDF_DONE_EVENT: &str = "pdf-build-done";
 pub const CANCELLED: &str = "Build cancelled.";
+pub const EXPORT_CANCELLED: &str = "Export cancelled.";
 
 /// What a build writes: the agent-written wiki, or a saved PDF document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +72,59 @@ static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
 fn running() -> MutexGuard<'static, Option<Running>> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A child that is not the paid build: a PDF export, or a dry run (PDF1-H6). It spends nothing, so it takes no slot and several can
+/// run at once; the app's exit still stops each one, and a Cancel on an export stops the exports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Export,
+    Preview,
+}
+
+struct SideChild {
+    pid: u32,
+    kind: Side,
+    cancelled: bool,
+}
+
+/// The side children running now.
+struct SideSlot(Mutex<Vec<SideChild>>);
+static SIDE: SideSlot = SideSlot::new();
+
+impl SideSlot {
+    const fn new() -> Self {
+        SideSlot(Mutex::new(Vec::new()))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<SideChild>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Forget a child that ended; true when it was cancelled.
+    fn remove(&self, pid: u32) -> bool {
+        let mut children = self.lock();
+        let cancelled = children.iter().any(|c| c.pid == pid && c.cancelled);
+        children.retain(|c| c.pid != pid);
+        cancelled
+    }
+
+    fn has(&self, pid: u32) -> bool {
+        self.lock().iter().any(|c| c.pid == pid)
+    }
+
+    /// Mark the children of `kind` (every one, for None) cancelled and return their pids.
+    fn mark(&self, kind: Option<Side>) -> Vec<u32> {
+        let mut children = self.lock();
+        children
+            .iter_mut()
+            .filter(|c| kind.is_none_or(|k| c.kind == k))
+            .map(|c| {
+                c.cancelled = true;
+                c.pid
+            })
+            .collect()
+    }
 }
 
 /// Clears the running build when the run is over, however it ends.
@@ -178,6 +233,12 @@ pub fn incomplete(result: &Value) -> bool {
     ["failed", "pending"].iter().any(|key| result.get(*key).and_then(Value::as_array).is_some_and(|a| !a.is_empty()))
 }
 
+/// What a scheduled wiki rebuild records when a PDF document build held the slot: it did not run, so the run is skipped, not
+/// failed, and the next scheduled rebuild tries again (PDF1-H8). None for any other error.
+pub fn skipped_rebuild(error: &str) -> Option<String> {
+    (error == Kind::Pdf.busy()).then(|| "Skipped: a PDF document build was running. The next scheduled rebuild tries again.".to_string())
+}
+
 /// A domain or project goes to Living Memory as one argument; one that starts with `-` would read as a flag.
 pub(crate) fn check_name(what: &str, value: &str) -> Result<(), String> {
     if value.is_empty() || value.starts_with('-') {
@@ -271,8 +332,10 @@ fn terminate_with(pid: u32, gone: &dyn Fn() -> bool, grace: Duration, step: Dura
     }
 }
 
-/// Stop a process and everything it started (`claude` children, the Python interpreter behind a launcher).
-fn terminate(pid: u32) {
+/// Stop a process and everything it started (`claude` children, the Python interpreter behind a launcher). `gone` tells when it
+/// has ended (Unix waits for that before the SIGKILL).
+#[cfg_attr(windows, allow(unused_variables))]
+fn terminate(pid: u32, gone: &dyn Fn() -> bool) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -286,7 +349,17 @@ fn terminate(pid: u32) {
             .status();
     }
     #[cfg(unix)]
-    terminate_with(pid, &|| !running().as_ref().is_some_and(|r| r.pid == Some(pid)), TERM_GRACE, POLL, &send_signal);
+    terminate_with(pid, gone, TERM_GRACE, POLL, &send_signal);
+}
+
+/// Whether the build `pid` has left the slot.
+fn build_gone(pid: u32) -> bool {
+    !running().as_ref().is_some_and(|r| r.pid == Some(pid))
+}
+
+/// Whether the side child `pid` has ended.
+fn side_gone(pid: u32) -> bool {
+    !SIDE.has(pid)
 }
 
 /// Mark the build cancelled (only one of `kind`, when given) and return its pid; None when none runs, or when its child has not
@@ -317,7 +390,14 @@ pub fn active() -> Option<Value> {
 /// can take up to `TERM_GRACE`, on a thread of its own.
 pub fn cancel_of(kind: Kind) {
     if let Some(pid) = mark_cancelled_of(Some(kind)) {
-        std::thread::spawn(move || terminate(pid));
+        std::thread::spawn(move || terminate(pid, &|| build_gone(pid)));
+    }
+}
+
+/// Stop the running PDF exports (the export's Cancel). They end with `EXPORT_CANCELLED`.
+pub fn cancel_exports() {
+    for pid in SIDE.mark(Some(Side::Export)) {
+        std::thread::spawn(move || terminate(pid, &|| side_gone(pid)));
     }
 }
 
@@ -326,28 +406,52 @@ pub fn cancel() {
     cancel_of(Kind::Wiki);
 }
 
-/// Stop the running build of either kind and wait until it is stopped: the app's exit cleanup, which must not leave a paid build
-/// behind.
+/// Stop the running build of either kind, and every export and dry run, and wait until they are stopped: the app's exit cleanup,
+/// which must not leave a paid build or a printing browser behind.
 pub fn stop() {
-    if let Some(pid) = mark_cancelled() {
-        terminate(pid);
-    }
+    let side = SIDE.mark(None);
+    let build = mark_cancelled();
+    std::thread::scope(|scope| {
+        if let Some(pid) = build {
+            scope.spawn(move || terminate(pid, &|| build_gone(pid)));
+        }
+        for pid in side {
+            scope.spawn(move || terminate(pid, &|| side_gone(pid)));
+        }
+    });
 }
 
-/// Start the child. A real build (`track`) first checks its slot for a cancel that came before the child existed, and records the
-/// child's pid under the same lock, so a cancel never falls between the two.
-fn spawn(launch: &Launch, argv: &[String], claude: Option<&str>, track: bool) -> Result<Child, String> {
-    let mut slot = track.then(running);
-    if slot.as_deref().and_then(Option::as_ref).is_some_and(|r| r.cancelled) {
-        return Err(CANCELLED.into());
+/// Which slot a child is kept in: the paid build's, or the side slot of exports and dry runs.
+#[derive(Clone, Copy)]
+enum Track {
+    Build,
+    Side(Side),
+}
+
+/// Start the child. A real build first checks its slot for a cancel that came before the child existed, and records the child's
+/// pid under the same lock, so a cancel never falls between the two. A side child is recorded under the side slot's lock, so the
+/// app's exit never misses one that is starting.
+fn spawn(launch: &Launch, argv: &[String], claude: Option<&str>, track: Track) -> Result<Child, String> {
+    let start = || command(launch, argv, claude).spawn().map_err(|e| format!("Could not start {} {}: {e}", launch.program, launch.script.display()));
+    match track {
+        Track::Build => {
+            let mut slot = running();
+            if slot.as_ref().is_some_and(|r| r.cancelled) {
+                return Err(CANCELLED.into());
+            }
+            let child = start()?;
+            if let Some(r) = slot.as_mut() {
+                r.pid = Some(child.id());
+            }
+            Ok(child)
+        }
+        Track::Side(kind) => {
+            let mut side = SIDE.lock();
+            let child = start()?;
+            side.push(SideChild { pid: child.id(), kind, cancelled: false });
+            Ok(child)
+        }
     }
-    let child = command(launch, argv, claude)
-        .spawn()
-        .map_err(|e| format!("Could not start {} {}: {e}", launch.program, launch.script.display()))?;
-    if let Some(r) = slot.as_deref_mut().and_then(Option::as_mut) {
-        r.pid = Some(child.id());
-    }
-    Ok(child)
 }
 
 fn report(emit: &dyn Fn(&str, Value), event: &str, domain: &str, scope: &str, outcome: &Result<Value, String>) {
@@ -389,7 +493,8 @@ pub fn run_job(emit: &dyn Fn(&str, Value), launch: &Launch, job: &Job, claude: &
         Some(Clear)
     };
     let claude = if dry_run { None } else { claude() };
-    let child = match spawn(launch, &job.argv, claude.as_deref(), !dry_run) {
+    let track = if dry_run { Track::Side(Side::Preview) } else { Track::Build };
+    let child = match spawn(launch, &job.argv, claude.as_deref(), track) {
         Ok(child) => child,
         Err(e) => {
             if e == CANCELLED {
@@ -398,12 +503,13 @@ pub fn run_job(emit: &dyn Fn(&str, Value), launch: &Launch, job: &Job, claude: &
             return Err(e);
         }
     };
+    let pid = child.id();
     let (code, stdout, tail) = collect(child, &|event| {
         if !dry_run {
             emit(progress_event, tagged(event, domain, scope));
         }
     });
-    let cancelled = !dry_run && running().as_ref().is_some_and(|r| r.cancelled);
+    let cancelled = if dry_run { SIDE.remove(pid) } else { running().as_ref().is_some_and(|r| r.cancelled) };
     let outcome = finish(code, &stdout, &tail, cancelled);
     if !dry_run {
         report(emit, done_event, domain, scope, &outcome);
@@ -412,10 +518,15 @@ pub fn run_job(emit: &dyn Fn(&str, Value), launch: &Launch, job: &Job, claude: &
 }
 
 /// Run one Living Memory command that is not a build (a PDF export, which can print for a minute) as a child of its own, and
-/// return its result object. It takes no slot and emits nothing.
+/// return its result object. It is kept in the side slot as an export, so `cancel_exports` and the app's exit stop it, and it
+/// emits nothing. A cancelled export ends with `EXPORT_CANCELLED`.
 pub fn output(launch: &Launch, argv: &[String]) -> Result<Value, String> {
-    let child = spawn(launch, argv, None, false)?;
+    let child = spawn(launch, argv, None, Track::Side(Side::Export))?;
+    let pid = child.id();
     let (code, stdout, tail) = collect(child, &|_| {});
+    if SIDE.remove(pid) {
+        return Err(EXPORT_CANCELLED.into());
+    }
     finish(code, &stdout, &tail, false)
 }
 
@@ -644,7 +755,7 @@ mod tests {
         // A cancel that came before the child existed (the slot is taken, no pid yet) keeps the child from starting.
         *running() = Some(Running { pid: None, cancelled: true, kind: Kind::Wiki, domain: "demo".into(), scope: "domain".into() });
         assert_eq!(active(), Some(json!({ "domain": "demo", "scope": "domain" })));
-        assert_eq!(spawn(&launch, &build_argv("demo", None, None, false, false), None, true).err(), Some(CANCELLED.to_string()));
+        assert_eq!(spawn(&launch, &build_argv("demo", None, None, false, false), None, Track::Build).err(), Some(CANCELLED.to_string()));
         *running() = None;
         assert_eq!(mark_cancelled(), None); // nothing to cancel when no build runs
         assert!(running().is_none());
@@ -700,7 +811,9 @@ mod tests {
                 assert_eq!(active_of(Kind::Pdf), Some(json!({ "domain": "demo", "scope": "brief" })));
                 cancel();
                 assert!(!running().as_ref().unwrap().cancelled, "a wiki cancel does not stop a PDF build");
-                assert_eq!(run(&|_: &str, _: Value| {}, &preview, "demo", None, None, false, false, &|| None), Err("A PDF document build is already running.".into()));
+                let refused = run(&|_: &str, _: Value| {}, &preview, "demo", None, None, false, false, &|| None);
+                assert_eq!(refused, Err("A PDF document build is already running.".into()));
+                assert!(skipped_rebuild(&refused.unwrap_err()).is_some(), "a scheduled rebuild refused here is skipped (PDF1-H8)");
                 cancel_of(Kind::Pdf);
             }
             seen.lock().unwrap().push((name.to_string(), payload));
@@ -712,7 +825,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_scheduled_rebuild_is_skipped_only_when_a_pdf_build_holds_the_slot() {   // PDF1-H8
+        assert_eq!(skipped_rebuild("A PDF document build is already running."), Some("Skipped: a PDF document build was running. The next scheduled rebuild tries again.".into()));
+        assert_eq!(skipped_rebuild("A wiki build is already running."), None);
+        assert_eq!(skipped_rebuild("claude is not signed in"), None);
+    }
+
+    /// PDF1-H6: exports and dry runs are kept by kind; an export's Cancel marks the exports only, the app's exit marks every one, and
+    /// a child that ended is forgotten with whether it was cancelled.
+    #[test]
+    fn side_children_are_marked_by_kind_and_forgotten_when_they_end() {
+        let side = SideSlot::new();
+        for (pid, kind) in [(1, Side::Export), (2, Side::Preview), (3, Side::Export)] {
+            side.lock().push(SideChild { pid, kind, cancelled: false });
+        }
+        assert_eq!(side.mark(Some(Side::Export)), [1, 3]);
+        assert!(side.remove(1), "a cancelled export");
+        assert!(!side.remove(2), "a preview nobody cancelled");
+        assert!(!side.has(2));
+        side.lock().push(SideChild { pid: 4, kind: Side::Preview, cancelled: false });
+        assert_eq!(side.mark(None), [3, 4]);
+    }
+
     /// A command that is not a build runs as a child of its own and returns its result or its error, with no slot and no events.
+    /// A cancel stops an export that is printing (PDF1-H6).
     #[test]
     fn a_plain_child_command_returns_its_result_or_its_error() {
         let dir: PathBuf = std::env::temp_dir().join(format!("hivemind-wiki-output-{}", std::process::id()));
@@ -727,6 +864,20 @@ mod tests {
         let ok = output(&launch, &["pdf".to_string(), "export".to_string()]).unwrap();
         assert_eq!(ok["argv"], json!(["pdf", "export"]));
         assert_eq!(output(&launch, &["--fail".to_string()]), Err("no browser found".into()));
+
+        let hanging = dir.join("hanging");
+        std::fs::create_dir_all(&hanging).unwrap();
+        let launch = python_launch(&hanging, "import time\ntime.sleep(120)\n").unwrap();
+        let started = std::time::Instant::now();
+        let export = std::thread::spawn(move || output(&launch, &[]));
+        while !SIDE.lock().iter().any(|c| c.kind == Side::Export) {
+            assert!(started.elapsed() < Duration::from_secs(30), "the export never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cancel_exports();
+        assert_eq!(export.join().unwrap(), Err(EXPORT_CANCELLED.into()));
+        assert!(started.elapsed() < Duration::from_secs(60));
+        assert!(!SIDE.lock().iter().any(|c| c.kind == Side::Export), "the cancelled export is forgotten");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

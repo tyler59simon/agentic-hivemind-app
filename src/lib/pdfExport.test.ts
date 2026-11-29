@@ -1,9 +1,10 @@
 // PDF-1: the capability gate, and what the PDF wrappers send to Rust (exports and builds) and to the bridge (saved documents).
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import type { PdfAgentExportResult, PdfDocumentRow, PdfTemplateExportResult } from "./pdfExport";
 
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-const { exportAgentPdf, exportPdf, pdfAgentBuild, pdfAgentCancel, pdfAgentDelete, pdfAgentList, pdfAgentRunning, pdfAgentShow, pdfCapable } = await import("./pdfExport");
+const { exportAgentPdf, exportPdf, pdfAgentBuild, pdfAgentCancel, pdfAgentDelete, pdfAgentList, pdfAgentRunning, pdfAgentShow, pdfCapable, pdfExportCancel, writtenSections } = await import("./pdfExport");
 const { setTransport } = await import("./lm");
 
 const look = { theme: "emerald" as const, paper: "a4" as const, cover: true, contents: false };
@@ -40,6 +41,27 @@ describe("exports and builds go to Rust", () => {
     expect(invoke).toHaveBeenLastCalledWith("pdf_agent_running");
     await pdfAgentCancel();
     expect(invoke).toHaveBeenLastCalledWith("pdf_agent_cancel");
+    await pdfExportCancel();
+    expect(invoke).toHaveBeenLastCalledWith("pdf_export_cancel");   // PDF1-H6
+  });
+
+  // PDF1-H5: a template export reports its template, a saved document's export its name (Living Memory's `_write` label).
+  it("types each export's result as Living Memory reports it", () => {
+    expectTypeOf(exportPdf).returns.resolves.toEqualTypeOf<PdfTemplateExportResult | null>();
+    expectTypeOf(exportAgentPdf).returns.resolves.toEqualTypeOf<PdfAgentExportResult | null>();
+    expectTypeOf<PdfAgentExportResult>().toHaveProperty("name").toEqualTypeOf<string>();
+    expectTypeOf<PdfAgentExportResult>().not.toHaveProperty("template");
+    expectTypeOf<PdfDocumentRow["title"]>().toEqualTypeOf<string | null>();
+    expectTypeOf<PdfDocumentRow["error"]>().toEqualTypeOf<string | undefined>();
+  });
+});
+
+describe("a saved document's written sections (PDF1-H10)", () => {
+  const row = { name: "d", title: "D", request: "r", project: null, sections: 5, stale: 1, pending: 3, updated: null, cost_usd: 0 };
+  it("are Living Memory's count when it reports one, else the sections not pending", () => {
+    expect(writtenSections({ ...row, written: 4 })).toBe(4);
+    expect(writtenSections(row)).toBe(2);
+    expect(writtenSections({ ...row, sections: 2, pending: 2 })).toBe(0);
   });
 });
 

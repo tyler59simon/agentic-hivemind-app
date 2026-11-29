@@ -29,12 +29,17 @@ export const usePdfAgentCapable = () => useConnection((s) => pdfCapable(s.capabi
 /** How the PDF looks. Rust checks the theme and the paper; the cover and contents pages are off unless asked for. */
 export interface PdfLook { theme: Theme; paper: PdfPaper; cover: boolean; contents: boolean }
 
-/** What `pdf export` and `pdf agent export` report (Contract 3). */
-export interface PdfExportResult {
-  ok: true; domain: string; template: PdfTemplate | null; project?: string | null; path: string; format: "pdf";
+/** What both exports report (Contract 3). */
+interface PdfExportFields {
+  ok: true; domain: string; project?: string | null; path: string; format: "pdf";
   theme: Theme; paper: PdfPaper; chapters: number; sections: number; diagrams: number; pages?: number;
   browser?: { name: string; path: string };
 }
+/** What `pdf export` reports: the template it printed. */
+export interface PdfTemplateExportResult extends PdfExportFields { template: PdfTemplate }
+/** What `pdf agent export` reports: the saved document's name, and no template. */
+export interface PdfAgentExportResult extends PdfExportFields { name: string }
+export type PdfExportResult = PdfTemplateExportResult | PdfAgentExportResult;
 
 export interface PdfExportRequest {
   domain: string; template: PdfTemplate; project?: string; refs?: string[]; query?: string;
@@ -44,16 +49,29 @@ export interface PdfExportRequest {
 
 /** Export memory as a PDF from a template: Rust asks where with a native dialog, has Living Memory print it, and opens it.
  *  Resolves with Living Memory's result, or null when the dialog was cancelled. */
-export const exportPdf = (r: PdfExportRequest) => invoke<PdfExportResult | null>("pdf_export", {
+export const exportPdf = (r: PdfExportRequest) => invoke<PdfTemplateExportResult | null>("pdf_export", {
   domain: r.domain, template: r.template, project: r.project || null, refs: r.refs ?? [], query: r.query?.trim() || null,
   agent: !!r.agent, archived: !!r.archived, look: r.look,
 });
 
 /** Export a saved agent document as a PDF, as `exportPdf` does. */
-export const exportAgentPdf = (domain: string, name: string, look: PdfLook) => invoke<PdfExportResult | null>("pdf_agent_export", { domain, name, look });
+export const exportAgentPdf = (domain: string, name: string, look: PdfLook) => invoke<PdfAgentExportResult | null>("pdf_agent_export", { domain, name, look });
 
-/** One saved agent document, as `pdf agent list` reports it. `stale` counts sections whose sources changed since they were written. */
-export interface PdfDocumentRow { name: string; title: string; request: string; project: string | null; sections: number; stale: number; updated: string; cost_usd: number }
+/** Stop the export that is printing; it then fails with `EXPORT_CANCELLED`. */
+export const pdfExportCancel = () => invoke<void>("pdf_export_cancel");
+/** Rust's error for a cancelled export. */
+export const EXPORT_CANCELLED = "Export cancelled.";
+
+/** One saved agent document, as `pdf agent list` reports it. `stale` counts written sections whose sources changed; `pending` counts
+ *  the sections a build would write; `written` (newer Living Memory) the sections with text. A document Living Memory cannot read
+ *  comes with `error` and no title, request or date. */
+export interface PdfDocumentRow {
+  name: string; title: string | null; request: string | null; project: string | null; sections: number; stale: number; pending: number;
+  written?: number; updated: string | null; cost_usd: number; error?: string;
+}
+/** The sections with text, which an export prints. Without `written`, the sections not pending: a stale section counts as pending,
+ *  so this can count too few, never too many. */
+export const writtenSections = (d: PdfDocumentRow) => d.written ?? Math.max(0, d.sections - d.pending);
 
 const domainArgs = (domain: string) => ["--domain", domain];
 export const pdfAgentList = (domain: string) =>

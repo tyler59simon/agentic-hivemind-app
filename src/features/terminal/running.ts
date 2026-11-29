@@ -3,8 +3,9 @@ import type { TermInfo } from "../../lib/term";
 import { isShellId, shellLabel } from "./shells";
 import { tabLabel } from "./tabs";
 
-/** One line for each running program, each running chat turn and a running wiki build (its domain and project), for the quit dialog. */
-export function runningSummary(terms: TermInfo[], sessions: SessionInfo[], build: { domain: string; project: string } | null = null): string[] {
+/** One line for each running program, each running chat turn, a running wiki build (its domain and project) and a running PDF
+ *  document build (its name), for the quit dialog and the close guard. */
+export function runningSummary(terms: TermInfo[], sessions: SessionInfo[], build: { domain: string; project: string } | null = null, pdf: { name: string } | null = null): string[] {
   const lines: string[] = [];
   for (const t of terms) {
     if (!t.running) continue;
@@ -16,5 +17,6 @@ export function runningSummary(terms: TermInfo[], sessions: SessionInfo[], build
     if (s.interface === "chat" && (s.status === "running" || s.status === "waiting")) lines.push(`Chat turn · ${s.title}`);
   }
   if (build) lines.push(`Wiki build · ${build.domain}${build.project ? ` (${build.project})` : ""}`);
+  if (pdf) lines.push(`PDF document build: ${pdf.name}`);
   return lines;
 }

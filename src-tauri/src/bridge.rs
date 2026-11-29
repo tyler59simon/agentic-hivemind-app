@@ -294,8 +294,9 @@ impl Bridge {
         }
     }
 
-    /// The launch a new process uses: the configured one, with the pinned root when Settings name none.
-    fn effective_launch(&self) -> Launch {
+    /// The launch a new process uses: the configured one, with the pinned root when Settings name none. PDF children use it too,
+    /// so they read the store the bridge serves (PDF1-H9).
+    pub fn effective_launch(&self) -> Launch {
         let pinned = self.pinned.lock().unwrap();
         let mut launch = self.launch.lock().unwrap().clone();
         if launch.root.is_none() {

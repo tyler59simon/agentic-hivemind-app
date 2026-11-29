@@ -780,7 +780,8 @@ impl automations::Doer for AppDoer {
                 let outcome = match outcome {
                     Ok(outcome) => outcome,
                     Err(e) if cost > 0.0 => return Ok(Started::Failed { detail: e, cost: Some(cost) }),
-                    Err(e) => return Err(e),
+                    // A PDF document build held the slot, so this rebuild never ran: skipped, and the next one tries again (PDF1-H8).
+                    Err(e) => return wiki_build::skipped_rebuild(&e).map(|detail| Started::Done { detail, cost: None }).ok_or(e),
                 };
                 let (detail, _) = wiki_build::summary(&outcome);
                 // Pages that failed or were left fail the run, so a failure notification fires; it keeps its cost (WIKI-R2).
@@ -2255,14 +2256,14 @@ pub fn run() {
             notes_index::commands::index_tags, notes_index::commands::index_graph, notes_index::commands::index_tasks, notes_index::commands::index_query, notes_index::commands::index_status, notes_index::commands::index_rebuild, notes_index::commands::index_related,
             docx::commands::docx_read, docx::commands::docx_raw, docx::commands::docx_save, docx::commands::docx_create, docx::commands::binary_restore,
             export::page_inline_image, pdf::pdf_meta, pdf::pdf_bytes, pdf::pdf_range, pdf::pdf_save, pdf::pdf_create, pdf::pdf_pick_merge,
-            doc_export::pdf_export, doc_export::pdf_agent_export, doc_export::pdf_agent_build, doc_export::pdf_agent_running, doc_export::pdf_agent_cancel
+            doc_export::pdf_export, doc_export::pdf_agent_export, doc_export::pdf_agent_build, doc_export::pdf_agent_running, doc_export::pdf_agent_cancel, doc_export::pdf_export_cancel
         ])
         .build(context)
         .expect("error while running tauri application")
         .run(move |app, event| {
             #[cfg(target_os = "macos")]
             macos_event(app, &event, &finder_queue);
-            // An agent session, a terminal or a wiki build must not outlive the app that started it.
+            // An agent session, a terminal, a wiki or PDF build, a PDF export or a dry run must not outlive the app that started it.
             if let tauri::RunEvent::Exit = event
                 && let Some(state) = app.try_state::<AppState>()
             {

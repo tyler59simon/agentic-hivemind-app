@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 
 const handlers = new Map<string, () => unknown>();
 const invoked: string[] = [];
+let pdfRunning: { domain: string; scope: string } | null = null;
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, handler: () => unknown) => { handlers.set(name, handler); return () => {}; }),
 }));
@@ -18,6 +19,7 @@ vi.mock("./features/graph/GraphCanvas", () => ({ GraphCanvas: () => null }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
     invoked.push(cmd);
+    if (cmd === "pdf_agent_running") return pdfRunning;
     return cmd === "term_list" || cmd === "agent_sessions" ? [] : null;
   }),
 }));
@@ -69,6 +71,24 @@ describe("tray Quit", () => {
     await act(async () => { quit.click(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(invoked).toContain("app_quit");
+    await act(async () => root.unmount());
+    el.remove();
+  });
+
+  // PDF1-H1: a PDF document build Rust runs (here one this window never heard of, as after a reload) is named before it stops.
+  it("names a running PDF document build before quitting", async () => {
+    invoked.length = 0;
+    pdfRunning = { domain: "demo", scope: "hm-brief" };
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => { root.render(<Host />); });
+    await act(async () => { await handlers.get("quit-requested")!(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(invoked).not.toContain("app_quit");
+    expect([...document.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["PDF document build: hm-brief"]);
+    pdfRunning = null;
     await act(async () => root.unmount());
     el.remove();
   });

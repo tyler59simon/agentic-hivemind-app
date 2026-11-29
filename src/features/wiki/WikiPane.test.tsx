@@ -162,7 +162,12 @@ describe("Notes > Wiki", () => {
     const labels = buttons(el).map(text);
     expect(labels.indexOf("Export PDF…")).toBe(labels.indexOf("Export HTML…") + 1);
     await click(buttons(el).find((b) => text(b) === "Export PDF…")!);
-    expect(usePdfDialog.getState().preset).toEqual({ template: "wiki", domain: "demo", project: "core", agent: false });
+    expect(usePdfDialog.getState().preset).toEqual({ template: "wiki", domain: "demo", project: "core", agent: false, archived: false });
+    // Show retired goes along as the dialog's Include retired notes (PDF1-H14).
+    const showRetired = [...el.querySelectorAll("label.check")].find((l) => text(l) === "Show retired")!.querySelector("input")!;
+    await click(showRetired);
+    await click(buttons(el).find((b) => text(b) === "Export PDF…")!);
+    expect(usePdfDialog.getState().preset).toMatchObject({ template: "wiki", archived: true });
     usePdfDialog.setState({ preset: null });
   });
 });

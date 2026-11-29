@@ -26,7 +26,8 @@ import { appQuit, notifyTray, quitAck, termList } from "./lib/term";
 import { useAttentionEvents } from "./features/terminal/attention";
 import { QuitDialog } from "./features/terminal/QuitDialog";
 import { runningSummary } from "./features/terminal/running";
-import { listenOnce, useWikiBuild } from "./features/wiki/build";
+import { listenOnce, listenPdfOnce, usePdfBuild, useWikiBuild } from "./features/wiki/build";
+import { pdfAgentRunning } from "./lib/pdfExport";
 import { wikiAgentRunning } from "./lib/wiki";
 import { invalidateWiki } from "./features/wiki/useWiki";
 import { needsLmUpdate, useConnection } from "./lib/connection";
@@ -91,13 +92,17 @@ export function useShortcuts() {
   }, [client]);
 }
 
-/** What runs now: terminals, chat turns and a wiki build, one line each. The terminal and chat lines are left out when their lists cannot be read. */
+/** What runs now: terminals, chat turns, a wiki build and a PDF document build, one line each. The terminal and chat lines are left
+ *  out when their lists cannot be read. */
 async function running(): Promise<string[]> {
   const lists = await Promise.all([termList(), agentSessions()]).catch(() => null);
   // Rust's own view covers a rebuild the window has not heard of yet (Codex re-review of 55cfab2).
   const native = useWikiBuild.getState().running ? null : await wikiAgentRunning().catch(() => null);
   const wiki = useWikiBuild.getState().running ?? (native && { domain: native.domain, project: native.scope === "domain" ? "" : native.scope });
-  return runningSummary(lists?.[0] ?? [], lists?.[1] ?? [], wiki);
+  // A PDF document build stops at quit as a wiki build does (PDF1-H1); Rust's view covers one started before a reload.
+  const nativePdf = usePdfBuild.getState().running ? null : await pdfAgentRunning().catch(() => null);
+  const pdf = usePdfBuild.getState().running ?? (nativePdf && { name: nativePdf.scope });
+  return runningSummary(lists?.[0] ?? [], lists?.[1] ?? [], wiki, pdf);
 }
 
 /** Before any quit: write every pending notebook page draft and wait for it. Edits that cannot be kept are named, and
@@ -214,6 +219,8 @@ function useLiveRefresh(enabled: boolean) {
     // The wiki build's listeners stay for the app's life: a scheduled rebuild then shows in the quit summary even when the wiki
     // was never opened (Codex review of 99ceaea, W2).
     listenOnce(client).catch(() => undefined);
+    // The same for a PDF document build, which a reload of the window takes up again (PDF1-H3).
+    listenPdfOnce(client).catch(() => undefined);
     const stops = [
       listen("notes-changed", () => refreshStore(client)),
       listen("store-changed", () => {

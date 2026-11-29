@@ -29,6 +29,12 @@ describe("runningSummary", () => {
     expect(runningSummary([], [], null)).toEqual([]);
   });
 
+  it("lists a running PDF document build by its name, after a wiki build", () => {   // PDF1-H1
+    expect(runningSummary([], [], null, { name: "hm-brief" })).toEqual(["PDF document build: hm-brief"]);
+    expect(runningSummary([], [], { domain: "demo", project: "" }, { name: "hm-brief" })).toEqual(["Wiki build · demo", "PDF document build: hm-brief"]);
+    expect(runningSummary([], [], null, null)).toEqual([]);
+  });
+
   it("lists a running PowerShell tab by its label and folder", () => {
     const shell = term({ id: "shell-1", sessionId: null, label: "PowerShell", cwd: "C:/src/paystream" });
     expect(runningSummary([shell, { ...shell, id: "shell-2", running: false }], [])).toEqual(["PowerShell · paystream (terminal)"]);

@@ -3,30 +3,31 @@
 // documents an agent wrote from a request, builds new ones and rebuilds them (with the wiki's build dialog and progress strip), and
 // exports them. The look (theme, paper, cover, contents) applies to both. Wiki > Export PDF, a note's menu and the palette open it.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { create } from "zustand";
 import { useAgentWikiEnabled, useProjectsEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { realProject } from "../../lib/folders";
 import { domains } from "../../lib/lm";
 import {
-  DOC_NAME, exportAgentPdf, exportPdf, PDF_PAPERS, PDF_TEMPLATES, pdfAgentDelete, pdfAgentList, REQUEST_MAX, usePdfAgentCapable, usePdfCapable,
-  type PdfDocumentRow, type PdfExportResult, type PdfLook, type PdfPaper, type PdfTemplate,
+  DOC_NAME, EXPORT_CANCELLED, exportAgentPdf, exportPdf, PDF_PAPERS, PDF_TEMPLATES, pdfAgentDelete, pdfAgentList, pdfExportCancel, REQUEST_MAX,
+  usePdfAgentCapable, usePdfCapable, writtenSections, type PdfDocumentRow, type PdfExportResult, type PdfLook, type PdfPaper, type PdfTemplate,
 } from "../../lib/pdfExport";
 import { currentTheme, THEMES, type Theme } from "../../lib/theme";
 import { useApp } from "../../store";
 import { Confirm, Modal } from "../../ui/Modal";
-import { Tabs } from "../../ui/Page";
+import { tabPanelProps, Tabs } from "../../ui/Page";
 import { toast } from "../../ui/toast";
 import { useShownEngines } from "../agents/engines";
 import { domainOf } from "../executive/items";
 import { projectsQuery } from "../projects/useProject";
-import { cancelPdfBuild, startPdfBuild, usePdfBuild } from "../wiki/build";
+import { cancelPdfBuild, startPdfBuild, usePdfBuild, useWikiBuild } from "../wiki/build";
 import { BuildDialog, ProgressStrip, type DocTarget } from "../wiki/BuildUi";
 import { usd } from "../wiki/wiki";
 
-/** What an entry point fills in: the tab, the template, the domain and project, the notes picked by reference, the wiki edition. */
-export interface PdfPreset { tab?: "template" | "agent"; template?: PdfTemplate; domain?: string; project?: string; refs?: string[]; agent?: boolean }
+/** What an entry point fills in: the tab, the template, the domain and project, the notes picked by reference, the wiki edition, and
+ *  whether retired notes are in (the wiki's Show retired). */
+export interface PdfPreset { tab?: "template" | "agent"; template?: PdfTemplate; domain?: string; project?: string; refs?: string[]; agent?: boolean; archived?: boolean }
 
 export const usePdfDialog = create<{ preset: PdfPreset | null; open: (preset?: PdfPreset) => void; close: () => void }>((set) => ({
   preset: null,
@@ -44,12 +45,27 @@ export function PdfDialogHost() {
 }
 
 const saved = (r: PdfExportResult) => `Saved the PDF to ${r.path}${r.pages ? ` (${r.pages} page${r.pages === 1 ? "" : "s"})` : ""}`;
-/** References typed or pasted with spaces, commas or new lines between them. */
-const splitRefs = (text: string) => text.split(/[\s,]+/).filter(Boolean);
+/** References typed or pasted with new lines or commas between them. Not spaces: an exact title is a reference too (PDF1-H7). */
+export const splitRefs = (text: string) => text.split(/[\n,]+/).map((r) => r.trim()).filter(Boolean);
+
+/** The Template tab's choices and the new-document form. They live in the dialog, so switching tabs keeps them (PDF1-H4). */
+interface TemplateForm { template: PdfTemplate; by: "refs" | "query"; refsText: string; query: string; agent: boolean; archived: boolean }
+interface DocForm { name: string; request: string; query: string }
+const NO_DOC: DocForm = { name: "", request: "", query: "" };
+const TABS_ID = "pdf-export";
+
+/** An export, or its Cancel, that fails. A cancelled export is told quietly. */
+const failed = (e: unknown) => {
+  const message = classify(e).message;
+  toast(message, message === EXPORT_CANCELLED ? "info" : "error");
+};
 
 export function PdfDialog({ preset, onClose }: { preset: PdfPreset; onClose: () => void }) {
   const agentOn = usePdfAgentCapable();
-  const [tab, setTab] = useState<"template" | "agent">(preset.tab === "agent" && agentOn ? "agent" : "template");
+  // The tab shown follows the capability: without agent documents it is the Template tab, and the pick goes back to it (PDF1-H13).
+  const [tabPick, setTabPick] = useState<"template" | "agent">(preset.tab === "agent" ? "agent" : "template");
+  useEffect(() => { if (!agentOn) setTabPick("template"); }, [agentOn]);
+  const tab = agentOn ? tabPick : "template";
   // The domain and project start from the entry point, else from the project picked in the top bar (in its own domain).
   const topSlug = useApp((s) => realProject(s.project));
   const appDomain = useApp((s) => s.domain);
@@ -65,6 +81,34 @@ export function PdfDialog({ preset, onClose }: { preset: PdfPreset; onClose: () 
   const projects = (registry.data?.projects ?? []).filter((p) => domainOf(p, domain) === domain);
   const [look, setLook] = useState<PdfLook>({ theme: currentTheme(), paper: "letter", cover: false, contents: false });
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  // A project report needs a project, so with none picked the dialog starts on the decision log (PDF1-H2).
+  const [form, setForm] = useState<TemplateForm>(() => ({
+    template: preset.template ?? (project ? "project" : "decisions"),
+    by: preset.refs?.length ? "refs" : "query",
+    refsText: (preset.refs ?? []).join("\n"),
+    query: "",
+    agent: !!preset.agent,
+    archived: !!preset.archived,
+  }));
+  const [doc, setDoc] = useState<DocForm>(NO_DOC);
+  // Notes picked by reference are not narrowed to a project, so the Project field goes away (PDF1-H15).
+  const byRefs = tab === "template" && form.template === "notes" && form.by === "refs";
+  /** Run one export: the dialog is busy until it ends, and its strip offers Cancel meanwhile (PDF1-H6). */
+  const exporting = async (run: () => Promise<PdfExportResult | null>, then?: () => void) => {
+    setBusy(true);
+    setCancelling(false);
+    try {
+      const r = await run();
+      if (r) { toast(saved(r)); then?.(); }
+    } catch (e) { failed(e); }
+    finally { setBusy(false); setCancelling(false); }
+  };
+  const cancelExport = () => {
+    setCancelling(true);
+    pdfExportCancel().catch((e: unknown) => { setCancelling(false); failed(e); });
+  };
+  const fields = <LookFields look={look} onChange={setLook} />;
 
   return (
     <Modal title="Export PDF" onClose={onClose} locked={busy}>
@@ -76,25 +120,32 @@ export function PdfDialog({ preset, onClose }: { preset: PdfPreset; onClose: () 
             {domain && !known.data?.domains.some((d) => d.name === domain) && <option value={domain}>{domain}</option>}
           </select>
         </label>
-        <label className="field"><span>Project</span>
-          <select value={project} onChange={(e) => setProjectPick(e.target.value)} aria-label="Project">
-            <option value="">Whole domain</option>
-            {projects.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
-            {project && !projects.some((p) => p.slug === project) && <option value={project}>{project}</option>}
-          </select>
-        </label>
+        {!byRefs && (
+          <label className="field"><span>Project</span>
+            <select value={project} onChange={(e) => setProjectPick(e.target.value)} aria-label="Project">
+              <option value="">Whole domain</option>
+              {projects.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
+              {project && !projects.some((p) => p.slug === project) && <option value={project}>{project}</option>}
+            </select>
+          </label>
+        )}
       </div>
+      {busy && <ProgressStrip label="Exporting the PDF" progress={null} cancelling={cancelling} onCancel={cancelExport} />}
       {agentOn && (
-        <Tabs label="What to export" value={tab} onChange={setTab}
+        <Tabs label="What to export" value={tab} onChange={setTabPick} idBase={TABS_ID}
           items={[{ id: "template", label: "From a template" }, { id: "agent", label: "Agent documents" }]} />
       )}
-      {tab === "template"
-        ? <TemplateTab preset={preset} domain={domain} project={project} look={look} busy={busy} setBusy={setBusy} onDone={onClose}>
-          <LookFields look={look} onChange={setLook} />
-        </TemplateTab>
-        : <AgentTab domain={domain} project={project} look={look} busy={busy} setBusy={setBusy}>
-          <LookFields look={look} onChange={setLook} />
-        </AgentTab>}
+      <div {...(agentOn ? tabPanelProps(TABS_ID, tab) : {})}>
+        {tab === "template"
+          ? <TemplateTab form={form} setForm={setForm} domain={domain} project={project} busy={busy} onClose={onClose}
+            onExport={(r) => void exporting(() => exportPdf({ domain, look, ...r }), onClose)}>
+            {fields}
+          </TemplateTab>
+          : <AgentTab form={doc} setForm={setDoc} domain={domain} project={project} busy={busy}
+            onExport={(name) => void exporting(() => exportAgentPdf(domain, name, look))}>
+            {fields}
+          </AgentTab>}
+      </div>
     </Modal>
   );
 }
@@ -123,36 +174,30 @@ function LookFields({ look, onChange }: { look: PdfLook; onChange: (look: PdfLoo
   );
 }
 
-interface TabProps { domain: string; project: string; look: PdfLook; busy: boolean; setBusy: (busy: boolean) => void; children: ReactNode }
+type Export = Omit<Parameters<typeof exportPdf>[0], "domain" | "look">;
 
-function TemplateTab({ preset, domain, project, look, busy, setBusy, onDone, children }: TabProps & { preset: PdfPreset; onDone: () => void }) {
+function TemplateTab({ form, setForm, domain, project, busy, onClose, onExport, children }: {
+  form: TemplateForm; setForm: (update: (f: TemplateForm) => TemplateForm) => void; domain: string; project: string; busy: boolean;
+  onClose: () => void; onExport: (r: Export) => void; children: ReactNode;
+}) {
   const agentWikiOn = useAgentWikiEnabled();
-  const [template, setTemplate] = useState<PdfTemplate>(preset.template ?? "project");
-  const [by, setBy] = useState<"refs" | "query">(preset.refs?.length ? "refs" : "query");
-  const [refsText, setRefsText] = useState((preset.refs ?? []).join("\n"));
-  const [query, setQuery] = useState("");
-  const [agent, setAgent] = useState(!!preset.agent);
-  const [archived, setArchived] = useState(false);
+  const set = (part: Partial<TemplateForm>) => setForm((f) => ({ ...f, ...part }));
+  const { template, by, refsText, query, agent, archived } = form;
   const notes = template === "notes";
   const byRefs = notes && by === "refs";
   const agentWiki = template === "wiki" && agent && agentWikiOn;
   const refs = splitRefs(refsText);
-  const ready = !!domain && (!notes || (byRefs ? refs.length > 0 : !!query.trim()));
+  const needsProject = template === "project" && !project;
+  const ready = !!domain && !needsProject && (!notes || (byRefs ? refs.length > 0 : !!query.trim()));
 
-  const run = async () => {
-    setBusy(true);
-    try {
-      const r = await exportPdf({
-        domain, template, look,
-        project: byRefs ? undefined : project || undefined,
-        ...(byRefs ? { refs } : notes ? { query } : {}),
-        agent: agentWiki,
-        archived: !agentWiki && archived,
-      });
-      if (r) { toast(saved(r)); onDone(); }
-    } catch (e) { toast(classify(e).message, "error"); }
-    finally { setBusy(false); }
-  };
+  const run = () => onExport({
+    template,
+    project: byRefs ? undefined : project || undefined,
+    ...(byRefs ? { refs } : notes ? { query } : {}),
+    agent: agentWiki,
+    // Notes by search honour it too (PDF1-H11): Living Memory filters retired notes before it limits the results.
+    archived: !agentWiki && archived,
+  });
 
   return (
     <>
@@ -160,39 +205,43 @@ function TemplateTab({ preset, domain, project, look, busy, setBusy, onDone, chi
         <legend>Template</legend>
         {PDF_TEMPLATES.map((t) => (
           <label key={t.id} className="check">
-            <input type="radio" name="pdf-template" checked={template === t.id} onChange={() => setTemplate(t.id)} />
+            <input type="radio" name="pdf-template" checked={template === t.id} onChange={() => set({ template: t.id })} />
             {t.label}<span className="muted small">{t.detail}</span>
           </label>
         ))}
       </fieldset>
+      {needsProject && <p className="muted small">A project report needs a project. Pick one above.</p>}
       {notes && (
         <fieldset className="pdf-group">
           <legend>Notes</legend>
-          <div className="segmented compact" role="radiogroup" aria-label="Pick notes">
-            <button role="radio" aria-checked={by === "refs"} className={by === "refs" ? "on" : ""} onClick={() => setBy("refs")}>By reference</button>
-            <button role="radio" aria-checked={by === "query"} className={by === "query" ? "on" : ""} onClick={() => setBy("query")}>By search</button>
+          <div className="pdf-choices">
+            <label className="check"><input type="radio" name="pdf-notes-by" checked={by === "refs"} onChange={() => set({ by: "refs" })} />By reference</label>
+            <label className="check"><input type="radio" name="pdf-notes-by" checked={by === "query"} onChange={() => set({ by: "query" })} />By search</label>
           </div>
           {byRefs ? (
-            <label className="field"><span>References, one per line or separated by spaces</span>
-              <textarea rows={3} value={refsText} onChange={(e) => setRefsText(e.target.value)} placeholder="domain:1a2b3c4d" />
+            <label className="field"><span>References or exact titles, one per line or separated by commas</span>
+              <textarea rows={3} value={refsText} onChange={(e) => set({ refsText: e.target.value })} placeholder="domain:1a2b3c4d" />
             </label>
           ) : (
             <label className="field"><span>Search</span>
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="What the notes are about" />
+              <input value={query} onChange={(e) => set({ query: e.target.value })} placeholder="What the notes are about" />
             </label>
           )}
         </fieldset>
       )}
       {template === "wiki" && agentWikiOn && (
-        <div className="segmented compact" role="radiogroup" aria-label="Edition">
-          <button role="radio" aria-checked={!agent} className={agent ? "" : "on"} onClick={() => setAgent(false)}>Structured</button>
-          <button role="radio" aria-checked={agent} className={agent ? "on" : ""} onClick={() => setAgent(true)}>Agent-written</button>
-        </div>
+        <fieldset className="pdf-group">
+          <legend>Edition</legend>
+          <div className="pdf-choices">
+            <label className="check"><input type="radio" name="pdf-edition" checked={!agent} onChange={() => set({ agent: false })} />Structured</label>
+            <label className="check"><input type="radio" name="pdf-edition" checked={agent} onChange={() => set({ agent: true })} />Agent-written</label>
+          </div>
+        </fieldset>
       )}
-      {!agentWiki && <label className="check"><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />Include retired notes</label>}
+      {!agentWiki && <label className="check"><input type="checkbox" checked={archived} onChange={(e) => set({ archived: e.target.checked })} />Include retired notes</label>}
       {children}
       <div className="actions">
-        <button onClick={onDone} disabled={busy}>Cancel</button>
+        <button onClick={onClose} disabled={busy}>Cancel</button>
         <button className="primary" onClick={run} disabled={!ready || busy}>{busy ? "Exporting…" : "Export PDF…"}</button>
       </div>
     </>
@@ -204,40 +253,37 @@ const docBuildBlocked = (claudeShown: boolean) => (claudeShown ? null : "Claude 
 
 interface Planning { doc: DocTarget; hasEdition: boolean; restructure: boolean; project: string }
 
-function AgentTab({ domain, project, look, busy, setBusy, children }: TabProps) {
+const WIKI_BUILDING = "A wiki build is running. Wait for it to finish.";
+
+function AgentTab({ form, setForm, domain, project, busy, onExport, children }: {
+  form: DocForm; setForm: (form: DocForm) => void; domain: string; project: string; busy: boolean; onExport: (name: string) => void; children: ReactNode;
+}) {
   const client = useQueryClient();
   const docs = useQuery({ queryKey: ["pdf-docs", domain], queryFn: () => pdfAgentList(domain), enabled: !!domain });
   const build = usePdfBuild();
-  const blocked = docBuildBlocked(useShownEngines().shows("claude"));
+  // One paid build runs at a time, so a wiki build in the slot holds every document build back (PDF1-H15).
+  const wikiBuilding = useWikiBuild((s) => !!s.running);
+  const blocked = docBuildBlocked(useShownEngines().shows("claude")) ?? (wikiBuilding ? WIKI_BUILDING : null);
   const [planning, setPlanning] = useState<Planning | null>(null);
   const [deleting, setDeleting] = useState<PdfDocumentRow | null>(null);
-  const [name, setName] = useState("");
-  const [request, setRequest] = useState("");
-  const [query, setQuery] = useState("");
+  const { name, request, query } = form;
+  const set = (part: Partial<DocForm>) => setForm({ ...form, ...part });
   const taken = !!docs.data?.some((d) => d.name === name);
   const nameProblem = !name ? null : !DOC_NAME.test(name) ? "Use lowercase letters, digits and hyphens (at most 48)." : taken ? "A document has this name; rebuild it from the list." : null;
   const canBuild = !build.running && !blocked;
 
-  const exportDoc = async (d: PdfDocumentRow) => {
-    setBusy(true);
-    try {
-      const r = await exportAgentPdf(domain, d.name, look);
-      if (r) toast(saved(r));
-    } catch (e) { toast(classify(e).message, "error"); }
-    finally { setBusy(false); }
-  };
   const remove = async (d: PdfDocumentRow) => {
     setDeleting(null);
     try {
       await pdfAgentDelete(domain, d.name);
-      toast(`Deleted “${d.title}”.`);
+      toast(`Deleted “${d.title || d.name}”.`);
     } catch (e) { toast(classify(e).message, "error"); }
     client.invalidateQueries({ queryKey: ["pdf-docs"] });
   };
   const start = (p: Planning, restructure: boolean) => {
     setPlanning(null);
-    if (!p.hasEdition) { setName(""); setRequest(""); setQuery(""); }
-    void startPdfBuild(client, domain, p.doc.name, { ...p.doc.request, restructure });
+    // The new-document form is cleared once Rust has taken the build; a refused build keeps it (PDF1-H4).
+    void startPdfBuild(client, domain, p.doc.name, { ...p.doc.request, restructure }, p.hasEdition ? undefined : () => setForm(NO_DOC));
   };
 
   return (
@@ -251,41 +297,47 @@ function AgentTab({ domain, project, look, busy, setBusy, children }: TabProps) 
         : !docs.data?.length ? <p className="muted">No agent documents in {domain || "this domain"} yet.</p>
         : (
           <ul className="pdf-docs" aria-label="Agent documents">
-            {docs.data.map((d) => (
+            {docs.data.map((d) => {
+              const written = writtenSections(d);
+              return (
               <li key={d.name}>
                 <b>{d.title || d.name}</b>
-                <span className="muted small">{d.request}</span>
+                {d.request && <span className="muted small">{d.request}</span>}
+                {d.error && <span className="error small">{d.error}</span>}
                 <span className="small">
-                  {d.sections} section{d.sections === 1 ? "" : "s"}{d.stale ? `, ${d.stale} stale` : ""}, {usd(d.cost_usd)} spent{d.project ? `, project ${d.project}` : ""}
+                  {d.sections} section{d.sections === 1 ? "" : "s"}{d.stale ? `, ${d.stale} stale` : ""}{d.pending ? `, ${d.pending} pending` : ""}, {usd(d.cost_usd)} spent{d.project ? `, project ${d.project}` : ""}
                 </span>
                 <div className="actions">
                   <button onClick={() => setPlanning({ doc: { name: d.name, request: {} }, hasEdition: true, restructure: false, project: d.project ?? "" })} disabled={!canBuild}
                     title={blocked ?? "Rewrite the sections whose sources changed, and place new notes"}>Rebuild…</button>
                   <button onClick={() => setPlanning({ doc: { name: d.name, request: {} }, hasEdition: true, restructure: true, project: d.project ?? "" })} disabled={!canBuild}
                     title={blocked ?? "Plan the sections again"}>Restructure…</button>
-                  <button onClick={() => void exportDoc(d)} disabled={busy || d.sections === 0}>Export PDF…</button>
+                  {/* Only written sections print, so a document with none has nothing to export yet (PDF1-H10). */}
+                  <button onClick={() => onExport(d.name)} disabled={busy || written === 0}
+                    title={written === 0 ? "No section is written yet. Build the document first." : undefined}>Export PDF…</button>
                   <button className="danger-text" onClick={() => setDeleting(d)}>Delete…</button>
                 </div>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       <fieldset className="pdf-group">
         <legend>New document</legend>
         <label className="field"><span>Name</span>
-          <input value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="project-brief" aria-invalid={!!nameProblem} />
+          <input value={name} onChange={(e) => set({ name: e.target.value.trim() })} placeholder="project-brief" aria-invalid={!!nameProblem} />
         </label>
         {nameProblem && <p className="error small">{nameProblem}</p>}
         <label className="field"><span>What should the document say?</span>
-          <textarea rows={4} maxLength={REQUEST_MAX} value={request} onChange={(e) => setRequest(e.target.value)}
+          <textarea rows={4} maxLength={REQUEST_MAX} value={request} onChange={(e) => set({ request: e.target.value })}
             placeholder="A two-page brief on the wiki work for a new team member" />
         </label>
         <label className="field"><span>Search to draw notes from (optional)</span>
-          <input value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input value={query} onChange={(e) => set({ query: e.target.value })} />
         </label>
         <p className="muted small">The agent reads notes that match the request{project ? <>, within the <b>{project}</b> project</> : ""}. Building is billed to your Claude account; the next step shows the calls and the budget first.</p>
         <div className="actions">
-          <button className="primary" disabled={!name || !!nameProblem || !request.trim() || !canBuild}
+          <button className="primary" disabled={!name || !!nameProblem || !request.trim() || !canBuild} title={blocked ?? undefined}
             onClick={() => setPlanning({ doc: { name, request: { request, project: project || undefined, query: query || undefined } }, hasEdition: false, restructure: false, project })}>
             Build…
           </button>

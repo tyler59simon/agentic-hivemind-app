@@ -2311,6 +2311,7 @@ button.owner-chip { cursor: pointer; }
 .pdf-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--sp-10) var(--sp-14); }
 .pdf-group { border: 1px solid var(--border); border-radius: .5rem; padding: var(--sp-8) var(--sp-12) var(--sp-10); display: flex; flex-direction: column; gap: var(--sp-7); }
 .pdf-group .check .muted { margin-left: var(--sp-6); }
+.pdf-choices { display: flex; flex-wrap: wrap; gap: var(--sp-6) var(--sp-14); }
 .pdf-docs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-8); }
 .pdf-docs li { border: 1px solid var(--border); border-radius: .5rem; padding: var(--sp-10) var(--sp-14); display: flex; flex-direction: column; gap: var(--sp-5); }
 .pdf-docs .actions { justify-content: flex-start; flex-wrap: wrap; }
