@@ -12,6 +12,7 @@ import type { FileRef } from "../../documents/keys";
 import { DOC_ZOOM_STEPS, useDocZoom, useShownZoom } from "../../lib/docZoom";
 import { classify } from "../../lib/errors";
 import { scrollBehavior } from "../../lib/motion";
+import { useLayout } from "../../shell/layout";
 import { fileName, folderOf } from "../../lib/notebooks";
 import { isLoose } from "../../lib/opens";
 import { createPdfBytes, pdfRange, pickPdfForMerge } from "../../lib/pdf";
@@ -855,6 +856,9 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activePage, setActivePage] = useState(0);
   const [sidebar, setSidebar] = useState<"thumbs" | "outline" | null>("thumbs");
+  // Focus mode gives the pages the room: the sidebar is not drawn while it is on, and `sidebar` stays as it was, so it comes back.
+  const focusMode = useLayout((s) => s.focusMode);
+  const shownSidebar = focusMode ? null : sidebar;
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
@@ -971,7 +975,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     const watch = new ResizeObserver(measureArea);
     watch.observe(el);
     return () => watch.disconnect();
-  }, [measureArea, sidebar, needPassword, loadError]);
+  }, [measureArea, shownSidebar, needPassword, loadError]);
   const first = pages[0];
   const [firstId, firstSource, firstMerged, firstIndex, firstRotation] = [first?.id, first?.source, first?.mergedIndex, first?.sourcePageIndex, first?.rotation];
   useEffect(() => {
@@ -1262,13 +1266,17 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
   return (
     <div className="pdf-shell" tabIndex={0} onKeyDown={onKeyDown}>
       <div className="pdf-toolbar" role="toolbar" aria-label="PDF controls">
-        <button type="button" className={sidebar === "thumbs" ? "on" : ""} onClick={() => setSidebar(sidebar === "thumbs" ? null : "thumbs")} title="Pages">
-          <Layers size="1em" aria-hidden /> Pages
-        </button>
-        {outline.length > 0 && (
-          <button type="button" className={sidebar === "outline" ? "on" : ""} onClick={() => setSidebar(sidebar === "outline" ? null : "outline")}>Outline</button>
+        {!focusMode && (
+          <>
+            <button type="button" className={sidebar === "thumbs" ? "on" : ""} onClick={() => setSidebar(sidebar === "thumbs" ? null : "thumbs")} title="Pages">
+              <Layers size="1em" aria-hidden /> Pages
+            </button>
+            {outline.length > 0 && (
+              <button type="button" className={sidebar === "outline" ? "on" : ""} onClick={() => setSidebar(sidebar === "outline" ? null : "outline")}>Outline</button>
+            )}
+            <span className="canvas-sep" aria-hidden />
+          </>
         )}
-        <span className="canvas-sep" aria-hidden />
         <button type="button" onClick={() => jumpToPage(activePage - 1)} disabled={activePage <= 0} aria-label="Previous page"><ChevronLeft size="1em" aria-hidden /></button>
         <span className="small muted">{pages.length ? `${activePage + 1} / ${pages.length}` : "-"}</span>
         <button type="button" onClick={() => jumpToPage(activePage + 1)} disabled={activePage >= pages.length - 1} aria-label="Next page"><ChevronRight size="1em" aria-hidden /></button>
@@ -1347,9 +1355,9 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
       )}
 
       <div className="pdf-body">
-        {sidebar && (
-          <aside className="pdf-sidebar" aria-label={sidebar === "outline" ? "Outline" : "Pages"}>
-            {sidebar === "outline" ? (
+        {shownSidebar && (
+          <aside className="pdf-sidebar" aria-label={shownSidebar === "outline" ? "Outline" : "Pages"}>
+            {shownSidebar === "outline" ? (
               <ul className="pdf-outline">
                 {outline.map((item, i) => (
                   <li key={i} style={{ paddingLeft: `${item.depth * 0.75}rem` }}>

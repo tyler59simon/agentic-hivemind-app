@@ -54,7 +54,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   app("zoom.out", "Zoom out (document or window)", "Window", "Mod+-"),
   app("zoom.reset", "Reset zoom (document or window)", "Window", "Mod+0"),
   app("sidebar.toggle", "Collapse or expand the sidebar", "Window", "Mod+Shift+B"),
-  app("focus.toggle", "Focus mode (Esc leaves it)", "Window", "Mod+Shift+M"),
+  app("focus.toggle", "Focus mode: also hides the tab strip and PDF pages (Esc leaves it)", "Window", "Mod+Shift+M"),
   app("fullscreen.toggle", "Full screen", "Window", "F11"),
   { id: "global.capture", label: "Quick capture window", group: "Window", default: "Mod+Alt+M", mac: "Mod+Alt+Shift+M", scope: "global", remappable: false },
   editor("editor.bold", "Bold", "Mod+B"),

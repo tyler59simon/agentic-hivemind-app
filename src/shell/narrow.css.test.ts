@@ -46,8 +46,9 @@ describe("the widths the user sets (DESK-LAYOUT)", () => {
   });
 
   it("are hidden with the regions they size in focus mode, which wins over the narrow grid", () => {
-    expect(rule(".shell.focus > .sidebar, .shell.focus .topbar, .shell.focus .notebooks, .shell.focus .note-rail, .shell.focus > .splitter, .shell.focus .notes-page > .splitter, .shell.focus .notes-area > .splitter").body).toBe("display: none;");
-    // The splitters between panes stay: they belong to the tab strip that focus mode keeps.
+    // The tab strip of every pane goes too (DOC-ZOOM); the documents keep their own headers.
+    expect(rule(".shell.focus > .sidebar, .shell.focus .topbar, .shell.focus .notebooks, .shell.focus .note-rail, .shell.focus .note-tabs, .shell.focus > .splitter, .shell.focus .notes-page > .splitter, .shell.focus .notes-area > .splitter").body).toBe("display: none;");
+    // The splitters between panes stay: the panes are still there to be sized.
     expect(css).not.toMatch(/\.shell\.focus \.splitter/);
     expect(rule(".shell.focus").body).toBe("grid-template-columns: minmax(0, 1fr);");
     expect(at(".shell.focus {")).toBeGreaterThan(at("@media (max-width: 960px)"));

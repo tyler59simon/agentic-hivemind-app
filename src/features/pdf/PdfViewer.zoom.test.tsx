@@ -98,6 +98,7 @@ class FakeResizeObserver {
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { FileTab } = await import("../notes/FileTab");
 const { useWorkspace } = await import("../../workspace/store");
+const { useLayout } = await import("../../shell/layout");
 const { usePdfStore } = await import("./store");
 const { applyDocZoomDefault, docZoomOf, setDocZoomOf, useDocZooms, useShownZoom } = await import("../../lib/docZoom");
 
@@ -141,6 +142,7 @@ beforeEach(async () => {
   useDocZooms.setState({ zooms: {}, loose: {} });
   useShownZoom.setState({ byTab: {} });
   usePdfStore.setState({ sessions: {}, refs: {} });
+  useLayout.setState({ focusMode: false });
   useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
 });
 afterEach(async () => {
@@ -324,5 +326,47 @@ describe("the PDF view's zoom", () => {
     await mount();
     await act(async () => { el.querySelector(".pdf-shell")!.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true })); });
     expect(el.querySelector('input[aria-label="Search PDF text"]')).not.toBeNull();
+  });
+});
+
+describe("the PDF view in focus mode", () => {
+  const pagesButton = () => el.querySelector<HTMLButtonElement>('.pdf-toolbar button[title="Pages"]');
+
+  it("does not draw the pages list while focus mode is on, and brings it back as it was on exit", async () => {
+    await mount();
+    expect(el.querySelector(".pdf-sidebar")).not.toBeNull();
+    await act(async () => useLayout.getState().setFocusMode(true));
+    expect(el.querySelector(".pdf-sidebar")).toBeNull();
+    expect(pagesButton()).toBeNull();
+    // The rest of the toolbar stays, the zoom control with it.
+    expect(el.querySelector(".pdf-toolbar .zoom-control")).not.toBeNull();
+    expect(el.querySelector('.pdf-toolbar button[aria-label="Next page"]')).not.toBeNull();
+    await act(async () => useLayout.getState().setFocusMode(false));
+    expect(el.querySelector(".pdf-sidebar")).not.toBeNull();
+    expect(pagesButton()!.className).toBe("on");
+  });
+
+  it("keeps a sidebar the reader had closed closed after focus mode", async () => {
+    await mount();
+    await act(async () => pagesButton()!.click());
+    expect(el.querySelector(".pdf-sidebar")).toBeNull();
+    await act(async () => useLayout.getState().setFocusMode(true));
+    await act(async () => useLayout.getState().setFocusMode(false));
+    expect(el.querySelector(".pdf-sidebar")).toBeNull();
+    expect(pagesButton()!.className).toBe("");
+  });
+
+  it("fits the page again when the list goes and when it comes back", async () => {
+    await mount();
+    await act(async () => setDocZoomOf(tab(), "fit-width"));
+    await settle(200);
+    const withList = shown()!;
+    await act(async () => useLayout.getState().setFocusMode(true));
+    expect(shown()).toBe(Math.round((layout.w / (PAGE_W * PX)) * 1000) / 1000);
+    expect(shown()).toBeGreaterThan(withList);
+    await settle(200);
+    expect(lastScale()).toBeCloseTo(shown()! * PX, 5);
+    await act(async () => useLayout.getState().setFocusMode(false));
+    expect(shown()).toBe(withList);
   });
 });

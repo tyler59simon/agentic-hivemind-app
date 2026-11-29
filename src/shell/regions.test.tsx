@@ -38,6 +38,7 @@ vi.mock("../features/graph/GraphView", () => ({ GraphView: () => null }));
 Element.prototype.scrollIntoView = () => {};
 
 const { Shell } = await import("./Shell");
+const { hiddenBy } = await import("./regions");
 const { useShortcuts } = await import("../App");
 const { useLayout } = await import("./layout");
 const { useApp } = await import("../store");
@@ -181,6 +182,15 @@ describe("F6 and Shift+F6", () => {
     expect((await walk(3)).join(" | ")).toBe("Left pane editor | Right pane panel | Left pane editor");
   });
 
+  it("do not stop on the tab strip's button of an empty pane in focus mode, which hides the strip", async () => {
+    await show(2);
+    await act(async () => useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("a", "Inbox.md")], active: "a", size: 1 }, { id: "p1", tabs: [], active: null, size: 1 }], focused: "p0" }));
+    expect((await walk(5)).join(" | ")).toBe("sidebar | topbar | tree | Left pane editor | Right pane BUTTON");
+    expect(document.activeElement?.closest(".note-tabs")).not.toBeNull();
+    await act(async () => useLayout.getState().setFocusMode(true));
+    expect((await walk(3)).join(" | ")).toBe("Left pane editor | Right pane panel | Left pane editor");
+  });
+
   it("count the sidebar when it is collapsed to its icons", async () => {
     await show(2);
     await act(async () => useLayout.getState().setSidebarCollapsed(true));
@@ -216,6 +226,28 @@ describe("F6 and Shift+F6", () => {
     await press("j", { ctrlKey: true, altKey: true });
     expect(where()).toBe("sidebar");
     setOverrides({});
+  });
+});
+
+describe("what focus mode hides", () => {
+  it("includes the tab strips, so a focus that was on a tab is moved and F6 never lands on one", () => {
+    expect(hiddenBy(true, false, false, false).split(", ")).toContain(".note-tabs");
+    expect(hiddenBy(false, true, true, true)).not.toContain(".note-tabs");
+  });
+
+  it("moves the focus off a tab button when focus mode turns on, and keeps the tab keys working", async () => {
+    await show(2);
+    const tab = document.querySelector<HTMLElement>("#pane-p0 [role=tab]")!;
+    tab.focus();
+    expect(document.activeElement).toBe(tab);
+    await act(async () => useLayout.getState().setFocusMode(true));
+    expect(document.activeElement).toBe(document.querySelector("main.page-host"));
+    expect(document.activeElement?.closest(".note-tabs")).toBeNull();
+    // The strip is still in the page (App.css hides it); the tab keys act on the workspace, not on the strip.
+    expect(document.querySelectorAll(".note-tabs")).toHaveLength(2);
+    await act(async () => useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("a", "Inbox.md"), page("b", "Plan.md")], active: "a", size: 1 }], focused: "p0" }));
+    await press("Tab", { ctrlKey: true });
+    expect(useWorkspace.getState().panes[0].active).toBe("b");
   });
 });
 

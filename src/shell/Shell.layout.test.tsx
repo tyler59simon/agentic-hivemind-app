@@ -133,6 +133,12 @@ describe("focus mode", () => {
     expect(document.activeElement).toBe(document.querySelector("main.page-host"));
   });
 
+  it("says it also hides the tab strip and the PDF pages list", () => {
+    act(() => useLayout.getState().setFocusMode(true));
+    expect(document.querySelector(".focus-bar")!.textContent).toContain("tab strip");
+    expect(document.querySelector(".focus-bar")!.textContent).toContain("PDF pages list");
+  });
+
   it("moves the focus to the page when it was in a region that hides", () => {
     for (const inside of [".nav-item", ".topbar input"]) {
       reset();

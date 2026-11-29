@@ -5,7 +5,7 @@ import { useLayout } from "./layout";
 
 /** What a layout change hides, as a selector: the regions and the splitters (App.css). */
 export function hiddenBy(focus: boolean, collapsed: boolean, folded: boolean, overlay: boolean): string {
-  if (focus) return ".sidebar, .topbar, .notebooks, .note-rail, .shell > .splitter, .notes-page > .splitter, .notes-area > .splitter";
+  if (focus) return ".sidebar, .topbar, .notebooks, .note-rail, .note-tabs, .shell > .splitter, .notes-page > .splitter, .notes-area > .splitter";
   const hidden: string[] = [];
   if (collapsed || folded) hidden.push(".shell > .splitter");
   if (folded) hidden.push(".notes-page > .splitter", ".sidebar-toggle");
@@ -55,8 +55,9 @@ export function regions(): Region[] {
   for (const pane of panes) {
     const panel = find(pane, "[role=tabpanel]");
     const hasTab = !!find(pane, "[role=tab]");
-    // The editor when the tab has one, else the tab's panel, else (an empty pane) the strip's first button.
-    add(pane, hasTab ? (panel && (editorIn(panel) ?? panel)) : find(pane, ".pane-tabs button"), panel);
+    // The editor when the tab has one, else the tab's panel, else (an empty pane) the strip's first button, which focus mode hides.
+    const strip = find(pane, ".note-tabs button");
+    add(pane, hasTab ? (panel && (editorIn(panel) ?? panel)) : strip && !(hidden && strip.closest(hidden)) ? strip : null, panel);
   }
   if (!panes.length) add(find(shell, "main.page-host"), null);
   add(find(shell, "aside.note-rail"), null);
