@@ -235,12 +235,16 @@ function PdfPageCard({
     }
     if (!srcDoc || spec.sourcePageIndex === undefined) return;
     let cancelled = false;
+    // A call to a document whose worker was stopped never answers (PDFDRAW-1). A cancelled run stops waiting for it, so the runs queued
+    // behind it in the chain still draw.
+    let stop!: () => void;
+    const stopped = new Promise<null>((resolve) => { stop = () => resolve(null); });
     renderTaskRef.current?.cancel();
     renderChainRef.current = renderChainRef.current.catch(() => {}).then(async () => {
       if (cancelled) return;
       try {
-        const page = await srcDoc.getPage(spec.sourcePageIndex! + 1);
-        if (cancelled) return;
+        const page = await Promise.race([srcDoc.getPage(spec.sourcePageIndex! + 1), stopped]);
+        if (cancelled || !page) return;
         const totalRot = (page.rotate + spec.rotation) % 360;
         const vp = page.getViewport({ scale, rotation: totalRot });
         const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
@@ -264,8 +268,8 @@ function PdfPageCard({
           }
         }
         if (cancelled) return;
-        const tc = await page.getTextContent();
-        if (cancelled) return;
+        const tc = await Promise.race([page.getTextContent(), stopped]);
+        if (cancelled || !tc) return;
         const spans: { str: string; left: number; top: number; height: number }[] = [];
         for (const item of tc.items) {
           if (!("str" in item) || !item.str) continue;
@@ -283,6 +287,7 @@ function PdfPageCard({
     });
     return () => {
       cancelled = true;
+      stop();
       renderTaskRef.current?.cancel();
     };
   }, [inWindow, srcDoc, spec.id, spec.source, spec.sourcePageIndex, spec.rotation, scale, onPageSize]);
@@ -874,7 +879,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     pageSizesRef.current.set(pageId, { w, h });
   }, []);
 
-  const loadBase = useCallback(async (pwd?: string) => {
+  const loadBase = useCallback(async (pwd?: string, live: () => boolean = () => true) => {
     setLoadError(null);
     textCacheRef.current.clear();
     try {
@@ -908,11 +913,16 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
       }
 
       const doc = await task.promise;
+      // A load that finishes after a newer one started must not replace the newer document: this one is destroyed next, and its pages
+      // would never draw (PDFDRAW-1).
+      if (!live()) { void task.destroy(); return; }
       setNeedPassword(false);
       setBaseDoc(doc);
-      setOutline(await extractNestedOutline(doc));
+      const outline = await extractNestedOutline(doc);
+      if (live()) setOutline(outline);
       return () => { void task.destroy(); };
     } catch (e) {
+      if (!live()) return;
       const name = (e as { name?: string })?.name ?? "";
       if (name === "PasswordException") {
         setNeedPassword(true);
@@ -925,7 +935,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
   useEffect(() => {
     let cleanup: (() => void) | undefined;
     let disposed = false;
-    void loadBase().then((fn) => {
+    void loadBase(undefined, () => !disposed).then((fn) => {
       if (disposed) fn?.();
       else cleanup = fn;
     });
