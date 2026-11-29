@@ -16,6 +16,7 @@ const { setTransport } = await import("../../lib/lm");
 const { useConnection } = await import("../../lib/connection");
 const { useApp } = await import("../../store");
 const { WikiPane } = await import("./WikiPane");
+const { usePdfDialog } = await import("../pdf/PdfDialog");
 
 const project = (slug: string, name: string, charter: string | null) => ({ slug, name, status: "active", repos: [], aliases: [], description: "", charter, created: "", updated: "", tag: `project/${slug}`, tag_registered: true });
 const wikiProject = (slug: string, name: string, count: number) => ({ slug, name, description: "", aliases: [], repos: [], status: "active", charter: null, sections: {}, count, updated: "", briefs: [], maps: [] });
@@ -148,5 +149,20 @@ describe("Notes > Wiki", () => {
     // The button names what the file holds: the project, or the whole domain.
     expect(titles[0]).not.toContain("demo");
     expect(titles[1]).toContain("demo");
+  });
+
+  it("offers Export PDF next to Export HTML only with the pdf capability, preset to the wiki, the edition and the project", async () => {
+    useApp.setState({ project: "core", route: { page: "notes", view: "wiki" } });
+    let el = await mount();
+    expect(buttons(el).some((b) => text(b).includes("Export PDF"))).toBe(false);
+    await act(async () => root?.unmount());
+    document.body.innerHTML = "";
+    useConnection.setState({ capabilities: { wiki_agent: { version: 1 }, pdf: { version: 1 } } });
+    el = await mount();
+    const labels = buttons(el).map(text);
+    expect(labels.indexOf("Export PDF…")).toBe(labels.indexOf("Export HTML…") + 1);
+    await click(buttons(el).find((b) => text(b) === "Export PDF…")!);
+    expect(usePdfDialog.getState().preset).toEqual({ template: "wiki", domain: "demo", project: "core", agent: false });
+    usePdfDialog.setState({ preset: null });
   });
 });

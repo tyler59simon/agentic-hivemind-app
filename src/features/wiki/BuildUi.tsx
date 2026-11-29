@@ -1,31 +1,45 @@
 // The agent-written wiki's build, as the Wiki page shows it: the confirm dialog (a dry run's calls and budget cap), the progress strip
-// with Cancel, and the empty state of a domain with no edition yet.
+// with Cancel, and the empty state of a domain with no edition yet. Export PDF's agent documents (PDF-1) use the same dialog and strip.
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Square } from "lucide-react";
 import { useState } from "react";
 import { classify } from "../../lib/errors";
+import { pdfAgentBuild, type PdfBuildRequest } from "../../lib/pdfExport";
+import type { WikiBuildPlan } from "../../lib/wiki";
 import { Modal } from "../../ui/Modal";
-import { cancelWikiBuild, useWikiBuild } from "./build";
+import { cancelWikiBuild, useWikiBuild, type BuildState } from "./build";
 import { agentPlanQuery } from "./useWiki";
 import { callsNote, callsText, usd } from "./wiki";
 
-/** Shows what a build would do, and starts it on Build or Refresh. Asking again with Restructure checked shows the dearer plan. */
-export function BuildDialog({ domain, project, hasEdition, onStart, onClose }: {
+/** A saved PDF document to build: its name and what the build reads. */
+export interface DocTarget { name: string; request: Omit<PdfBuildRequest, "restructure"> }
+
+/** What a document build would do (a dry run, which spends nothing), keyed like `agentPlanQuery`. */
+const docPlanQuery = (domain: string, doc: DocTarget, restructure: boolean) => ({
+  queryKey: ["pdf-agent-plan", domain, doc.name, JSON.stringify(doc.request), restructure], retry: false, staleTime: 0, gcTime: 0,
+  queryFn: (): Promise<WikiBuildPlan> => pdfAgentBuild(domain, doc.name, { ...doc.request, restructure }, true),
+});
+
+/** Shows what a build would do, and starts it on Build or Refresh. Asking again with Restructure checked shows the dearer plan.
+ *  With `doc` it is a saved PDF document's build (Build or Rebuild), and `restructure` starts with Restructure checked. */
+export function BuildDialog({ domain, project, hasEdition, onStart, onClose, doc, restructure: first = false }: {
   domain: string; project: string; hasEdition: boolean; onStart: (restructure: boolean) => void; onClose: () => void;
+  doc?: DocTarget; restructure?: boolean;
 }) {
-  const [restructure, setRestructure] = useState(false);
-  const plan = useQuery(agentPlanQuery(domain, project, restructure));
+  const [restructure, setRestructure] = useState(first);
+  const plan = useQuery<WikiBuildPlan>(doc ? docPlanQuery(domain, doc, restructure) : agentPlanQuery(domain, project, restructure));
   const p = plan.data;
-  const verb = hasEdition ? "Refresh" : "Build";
+  const verb = hasEdition ? (doc ? "Rebuild" : "Refresh") : "Build";
+  const unit = doc ? "section" : "page";
   return (
-    <Modal title={`${verb} the agent-written wiki`} onClose={onClose}>
+    <Modal title={doc ? `${verb} the ${doc.name} document` : `${verb} the agent-written wiki`} onClose={onClose}>
       {plan.isLoading && <p className="muted">Checking what the build would do…</p>}
       {plan.error && <p className="error">{classify(plan.error).message}</p>}
       {p && (
         <>
           <p>
             Claude ({p.model}) reads {p.notes} {p.notes === 1 ? "note" : "notes"} of {project ? <>the <b>{project}</b> project</> : <>the <b>{domain}</b> domain</>} and
-            writes the pages. This makes {callsText(p)}.{callsNote(p) && ` ${callsNote(p)}`} It stops when it has spent {usd(p.budget_usd)}, keeps the pages it finished, and the next build continues from there.
+            writes the {doc ? "document's sections" : "pages"}. This makes {callsText(p, unit)}.{callsNote(p, unit) && ` ${callsNote(p, unit)}`} It stops when it has spent {usd(p.budget_usd)}, keeps the {unit}s it finished, and the next build continues from there.
           </p>
           <p className="muted small">Each call is billed to your Claude account. Nothing is sent until you start.</p>
         </>
@@ -33,10 +47,10 @@ export function BuildDialog({ domain, project, hasEdition, onStart, onClose }: {
       {hasEdition && (
         <label className="check">
           <input type="checkbox" checked={restructure} onChange={(e) => setRestructure(e.target.checked)} />
-          Restructure: plan the sections and pages again
+          {doc ? "Restructure: plan the sections again" : "Restructure: plan the sections and pages again"}
         </label>
       )}
-      {hasEdition && <p className="muted small">Without it, the outline stays and only pages whose sources changed are rewritten; new notes are placed in it.</p>}
+      {hasEdition && <p className="muted small">Without it, the outline stays and only {unit}s whose sources changed are rewritten; new notes are placed in it.</p>}
       <div className="actions">
         <button onClick={onClose}>Cancel</button>
         <button className="primary" autoFocus disabled={!p} onClick={() => onStart(restructure)}>{verb}</button>
@@ -49,18 +63,23 @@ export function BuildDialog({ domain, project, hasEdition, onStart, onClose }: {
 export function BuildStrip() {
   const { running, progress, cancelling } = useWikiBuild();
   if (!running) return null;
+  return <ProgressStrip label={`Building the ${running.project ? `${running.project} project of the ` : ""}${running.domain} wiki`} progress={progress} cancelling={cancelling} onCancel={cancelWikiBuild} />;
+}
+
+/** A running build's strip: `label` names what is being built. */
+export function ProgressStrip({ label, progress, cancelling, onCancel }: Pick<BuildState, "progress" | "cancelling"> & { label: string; onCancel: () => void }) {
   const known = progress?.total != null && progress.total > 0;
   const pct = known ? Math.min(100, Math.round((100 * progress!.done) / progress!.total!)) : 0;
   return (
     <div className="wiki-build" role="status">
       <span>
-        Building the {running.project ? `${running.project} project of the ` : ""}{running.domain} wiki
+        {label}
         {progress ? `: ${progress.done}${progress.total != null ? ` of ${progress.total}` : ""} calls done, ${usd(progress.cost)} so far` : "…"}
       </span>
       {known && <span className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={progress!.total!} aria-valuenow={progress!.done}><span style={{ width: `${pct}%` }} /></span>}
       {progress?.title && <span className="wiki-build-title">{progress.title}</span>}
       <span className="fill" />
-      <button onClick={cancelWikiBuild} disabled={cancelling}><Square size="1em" aria-hidden />{cancelling ? "Cancelling…" : "Cancel"}</button>
+      <button onClick={onCancel} disabled={cancelling}><Square size="1em" aria-hidden />{cancelling ? "Cancelling…" : "Cancel"}</button>
     </div>
   );
 }

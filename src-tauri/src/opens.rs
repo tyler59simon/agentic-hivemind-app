@@ -397,7 +397,7 @@ fn read_printed(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Whether Save As may write `path`: never into the store, a managed vault, Hivemind's own folders or a reserved folder.
-fn may_save_as(protected: &crate::files::guard::Protected, path: &Path) -> Result<(), String> {
+pub(crate) fn may_save_as(protected: &crate::files::guard::Protected, path: &Path) -> Result<(), String> {
     protected.check(path)?;
     files::guard::reserved(path).map_or(Ok(()), Err)
 }

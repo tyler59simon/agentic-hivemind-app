@@ -356,20 +356,21 @@ export function citeLinks(body: string, count: number): string {
 export const usd = (n: number) => `$${n.toFixed(2)}`;
 
 /** The calls a dry run would make, in words. The page calls are null on a first build, whose outline call plans the pages. With an
- *  outline or placement call in the plan the page count is only what is known before it: those calls can add pages. */
-export function callsText({ calls }: Pick<WikiBuildPlan, "calls">): string {
+ *  outline or placement call in the plan the page count is only what is known before it: those calls can add pages. `unit` names
+ *  what one call writes: a wiki page, or a section of a PDF document. */
+export function callsText({ calls }: Pick<WikiBuildPlan, "calls">, unit = "page"): string {
   const parts = [calls.outline && "an outline call", calls.place && "a placement call"].filter((p): p is string => !!p);
-  if (calls.pages === null) parts.push("then one call per page (how many is not known until the outline has planned them)");
-  else if (calls.pages) parts.push(`${calls.pages} page call${calls.pages === 1 ? "" : "s"}${parts.length ? " known so far" : ""}`);
-  if (!parts.length) return "no model calls, since every page is up to date";
+  if (calls.pages === null) parts.push(`then one call per ${unit} (how many is not known until the outline has planned them)`);
+  else if (calls.pages) parts.push(`${calls.pages} ${unit} call${calls.pages === 1 ? "" : "s"}${parts.length ? " known so far" : ""}`);
+  if (!parts.length) return `no model calls, since every ${unit} is up to date`;
   return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
 /** Why the page calls of a plan can be more than it lists, or null when the plan is complete (no outline or placement call). */
-export function callsNote({ calls }: Pick<WikiBuildPlan, "calls">): string | null {
-  if (calls.pages === null) return "The outline call decides the pages, so the page calls are counted once it has run.";
-  if (calls.place) return "Placing new notes can add page calls beyond these.";
-  if (calls.outline) return "The outline call plans the pages again, so the page calls can change.";
+export function callsNote({ calls }: Pick<WikiBuildPlan, "calls">, unit = "page"): string | null {
+  if (calls.pages === null) return `The outline call decides the ${unit}s, so the ${unit} calls are counted once it has run.`;
+  if (calls.place) return `Placing new notes can add ${unit} calls beyond these.`;
+  if (calls.outline) return `The outline call plans the ${unit}s again, so the ${unit} calls can change.`;
   return null;
 }
 
@@ -386,15 +387,22 @@ export function applyProgress(p: BuildProgress | null, e: WikiBuildEvent): Build
   }
 }
 
+/** The words a build's outcome uses: the agent-written wiki's, or a saved PDF document's. */
+const BUILD_WORDS = {
+  wiki: { what: "Wiki build", unit: "page", again: "Refresh" },
+  pdf: { what: "Document build", unit: "section", again: "Rebuild" },
+};
+
 /** What to tell the user when a build is over. `cancelled` is true when the user asked it to stop. */
-export function buildOutcome(done: Pick<WikiBuildDone, "ok" | "result" | "error">, cancelled: boolean): { text: string; kind: "info" | "warn" | "error" } {
+export function buildOutcome(done: Pick<WikiBuildDone, "ok" | "result" | "error">, cancelled: boolean, kind: keyof typeof BUILD_WORDS = "wiki"): { text: string; kind: "info" | "warn" | "error" } {
+  const { what, unit, again } = BUILD_WORDS[kind];
   const r = done.result;
   // A build that finished before the cancel reached it reads as finished (Codex review of 99ceaea, W3).
   const finished = done.ok && r && r.stopped === null && !r.pending.length && !r.failed.length;
-  if (cancelled && !finished) return { text: "Wiki build cancelled. The pages already written are kept.", kind: "info" };
-  if (!done.ok || !r) return { text: `Wiki build failed: ${done.error ?? "unknown error"}`, kind: "error" };
-  const pages = `${r.written.length} page${r.written.length === 1 ? "" : "s"} written for ${usd(r.cost_usd)}`;
-  if (r.stopped === "budget") return { text: `Wiki build stopped at its budget: ${pages}, ${r.pending.length} left. Refresh continues from there.`, kind: "warn" };
-  if (r.stopped === "error" || r.failed.length) return { text: `Wiki build had problems: ${pages}, ${r.failed.length} failed, ${r.pending.length} left.`, kind: "warn" };
-  return { text: `Wiki build finished: ${pages}.`, kind: "info" };
+  if (cancelled && !finished) return { text: `${what} cancelled. The ${unit}s already written are kept.`, kind: "info" };
+  if (!done.ok || !r) return { text: `${what} failed: ${done.error ?? "unknown error"}`, kind: "error" };
+  const pages = `${r.written.length} ${unit}${r.written.length === 1 ? "" : "s"} written for ${usd(r.cost_usd)}`;
+  if (r.stopped === "budget") return { text: `${what} stopped at its budget: ${pages}, ${r.pending.length} left. ${again} continues from there.`, kind: "warn" };
+  if (r.stopped === "error" || r.failed.length) return { text: `${what} had problems: ${pages}, ${r.failed.length} failed, ${r.pending.length} left.`, kind: "warn" };
+  return { text: `${what} finished: ${pages}.`, kind: "info" };
 }

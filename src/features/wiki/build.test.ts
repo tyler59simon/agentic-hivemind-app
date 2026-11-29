@@ -156,3 +156,24 @@ describe("a scheduled rebuild", () => {
     expect(useToasts.getState().items).toEqual([]);
   });
 });
+
+describe("a PDF document build (PDF-1)", () => {
+  it("shows while it runs and ends with its own words and a refetch of the saved documents", async () => {
+    const { startPdfBuild, usePdfBuild } = await import("./build");
+    const pdfAgentBuild = vi.spyOn(await import("../../lib/pdfExport"), "pdfAgentBuild");
+    useToasts.setState({ items: [] });
+    let finishBuild: (v: unknown) => void = () => undefined;
+    pdfAgentBuild.mockImplementation(() => new Promise((r) => { finishBuild = r; }) as never);
+    const refetch = vi.spyOn(client, "invalidateQueries");
+    const started = startPdfBuild(client, "demo", "hm-brief", { request: "a brief", restructure: false });
+    await vi.waitFor(() => expect(pdfAgentBuild).toHaveBeenCalledWith("demo", "hm-brief", { request: "a brief", restructure: false }, false));
+    expect(usePdfBuild.getState().running).toEqual({ domain: "demo", name: "hm-brief" });
+    // A wiki build's state is not touched.
+    expect(useWikiBuild.getState().running).toBeNull();
+    finishBuild({ ok: true, name: "hm-brief", written: ["s1", "s2"], failed: [], pending: [], stopped: null, cost_usd: 0.25, placed: [] });
+    await started;
+    expect(usePdfBuild.getState().running).toBeNull();
+    expect(useToasts.getState().items.map((t) => t.text)).toEqual(["Document build finished: 2 sections written for $0.25."]);
+    expect(refetch).toHaveBeenCalledWith({ queryKey: ["pdf-docs"] });
+  });
+});

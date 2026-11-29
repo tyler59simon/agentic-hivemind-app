@@ -14,6 +14,7 @@ import { MaintenanceSection } from "./features/maintenance/MaintenanceSection";
 import { AboutDialog } from "./features/help/AboutDialog";
 import { HelpRow } from "./features/help/HelpRow";
 import { ShortcutsDialog, useShortcutsDialog } from "./features/shortcuts/ShortcutsDialog";
+import { PdfDialogHost } from "./features/pdf/PdfDialog";
 import { BrandSection } from "./features/settings/BrandSection";
 import { ShortcutsSection } from "./features/shortcuts/ShortcutsSection";
 import { agentSessions } from "./lib/agent";
@@ -321,7 +322,7 @@ export default function App() {
   const { reconnect, settingsSaved } = useReconnect();
 
   // The dialogs belong to every branch: tray Quit must show its dialog while Settings is open or the connection has failed.
-  const dialogs = <>{closeGuard}{quitDialog}{folderOffer}<ShortcutsDialog /><AboutDialog /></>;
+  const dialogs = <>{closeGuard}{quitDialog}{folderOffer}<ShortcutsDialog /><AboutDialog /><PdfDialogHost /></>;
   if (link.isLoading) return <><main className="center muted">Connecting to Living Memory…</main>{dialogs}</>;
   const outdated = link.isSuccess && needsLmUpdate(link.data.version);
   if (link.error || outdated || settings) {

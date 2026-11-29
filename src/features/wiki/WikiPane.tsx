@@ -1,15 +1,17 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Clock, Download, House, List, ListTree, Package, RefreshCw, Search } from "lucide-react";
+import { ChevronRight, Clock, Download, FileText, House, List, ListTree, Package, RefreshCw, Search } from "lucide-react";
 import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useAgentWikiEnabled, useBrandEnabled, useWikiEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { realProject } from "../../lib/folders";
 import { domains } from "../../lib/lm";
+import { usePdfCapable } from "../../lib/pdfExport";
 import { exportWiki } from "../../lib/wiki";
 import { useApp } from "../../store";
 import { toast } from "../../ui/toast";
 import { useShownEngines } from "../agents/engines";
 import { domainOf } from "../executive/items";
+import { openPdfDialog } from "../pdf/PdfDialog";
 import { useCurrentProject } from "../projects/useProject";
 import { AgentMainPage, AgentPage } from "./agent";
 import { listenOnce, startWikiBuild, useWikiBuild } from "./build";
@@ -95,6 +97,7 @@ export function WikiPane() {
   const agentEnabled = useAgentWikiEnabled();
   // An older Living Memory has no `--project` for the structured wiki.
   const brandOn = useBrandEnabled();
+  const pdfOn = usePdfCapable();
   const client = useQueryClient();
   const building = useWikiBuild((s) => s.running);
   const route = useApp((s) => (s.route.page === "notes" && s.route.view === "wiki" ? s.route : null));
@@ -197,6 +200,12 @@ export function WikiPane() {
           <button className="outline" onClick={exportHtml} disabled={!domain || exporting || noEdition || noNotes} title={`Save the ${exportName ?? ""} wiki as one HTML file that opens offline`}>
             <Download size="1.1em" aria-hidden />{exporting ? "Exporting…" : "Export HTML…"}
           </button>
+          {pdfOn && (
+            <button className="outline" onClick={() => domain && openPdfDialog({ template: "wiki", domain, project: scope, agent: agentMode })} disabled={!domain || noEdition || noNotes}
+              title={`Print the ${exportName ?? ""} wiki as a PDF book`}>
+              <FileText size="1.1em" aria-hidden />Export PDF…
+            </button>
+          )}
         </div>
       )}
       <BuildStrip />

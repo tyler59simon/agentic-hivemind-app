@@ -73,6 +73,8 @@ const view = (argv: string[]) => [...argv, "--actor", "viewer"];
 export interface Capabilities {
   direct_writes?: number; history?: number; restore?: number; pin?: number; rule?: number; maintenance?: { version: number; actions: string[] };
   wiki_agent?: { version: number }; note_types?: number;
+  /** 1: `pdf export` from templates and saved agent documents (`pdf agent`), printed by a local Edge or Chrome (PDF-1). */
+  pdf?: { version: number; templates?: string[]; paper?: string[]; agent?: number };
   /** 1: project brands (`project update` takes `brand`) and the store default brand (`config set brand`). */
   brand?: number;
   /** 1: `proposals` lists, shows, accepts and rejects staged notes and page edits (it replaced `doc proposals`, `doc accept` and `doc reject`). */

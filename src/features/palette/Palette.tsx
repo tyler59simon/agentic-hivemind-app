@@ -22,6 +22,8 @@ import { usePrintIntent } from "../notes/printPage";
 import { useTemplateIntent } from "../notes/DailyViews";
 import { useAddNotebook } from "../notes/NotesPage";
 import { refreshStore } from "../../lib/refresh";
+import { usePdfCapable } from "../../lib/pdfExport";
+import { openPdfDialog } from "../pdf/PdfDialog";
 import { fuzzy } from "../../lib/text";
 import { classify } from "../../lib/errors";
 import { useHidden } from "../../shell/hidden";
@@ -60,6 +62,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
   const registry = useQuery({ ...projectsQuery(), enabled: projectsOn && app.palette === "commands" });
   const systemsOn = useSystemsEnabled();
   const wikiOn = useWikiEnabled();
+  const pdfOn = usePdfCapable();
   const maintenanceOn = useMaintenanceEnabled();
   const hidden = useHidden((s) => s.hidden);
   const systems = useQuery({ ...systemsQuery(), enabled: systemsOn && app.palette === "commands" });
@@ -169,6 +172,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "people", label: "People", detail: "stakeholders and the tasks they own", section: "notes" as Page, run: page({ page: "notes", view: "people" }) },
       { key: "skills", label: "Skills", detail: "procedures learned from approved work", section: "notes" as Page, run: page({ page: "notes", view: "skills" }) },
       { key: "inbox", label: "Inbox", section: "inbox" as Page, run: page({ page: "inbox" }) },
+      ...(pdfOn ? [{ key: "export-pdf-memory", label: "Export memory as PDF…", detail: "a project report, decision log, runbooks, picked notes or the wiki", run: () => { close(); openPdfDialog(); } }] : []),
       ...(wikiOn ? [{ key: "wiki", label: "Wiki", detail: "the picked project's memory as a wiki", section: "notes" as Page, run: page({ page: "notes", view: "wiki" }) }] : []),
       ...(projectsOn ? [
         { key: "new-project", label: "New project…", run: () => { close(); useProjectIntent.getState().openWizard(); } },
@@ -212,7 +216,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       })),
     ];
     return all.filter((e) => !e.section || !hidden.includes(e.section));
-  }, [app, ws, notes.data, known.data, registry.data, projectsOn, systems.data, systemsOn, wikiOn, maintenanceOn, hidden, client, onSettings, onReconnect, notebooks.data, trees, indexed.data, addNotebook, recent.data, keys, collapsed, focusMode, overlay, railHere]);
+  }, [app, ws, notes.data, known.data, registry.data, projectsOn, systems.data, systemsOn, wikiOn, pdfOn, maintenanceOn, hidden, client, onSettings, onReconnect, notebooks.data, trees, indexed.data, addNotebook, recent.data, keys, collapsed, focusMode, overlay, railHere]);
 
   const shown = useMemo(() => {
     const best = entries

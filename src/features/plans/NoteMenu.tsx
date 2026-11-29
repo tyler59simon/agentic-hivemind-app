@@ -5,6 +5,7 @@ import { classify } from "../../lib/errors";
 import { archiveNote, deleteNote, domainOf, reopenNote, resolveNote, restoreNote, supersedeNote, type NoteRow, type Receipt } from "../../lib/lm";
 import { resolvable, useNoteTypes } from "../../lib/noteTypes";
 import { recordOperation } from "../../lib/oplog";
+import { usePdfCapable } from "../../lib/pdfExport";
 import { refreshStore } from "../../lib/refresh";
 import { skillFromNote } from "../../lib/skills";
 import { toastWriteFailure } from "../../lib/stale";
@@ -12,6 +13,7 @@ import { openInbox } from "../../store";
 import { Menu } from "../../ui/Menu";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
+import { openPdfDialog } from "../pdf/PdfDialog";
 import { noteQuery } from "../viewer/NoteView";
 import { MergeComposer } from "./MergeComposer";
 import { NotePicker } from "./NotePicker";
@@ -21,6 +23,7 @@ import { SeenDialog, type Seen } from "./DirectDialog";
 export function NoteMenu({ refId, paper }: { refId: string; paper?: { white: boolean; flip: () => void } }) {
   const note = useQuery(noteQuery(refId));
   const restoreOn = useRestoreEnabled();
+  const pdfOn = usePdfCapable();
   const client = useQueryClient();
   const types = useNoteTypes();
   const [dialog, setDialog] = useState<ReactNode>(null);
@@ -74,6 +77,7 @@ export function NoteMenu({ refId, paper }: { refId: string; paper?: { white: boo
       }, (e) => toast(classify(e).message, "error"));
     } },
     { label: paper?.white ? "Theme background" : "White background", show: !!paper, act: () => { paper?.flip(); } },
+    { label: "Export PDF…", show: pdfOn, act: () => openPdfDialog({ template: "notes", domain: n.domain, refs: [refId] }) },
     { label: "Copy reference", show: true, act: () => { navigator.clipboard.writeText(refId).then(() => toast(`Copied ${refId}`)); } },
     { label: "Delete…", show: true, danger: true, act: () => confirm("Delete", deleteNote, (title) => ({ title: `Delete “${title}”`, done: `Deleted “${title}”.`,
       intro: <p>The note file is removed.</p> }), { danger: true, onApplied: () => closeTabsOf(refId) }) },

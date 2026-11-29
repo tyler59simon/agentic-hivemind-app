@@ -380,4 +380,14 @@ describe("build", () => {
     expect(buildOutcome({ ok: true, result: result() }, true).text).toBe("Wiki build finished: 2 pages written for $1.23.");
     expect(buildOutcome({ ok: true, result: result({ stopped: "budget", pending: ["pg000003"] }) }, true).text).toMatch(/cancelled/);
   });
+
+  it("words a PDF document's build in sections (PDF-1)", () => {
+    const plan = { calls: { outline: 1, place: 0, pages: null } };
+    expect(callsText(plan, "section")).toBe("an outline call and then one call per section (how many is not known until the outline has planned them)");
+    expect(callsNote({ calls: { outline: 0, place: 1, pages: 2 } }, "section")).toBe("Placing new notes can add section calls beyond these.");
+    const result: WikiBuildResult = { ok: true, domain: "demo", scope: "hm-brief", model: "sonnet", calls: { outline: 0, place: 0, pages: 1 },
+      written: ["s1"], failed: [], pending: ["s2"], stopped: "budget", cost_usd: 0.5, budget_usd: 1, path: "x.json" };
+    expect(buildOutcome({ ok: true, result }, false, "pdf").text).toBe("Document build stopped at its budget: 1 section written for $0.50, 1 left. Rebuild continues from there.");
+    expect(buildOutcome({ ok: false, error: "Build cancelled." }, true, "pdf").text).toBe("Document build cancelled. The sections already written are kept.");
+  });
 });

@@ -7,13 +7,14 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { automationAct, automationList } from "../../lib/automations";
 import { classify } from "../../lib/errors";
+import { pdfAgentBuild, pdfAgentCancel, type PdfBuildDone, type PdfBuildEvent, type PdfBuildRequest } from "../../lib/pdfExport";
 import { wikiAgentBuild, wikiAgentCancel, wikiAgentRunning, type WikiBuildDone, type WikiBuildEvent } from "../../lib/wiki";
 import { toast } from "../../ui/toast";
 import { applyProgress, buildOutcome, type BuildProgress } from "./wiki";
 
 const CANCELLED = "Build cancelled.";
 
-interface BuildState {
+export interface BuildState {
   /** What is being built: the domain and the project it is limited to ("" for the whole domain). `scheduled`: a weekly rebuild
    *  an automation started, which this view took up from its progress events. */
   running: { domain: string; project: string; scheduled?: true } | null;
@@ -128,4 +129,52 @@ async function cancelScheduled(running: { domain: string; project: string }) {
   const native = await wikiAgentRunning();
   if (native && native.domain === running.domain && projectOf(native.scope) === running.project) { await wikiAgentCancel(); return; }
   throw new Error("The scheduled rebuild has already ended.");
+}
+
+// A saved PDF document's build (PDF-1), from Export PDF's Agent documents tab. It takes the same single slot in Rust as a wiki
+// build and reports on its own events; nothing schedules one, so there is no rebuild to take up. The progress lives here, outside
+// the dialog, so closing and opening it again keeps the strip.
+interface PdfBuildState {
+  running: { domain: string; name: string } | null;
+  progress: BuildProgress | null;
+  cancelling: boolean;
+}
+export const usePdfBuild = create<PdfBuildState>(() => ({ running: null, progress: null, cancelling: false }));
+
+function finishPdf(client: QueryClient, done: Pick<PdfBuildDone, "ok" | "result" | "error">) {
+  const { running, cancelling } = usePdfBuild.getState();
+  if (!running) return; // the other of event and result got here first
+  usePdfBuild.setState({ running: null, progress: null, cancelling: false });
+  const outcome = buildOutcome(done, cancelling, "pdf");
+  toast(outcome.text, outcome.kind);
+  client.invalidateQueries({ queryKey: ["pdf-docs"] });
+}
+
+let pdfListening: Promise<unknown> | null = null;
+const listenPdfOnce = (client: QueryClient) => (pdfListening ??= Promise.all([
+  listen<PdfBuildEvent>("pdf-build-progress", (e) => usePdfBuild.setState((s) => (s.running ? { progress: applyProgress(s.progress, e.payload) } : s))),
+  listen<PdfBuildDone>("pdf-build-done", (e) => finishPdf(client, e.payload)),
+]));
+
+/** Build or rebuild a saved PDF document; resolves when it is over (the toast and refetch have happened by then). */
+export async function startPdfBuild(client: QueryClient, domain: string, name: string, request: PdfBuildRequest) {
+  if (usePdfBuild.getState().running) return;
+  usePdfBuild.setState({ running: { domain, name }, progress: null, cancelling: false });
+  try {
+    await listenPdfOnce(client);
+    if (usePdfBuild.getState().cancelling) { finishPdf(client, { ok: false, error: CANCELLED }); return; }
+    finishPdf(client, { ok: true, result: await pdfAgentBuild(domain, name, request, false) });
+  } catch (e) {
+    finishPdf(client, { ok: false, error: classify(e).message });
+  }
+}
+
+export function cancelPdfBuild() {
+  const { running } = usePdfBuild.getState();
+  if (!running) return;
+  usePdfBuild.setState({ cancelling: true });
+  pdfAgentCancel().catch((e: unknown) => {
+    if (usePdfBuild.getState().running === running) usePdfBuild.setState({ cancelling: false });
+    toast(classify(e).message, "error");
+  });
 }

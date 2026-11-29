@@ -1,10 +1,12 @@
-//! The agent-written wiki's build. `living_memory.py wiki --agent --build` runs as a child process of its own, never through the
-//! bridge: `serve --stdio` sits behind one Mutex, and a build that takes minutes would block every other call.
+//! The agent-written wiki's build, and a saved PDF document's (PDF-1). `living_memory.py wiki --agent --build` and `pdf agent build`
+//! run as child processes of their own, never through the bridge: `serve --stdio` sits behind one Mutex, and a build that takes
+//! minutes would block every other call.
 //!
-//! With `--progress` Living Memory writes one JSON object per line to stderr (`start`, `call`, `end`). Each is forwarded as
-//! `wiki-build-progress`, and `wiki-build-done` fires at the end. Lines that are not such objects are ignored (they only feed the
-//! error message). One real build runs at a time; a dry run spends nothing and
-//! bypasses that slot. `cancel` stops the build's process tree, and the edition keeps the pages already written.
+//! With `--progress` Living Memory writes one JSON object per line to stderr (`start`, `call`, `end`). Each is forwarded as the
+//! kind's progress event (`wiki-build-progress`, `pdf-build-progress`), and its done event fires at the end. Lines that are not
+//! such objects are ignored (they only feed the error message). One real build of either kind runs at a time, since both spend on
+//! Claude; a dry run spends nothing and bypasses that slot. `cancel` stops the build's process tree, and the edition keeps the
+//! pages already written.
 use crate::settings::{Launch, Settings};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
@@ -15,13 +17,51 @@ use std::time::Duration;
 
 pub const PROGRESS_EVENT: &str = "wiki-build-progress";
 pub const DONE_EVENT: &str = "wiki-build-done";
+pub const PDF_PROGRESS_EVENT: &str = "pdf-build-progress";
+pub const PDF_DONE_EVENT: &str = "pdf-build-done";
 pub const CANCELLED: &str = "Build cancelled.";
+
+/// What a build writes: the agent-written wiki, or a saved PDF document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Wiki,
+    Pdf,
+}
+
+impl Kind {
+    /// The events a build of this kind reports: one per progress line, and one when it is over.
+    pub fn events(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Wiki => (PROGRESS_EVENT, DONE_EVENT),
+            Kind::Pdf => (PDF_PROGRESS_EVENT, PDF_DONE_EVENT),
+        }
+    }
+
+    /// Why another real build cannot start while this one runs.
+    fn busy(self) -> &'static str {
+        match self {
+            Kind::Wiki => "A wiki build is already running.",
+            Kind::Pdf => "A PDF document build is already running.",
+        }
+    }
+}
+
+/// One build to run: its kind, the Living Memory argv, and the domain and scope its events are tagged with (a project or
+/// "domain" for the wiki, the document's name for a PDF). A dry run spends nothing, emits nothing and takes no slot.
+pub struct Job<'a> {
+    pub kind: Kind,
+    pub argv: Vec<String>,
+    pub domain: &'a str,
+    pub scope: &'a str,
+    pub dry_run: bool,
+}
 
 /// The real build in the slot. `pid` is None from the moment the slot is taken until the child has started, and a cancel in that
 /// window is kept in `cancelled`, which the start checks right before spawning.
 struct Running {
     pid: Option<u32>,
     cancelled: bool,
+    kind: Kind,
     /// What is being built, for `active`: the domain and the scope (a project, or "domain").
     domain: String,
     scope: String,
@@ -139,7 +179,7 @@ pub fn incomplete(result: &Value) -> bool {
 }
 
 /// A domain or project goes to Living Memory as one argument; one that starts with `-` would read as a flag.
-fn check_name(what: &str, value: &str) -> Result<(), String> {
+pub(crate) fn check_name(what: &str, value: &str) -> Result<(), String> {
     if value.is_empty() || value.starts_with('-') {
         return Err(format!("Not a valid {what}: {value:?}"));
     }
@@ -167,7 +207,7 @@ pub fn check_shown(saved: &Settings) -> Result<(), String> {
     }
 }
 
-fn command(launch: &Launch, argv: &[String], claude: Option<&str>) -> Command {
+pub(crate) fn command(launch: &Launch, argv: &[String], claude: Option<&str>) -> Command {
     let mut command = Command::new(&launch.program);
     command.args(&launch.args).arg(&launch.script);
     if let Some(root) = &launch.root {
@@ -249,29 +289,45 @@ fn terminate(pid: u32) {
     terminate_with(pid, &|| !running().as_ref().is_some_and(|r| r.pid == Some(pid)), TERM_GRACE, POLL, &send_signal);
 }
 
-/// Mark the build cancelled and return its pid; None when none runs, or when its child has not started yet (the start then sees the mark).
-fn mark_cancelled() -> Option<u32> {
+/// Mark the build cancelled (only one of `kind`, when given) and return its pid; None when none runs, or when its child has not
+/// started yet (the start then sees the mark).
+fn mark_cancelled_of(kind: Option<Kind>) -> Option<u32> {
     let mut slot = running();
-    let r = slot.as_mut()?;
+    let r = slot.as_mut().filter(|r| kind.is_none_or(|k| r.kind == k))?;
     r.cancelled = true;
     r.pid
 }
 
-/// The build running now, as `{ domain, scope }`, whoever started it: the frontend asks when it cannot rely on the events it
-/// saw (a rebuild that started before it listened, or one whose done event was lost; Codex re-review of 55cfab2).
-pub fn active() -> Option<Value> {
-    running().as_ref().map(|r| json!({ "domain": r.domain, "scope": r.scope }))
+fn mark_cancelled() -> Option<u32> {
+    mark_cancelled_of(None)
 }
 
-/// Stop the running build, if any. The edition keeps the pages it already wrote. It returns at once; on Unix the stop can take up
-/// to `TERM_GRACE`, on a thread of its own.
-pub fn cancel() {
-    if let Some(pid) = mark_cancelled() {
+/// The build of `kind` running now, as `{ domain, scope }`, whoever started it: the frontend asks when it cannot rely on the
+/// events it saw (a rebuild that started before it listened, or one whose done event was lost; Codex re-review of 55cfab2).
+pub fn active_of(kind: Kind) -> Option<Value> {
+    running().as_ref().filter(|r| r.kind == kind).map(|r| json!({ "domain": r.domain, "scope": r.scope }))
+}
+
+/// The wiki build running now. A PDF build in the slot is not one, so the wiki never takes it for a scheduled rebuild.
+pub fn active() -> Option<Value> {
+    active_of(Kind::Wiki)
+}
+
+/// Stop the running build of `kind`, if any. The edition keeps the pages it already wrote. It returns at once; on Unix the stop
+/// can take up to `TERM_GRACE`, on a thread of its own.
+pub fn cancel_of(kind: Kind) {
+    if let Some(pid) = mark_cancelled_of(Some(kind)) {
         std::thread::spawn(move || terminate(pid));
     }
 }
 
-/// Stop the running build and wait until it is stopped: the app's exit cleanup, which must not leave a paid build behind.
+/// Stop the running wiki build, if any.
+pub fn cancel() {
+    cancel_of(Kind::Wiki);
+}
+
+/// Stop the running build of either kind and wait until it is stopped: the app's exit cleanup, which must not leave a paid build
+/// behind.
 pub fn stop() {
     if let Some(pid) = mark_cancelled() {
         terminate(pid);
@@ -294,15 +350,15 @@ fn spawn(launch: &Launch, argv: &[String], claude: Option<&str>, track: bool) ->
     Ok(child)
 }
 
-fn report(emit: &dyn Fn(&str, Value), domain: &str, scope: &str, outcome: &Result<Value, String>) {
+fn report(emit: &dyn Fn(&str, Value), event: &str, domain: &str, scope: &str, outcome: &Result<Value, String>) {
     let done = match outcome {
         Ok(result) => json!({ "domain": domain, "scope": scope, "ok": true, "result": result }),
         Err(error) => json!({ "domain": domain, "scope": scope, "ok": false, "error": error }),
     };
-    emit(DONE_EVENT, done);
+    emit(event, done);
 }
 
-/// Run one build, or a dry run, and return the parsed stdout object. A real build also reports through `emit`
+/// Run one wiki build, or a dry run, and return the parsed stdout object. A real build also reports through `emit`
 /// (`wiki-build-progress` per line, `wiki-build-done` at the end); a dry run spends nothing and emits nothing.
 /// A second real build while one runs fails at once, without events. A dry run does not use that slot, so previews can overlap
 /// each other and a build. `claude` finds the path for `LIVING_MEMORY_CLAUDE` (see `claude_override`); it can be slow (it runs
@@ -313,27 +369,59 @@ pub fn run(emit: &dyn Fn(&str, Value), launch: &Launch, domain: &str, project: O
     if let Some(project) = project {
         check_name("project", project)?;
     }
-    let scope = project.unwrap_or("domain");
+    let argv = build_argv(domain, project, budget, restructure, dry_run);
+    run_job(emit, launch, &Job { kind: Kind::Wiki, argv, domain, scope: project.unwrap_or("domain"), dry_run }, claude)
+}
+
+/// Run one build of either kind as `run` describes, with the job's own argv and events. The slot is shared: while a build of one
+/// kind runs, a real build of the other is refused too.
+pub fn run_job(emit: &dyn Fn(&str, Value), launch: &Launch, job: &Job, claude: &dyn Fn() -> Option<String>) -> Result<Value, String> {
+    let (domain, scope, dry_run) = (job.domain, job.scope, job.dry_run);
+    let (progress_event, done_event) = job.kind.events();
     let _clear = if dry_run {
         None
     } else {
         let mut slot = running();
-        if slot.is_some() {
-            return Err("A wiki build is already running.".into());
+        if let Some(r) = slot.as_ref() {
+            return Err(r.kind.busy().into());
         }
-        *slot = Some(Running { pid: None, cancelled: false, domain: domain.into(), scope: scope.into() });
+        *slot = Some(Running { pid: None, cancelled: false, kind: job.kind, domain: domain.into(), scope: scope.into() });
         Some(Clear)
     };
     let claude = if dry_run { None } else { claude() };
-    let mut child = match spawn(launch, &build_argv(domain, project, budget, restructure, dry_run), claude.as_deref(), !dry_run) {
+    let child = match spawn(launch, &job.argv, claude.as_deref(), !dry_run) {
         Ok(child) => child,
         Err(e) => {
             if e == CANCELLED {
-                report(emit, domain, scope, &Err(e.clone()));
+                report(emit, done_event, domain, scope, &Err(e.clone()));
             }
             return Err(e);
         }
     };
+    let (code, stdout, tail) = collect(child, &|event| {
+        if !dry_run {
+            emit(progress_event, tagged(event, domain, scope));
+        }
+    });
+    let cancelled = !dry_run && running().as_ref().is_some_and(|r| r.cancelled);
+    let outcome = finish(code, &stdout, &tail, cancelled);
+    if !dry_run {
+        report(emit, done_event, domain, scope, &outcome);
+    }
+    outcome
+}
+
+/// Run one Living Memory command that is not a build (a PDF export, which can print for a minute) as a child of its own, and
+/// return its result object. It takes no slot and emits nothing.
+pub fn output(launch: &Launch, argv: &[String]) -> Result<Value, String> {
+    let child = spawn(launch, argv, None, false)?;
+    let (code, stdout, tail) = collect(child, &|_| {});
+    finish(code, &stdout, &tail, false)
+}
+
+/// Read the child's stdout whole and its stderr line by line, handing each progress object to `progress`, then wait for it.
+/// Returns the exit code, stdout, and the last 20 other stderr lines (for the error message).
+fn collect(mut child: Child, progress: &dyn Fn(Value)) -> (Option<i32>, String, Vec<String>) {
     let mut stdout_pipe = child.stdout.take();
     let stdout = std::thread::spawn(move || {
         let mut text = String::new();
@@ -353,11 +441,7 @@ pub fn run(emit: &dyn Fn(&str, Value), launch: &Launch, domain: &str, project: O
             let line = String::from_utf8_lossy(&bytes).into_owned();
             bytes.clear();
             match parse_progress(&line) {
-                Some(event) => {
-                    if !dry_run {
-                        emit(PROGRESS_EVENT, tagged(event, domain, scope));
-                    }
-                }
+                Some(event) => progress(event),
                 None if !line.trim().is_empty() => {
                     tail.push(line);
                     if tail.len() > 20 {
@@ -370,12 +454,7 @@ pub fn run(emit: &dyn Fn(&str, Value), launch: &Launch, domain: &str, project: O
     }
     let stdout = stdout.join().unwrap_or_default();
     let code = child.wait().ok().and_then(|status| status.code());
-    let cancelled = !dry_run && running().as_ref().is_some_and(|r| r.cancelled);
-    let outcome = finish(code, &stdout, &tail, cancelled);
-    if !dry_run {
-        report(emit, domain, scope, &outcome);
-    }
-    outcome
+    (code, stdout, tail)
 }
 
 #[cfg(test)]
@@ -563,7 +642,7 @@ mod tests {
         seen.lock().unwrap().clear();
 
         // A cancel that came before the child existed (the slot is taken, no pid yet) keeps the child from starting.
-        *running() = Some(Running { pid: None, cancelled: true, domain: "demo".into(), scope: "domain".into() });
+        *running() = Some(Running { pid: None, cancelled: true, kind: Kind::Wiki, domain: "demo".into(), scope: "domain".into() });
         assert_eq!(active(), Some(json!({ "domain": "demo", "scope": "domain" })));
         assert_eq!(spawn(&launch, &build_argv("demo", None, None, false, false), None, true).err(), Some(CANCELLED.to_string()));
         *running() = None;
@@ -597,6 +676,57 @@ mod tests {
         assert_eq!(events.last().unwrap().0, DONE_EVENT);
         assert_eq!(events.last().unwrap().1["ok"], false);
         assert!(running().is_none());
+
+        // A PDF build (PDF-1) shares the slot: its own events, tagged with the document's name, and its own argv.
+        let pdf_job = |launch_argv: Vec<String>, dry_run: bool| Job { kind: Kind::Pdf, argv: launch_argv, domain: "demo", scope: "brief", dry_run };
+        let pdf_argv: Vec<String> = ["--json", "--domain", "demo", "pdf", "agent", "build", "brief", "--progress"].map(String::from).into();
+        let launch = python_launch(&dir, finished).unwrap();
+        seen.lock().unwrap().clear();
+        let result = run_job(&emit, &launch, &pdf_job(pdf_argv.clone(), false), &|| None).unwrap();
+        assert_eq!(result["argv"], json!(pdf_argv));
+        let events = seen.lock().unwrap().clone();
+        assert_eq!(events.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), [PDF_PROGRESS_EVENT, PDF_PROGRESS_EVENT, PDF_DONE_EVENT]);
+        assert_eq!(events[1].1["scope"], "brief");
+        assert_eq!(events[2].1["result"]["written"][0], "pg000001");
+        assert!(running().is_none());
+
+        // While a PDF build runs: the wiki does not see it as its own, a wiki cancel leaves it alone, a wiki build is refused,
+        // and a PDF cancel stops it.
+        let launch = python_launch(&dir, hanging).unwrap();
+        seen.lock().unwrap().clear();
+        let cancelling = |name: &str, payload: Value| {
+            if name == PDF_PROGRESS_EVENT {
+                assert_eq!(active(), None);
+                assert_eq!(active_of(Kind::Pdf), Some(json!({ "domain": "demo", "scope": "brief" })));
+                cancel();
+                assert!(!running().as_ref().unwrap().cancelled, "a wiki cancel does not stop a PDF build");
+                assert_eq!(run(&|_: &str, _: Value| {}, &preview, "demo", None, None, false, false, &|| None), Err("A PDF document build is already running.".into()));
+                cancel_of(Kind::Pdf);
+            }
+            seen.lock().unwrap().push((name.to_string(), payload));
+        };
+        assert_eq!(run_job(&cancelling, &launch, &pdf_job(pdf_argv, false), &|| None), Err(CANCELLED.into()));
+        let events = seen.lock().unwrap().clone();
+        assert_eq!(events.last().unwrap().0, PDF_DONE_EVENT);
+        assert!(running().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A command that is not a build runs as a child of its own and returns its result or its error, with no slot and no events.
+    #[test]
+    fn a_plain_child_command_returns_its_result_or_its_error() {
+        let dir: PathBuf = std::env::temp_dir().join(format!("hivemind-wiki-output-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = concat!(
+            "import sys, json\n",
+            "if '--fail' in sys.argv:\n",
+            "    print(json.dumps({'ok': False, 'error': 'no browser found', 'reason_code': 'browser_unavailable'})); sys.exit(1)\n",
+            "print(json.dumps({'ok': True, 'path': 'C:/x/a.pdf', 'argv': sys.argv[1:]}))\n",
+        );
+        let Some(launch) = python_launch(&dir, source) else { return };
+        let ok = output(&launch, &["pdf".to_string(), "export".to_string()]).unwrap();
+        assert_eq!(ok["argv"], json!(["pdf", "export"]));
+        assert_eq!(output(&launch, &["--fail".to_string()]), Err("no browser found".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
