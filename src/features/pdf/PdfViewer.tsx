@@ -1,7 +1,7 @@
 // Virtualized multi-page PDF viewer & offline interactive annotator/page-organizer built on `pdfjs-dist` (zero iframes).
 // Annotations and form overlays use PDF.js viewport transforms (`convertToPdfPoint` / `convertToViewportPoint`) so
 // coordinates stay exact across rotated pages, non-default crop boxes, and zoom levels.
-import type { PDFDocumentProxy, PageViewport, RenderTask } from "pdfjs-dist";
+import type { PDFDocumentProxy, PDFPageProxy, PageViewport, RenderTask } from "pdfjs-dist";
 import {
   ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Eraser, FilePlus, Files, Highlighter, ImagePlus,
   Layers, Move, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
@@ -189,6 +189,9 @@ function PdfPageCard({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const renderTaskRef = useRef<RenderTask | null>(null);
   const renderChainRef = useRef<Promise<void>>(Promise.resolve());
+  // The page's text does not change with the zoom: a redraw reuses the text request already made for the same page, even one still out,
+  // instead of asking the worker again.
+  const textRef = useRef<{ page: PDFPageProxy; text: ReturnType<PDFPageProxy["getTextContent"]> } | null>(null);
   const [mapper, setMapper] = useState<CoordMapper>(() => makeBlankMapper(scale, spec.rotation));
   // The scale `mapper` was made at: everything inside the card is in its coordinates, stretched to the display scale.
   const [drawnScale, setDrawnScale] = useState(scale);
@@ -213,6 +216,7 @@ function PdfPageCard({
         c.height = 0;
       }
       setTextItems((prev) => (prev.length ? [] : prev));
+      textRef.current = null;
       return;
     }
     if (spec.source === "blank") {
@@ -268,7 +272,14 @@ function PdfPageCard({
           }
         }
         if (cancelled) return;
-        const tc = await Promise.race([page.getTextContent(), stopped]);
+        let text = textRef.current?.page === page ? textRef.current.text : null;
+        if (!text) {
+          const asked = page.getTextContent();
+          textRef.current = { page, text: asked };
+          asked.catch(() => { if (textRef.current?.text === asked) textRef.current = null; });
+          text = asked;
+        }
+        const tc = await Promise.race([text, stopped]);
         if (cancelled || !tc) return;
         const spans: { str: string; left: number; top: number; height: number }[] = [];
         for (const item of tc.items) {

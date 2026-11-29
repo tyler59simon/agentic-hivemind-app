@@ -14,16 +14,20 @@ const PAGE_W = 612, PAGE_H = 792;
 // Which document each drawn page came from.
 const drawnFrom: number[] = [];
 let opened = 0;
-// How long the nth document opened takes to load, and the documents whose worker is too busy to answer for page requests.
-let loadDelay: (n: number) => number = () => 0;
+// What the nth document opened waits for before it loads, what runs once it has loaded, the documents whose worker is too busy to
+// answer page requests, how long text takes to come back, and how many times text was asked for.
+let loadGate: (n: number) => Promise<unknown> = () => Promise.resolve();
+let onLoaded: (n: number) => void = () => {};
 let busy = new Set<number>();
+let textDelay = 10;
+let textCalls = 0;
 
 // A document whose calls answer a moment later, as the worker does, and never once it is destroyed.
 function mockDocTask() {
   const n = ++opened;
   let destroyed = false;
   const never = new Promise<never>(() => {});
-  const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => { if (!destroyed && !busy.has(n)) resolve(value); }, 10));
+  const later = <T,>(value: T, ms = 10) => new Promise<T>((resolve) => setTimeout(() => { if (!destroyed && !busy.has(n)) resolve(value); }, ms));
   const page = {
     rotate: 0,
     getViewport: ({ scale }: { scale: number }) => ({
@@ -32,7 +36,7 @@ function mockDocTask() {
       convertToViewportPoint: (px: number, py: number) => [px * scale, (PAGE_H - py) * scale],
     }),
     render: () => { drawnFrom.push(n); return { promise: destroyed ? never : Promise.resolve(), cancel: () => {} }; },
-    getTextContent: () => (destroyed ? never : later({ items: [] })),
+    getTextContent: () => { textCalls++; return destroyed ? never : later({ items: [] }, textDelay); },
   };
   const doc = {
     numPages: 3,
@@ -40,7 +44,7 @@ function mockDocTask() {
     getPage: () => (destroyed ? never : later(page)),
   };
   return {
-    promise: new Promise<typeof doc>((resolve) => setTimeout(() => resolve(doc), loadDelay(n))),
+    promise: loadGate(n).then(() => { onLoaded(n); return doc; }),
     destroy: async () => { destroyed = true; },
   };
 }
@@ -64,6 +68,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { FileTab } = await import("../notes/FileTab");
 const { useWorkspace } = await import("../../workspace/store");
 const { usePdfStore } = await import("./store");
+const { setDocZoomOf, useDocZooms } = await import("../../lib/docZoom");
 
 let root: Root | null = null;
 let el: HTMLElement;
@@ -77,9 +82,13 @@ beforeEach(async () => {
   samplePdfBytes = await doc.save();
   drawnFrom.length = 0;
   opened = 0;
-  loadDelay = () => 0;
+  loadGate = () => Promise.resolve();
+  onLoaded = () => {};
   busy = new Set();
+  textDelay = 10;
+  textCalls = 0;
   localStorage.clear();
+  useDocZooms.setState({ zooms: {}, loose: {} });
   usePdfStore.setState({ sessions: {}, refs: {} });
   useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
 });
@@ -105,8 +114,12 @@ async function untilDrawn() {
 
 describe("drawing the pages of a PDF", () => {
   it("draws every page from the open document when the load StrictMode threw away finishes last", async () => {
-    // The first load belongs to the effect StrictMode cleans up at once; it finishes after the second but before its pages answer, as it did in the dev app.
-    loadDelay = (n) => (n === 1 ? 3 : 0);
+    // The first load belongs to the effect StrictMode cleans up at once. It finishes after the second but before its pages answer (they take
+    // 10 ms), as it did in the dev app.
+    let releaseFirst!: () => void;
+    const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    loadGate = (n) => (n === 1 ? first : Promise.resolve());
+    onLoaded = (n) => { if (n === 2) setTimeout(releaseFirst, 0); };
     await mount(true);
     await untilDrawn();
 
@@ -133,5 +146,20 @@ describe("drawing the pages of a PDF", () => {
     expect(opened).toBe(2);
     expect(allDrawn()).toBe(true);
     expect(new Set(drawnFrom)).toEqual(new Set([2]));
+  });
+
+  it("asks for a page's text once when the page is drawn again at a new zoom before its text came back", async () => {
+    textDelay = 400;
+    await mount(false);
+    await untilDrawn();
+    const width = canvases()[0].width;
+    expect(textCalls).toBe(3);
+
+    await act(async () => setDocZoomOf(tab(), 2));
+    for (let i = 0; i < 50 && canvases()[0].width === width; i++) await settle(20);
+    expect(canvases()[0].width).toBeGreaterThan(width);
+    await settle(500);
+
+    expect(textCalls).toBe(3);
   });
 });
