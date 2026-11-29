@@ -2026,7 +2026,7 @@ button.owner-chip { cursor: pointer; }
 .docx-preview-scroll, .docx-editor-scroll { flex: 1; min-height: 0; overflow: auto; padding: 1.25rem; background: var(--bg-alt); }
 /* The box that takes the zoomed size is centred when it fits, and starts at the left edge when it is wider than the area. The zoomed
    box inside keeps the size at 100% and is scaled from its top left corner. */
-.docx-preview-scale { width: fit-content; margin: 0 auto; }
+.docx-preview-scale { width: fit-content; margin: 0 auto; overflow: clip; overflow-clip-margin: 14px; }
 .docx-preview-zoomed { width: max-content; transform-origin: 0 0; }
 .docx-preview-host .docx-wrapper { background: transparent !important; padding: 0 !important; }
 .docx-page-sheet { max-width: 52rem; min-height: 36rem; margin: 0 auto; padding: 2rem 2.5rem; background: #ffffff; color: #111827; border: 1px solid var(--border); border-radius: .35rem; box-shadow: 0 2px 10px rgba(0, 0, 0, .06); }
@@ -2059,7 +2059,9 @@ button.owner-chip { cursor: pointer; }
 /* Centring with align-items would put the left half of a page wider than the area out of reach: the auto margins centre a page
    that fits, and a wider one starts at the left edge and scrolls sideways. */
 .pdf-pages-scroll { flex: 1; min-height: 0; overflow: auto; padding: 1.2rem; background: var(--bg-alt); display: flex; flex-direction: column; align-items: flex-start; gap: 1.25rem; }
-.pdf-page-card { position: relative; background: #ffffff; box-shadow: 0 2px 12px rgba(0, 0, 0, .14); flex: 0 0 auto; margin-inline: auto; }
+/* The card has the size the page will be drawn at; what is drawn inside keeps its old size until it is drawn again, and a transform
+   cannot shrink the scroll area, so whatever sticks out of the card is clipped, with a margin for the handles of an annotation. */
+.pdf-page-card { position: relative; background: #ffffff; box-shadow: 0 2px 12px rgba(0, 0, 0, .14); flex: 0 0 auto; margin-inline: auto; overflow: clip; overflow-clip-margin: 14px; }
 /* What is drawn keeps the size it was drawn at, stretched to the card until the page is drawn again at the new zoom. */
 .pdf-page-inner { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .pdf-page-canvas { display: block; width: 100%; height: 100%; }

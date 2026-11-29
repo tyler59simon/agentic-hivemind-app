@@ -1,6 +1,8 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { parentFolder } from "../../lib/platform";
 import { useLayer } from "../../ui/layers";
+import { drawnTab } from "../../documents/viewer";
+import { keyOf, useDocuments } from "../../documents/store";
 import { isZoomableTab, setDocZoomOf, stepTabZoom } from "../../lib/docZoom";
 import { zoomBy } from "../../lib/zoom";
 import { format, useShortcutVersion } from "../../lib/shortcuts";
@@ -131,7 +133,9 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
     if (pageOnScreen || richOnScreen) power.push({ key: "export-docx", label: "Export to Word…", run: () => { close(); usePrintIntent.getState().request(tab.id, "docx"); } });
     if (pageOnScreen) power.push({ key: "print", label: "Print page", run: () => { close(); usePrintIntent.getState().request(tab.id, "print"); } });
     // Zoom of the document on screen (DOC-ZOOM); the window zoom entries below stay for everything else.
-    const zoomDoc: Entry[] = tab && railHere && isZoomableTab(tab) ? [
+    // What is on screen decides: a file in the hex or large file viewer is zoomed as that, whatever mode its tab has.
+    const onScreen = tab?.kind === "file" && tab.file ? drawnTab(tab, useDocuments.getState().docs[keyOf(tab.file)]) : tab;
+    const zoomDoc: Entry[] = tab && railHere && isZoomableTab(onScreen) ? [
       { key: "doc-zoom-in", label: "Zoom document in", run: () => { close(); stepTabZoom(tab, 1); } },
       { key: "doc-zoom-out", label: "Zoom document out", run: () => { close(); stepTabZoom(tab, -1); } },
       { key: "doc-zoom-actual", label: "Document actual size", run: () => { close(); stepTabZoom(tab, 0); } },

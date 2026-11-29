@@ -3,6 +3,7 @@ import { Ellipsis, Save } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { convertToUtf8, discardKept, edit, isArriving, isDeleting, keyOf, open, recreate as recreatePageAgain, reformat, reload, resolveMerge, save, useDocuments } from "../../documents/store";
 import { isUnsaved, mergeable, type DocState } from "../../documents/session";
+import { viewerOf } from "../../documents/viewer";
 import { isZoomableTab, useShownZoom } from "../../lib/docZoom";
 import { classify } from "../../lib/errors";
 import { baseName, fileManager, joinPath, parentFolder } from "../../lib/platform";
@@ -415,10 +416,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
   // A file over 64 MB and a binary file open in the large file viewer instead of the editor; the menu offers it and the hex
   // view for any file (NS-6B).
   const unsaved = doc?.status === "dirty" || doc?.status === "stale";
-  const viewing: "bigfile" | "hex" | null = tab.mode === "bigfile" || tab.mode === "hex" ? tab.mode
-    : doc?.status === "error" && /larger than 64 MB/.test(doc.error ?? "") ? "bigfile"
-    : doc?.status === "readOnly" && doc.base?.binary ? "hex"
-    : null;
+  const viewing = viewerOf(tab, doc);
   if (viewing) {
     const editable = !!doc && doc.status !== "error" && doc.status !== "loading" && !doc.base?.binary;
     return (

@@ -73,6 +73,20 @@ describe("the palette's document zoom commands", () => {
     }
   });
 
+  it("are not listed for a file that opens in the hex or large file viewer by itself, as the pane does not zoom it either", async () => {
+    const { useDocuments } = await import("../../documents/store");
+    const { keyOf } = await import("../../documents/store");
+    const bin = { notebook: "nb", path: "a.dat" };
+    useDocuments.setState({ docs: { [keyOf(bin)]: { status: "readOnly", text: "", version: 0, base: { binary: true } } as never }, refs: {} });
+    await openWith({ kind: "file", file: bin, mode: "source" });
+    for (const label of DOC) expect(labels(), label).not.toContain(label);
+    expect(labels()).toContain("Zoom in");
+    await act(async () => root!.unmount());
+    useDocuments.setState({ docs: {}, refs: {} });
+    await openWith({ kind: "file", file: bin, mode: "source" });
+    expect(labels()).toEqual(expect.arrayContaining(DOC));
+  });
+
   it("are not listed when the tab is not on screen (another page is)", async () => {
     await openWith({ kind: "file", file: { notebook: "nb", path: "a.md" }, mode: "live" });
     await act(async () => useApp.setState({ route: { page: "home" } }));

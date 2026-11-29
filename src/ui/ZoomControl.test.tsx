@@ -19,7 +19,8 @@ async function mount(props: { zoom: DocZoom; shown?: number; paged?: boolean }) 
   await act(async () => root!.render(<ZoomControl zoom={props.zoom} shown={shown} paged={props.paged} onChange={(z) => changes.push(z)} />));
 }
 const button = (name: string) => el.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
-const open = () => act(async () => button("Zoom presets").click());
+const trigger = () => el.querySelector<HTMLButtonElement>(".zoom-control .menu-button")!;
+const open = () => act(async () => trigger().click());
 const items = () => [...document.querySelectorAll<HTMLElement>("[role=menu] [role^=menuitem]")];
 
 beforeEach(() => { changes.length = 0; });
@@ -31,10 +32,46 @@ describe("the zoom control", () => {
     expect(el.querySelector("[role=group]")!.getAttribute("aria-label")).toBe("Document zoom");
     expect(button("Zoom out")).not.toBeNull();
     expect(button("Zoom in")).not.toBeNull();
-    expect(button("Zoom presets").getAttribute("aria-haspopup")).toBe("menu");
+    expect(trigger().getAttribute("aria-haspopup")).toBe("menu");
     const status = el.querySelector("[role=status]")!;
     expect(status.textContent).toBe("125%");
     expect(status.getAttribute("aria-label")).toBe("Zoom level");
+  });
+
+  it("names the preset button with the percent it shows first (WCAG 2.5.3), and the menu it opens Zoom presets", async () => {
+    await mount({ zoom: 1.25 });
+    const shownText = el.querySelector("[role=status]")!.textContent!;
+    expect(trigger().getAttribute("aria-label")).toBe("125%, zoom presets");
+    expect(trigger().getAttribute("aria-label")!.startsWith(shownText)).toBe(true);
+    await open();
+    expect(document.querySelector("[role=menu]")!.getAttribute("aria-label")).toBe("Zoom presets");
+    await act(async () => root!.unmount());
+    el.remove();
+    document.body.innerHTML = "";
+    await mount({ zoom: "fit-width", shown: 1.226 });
+    expect(trigger().getAttribute("aria-label")).toBe("123%, zoom presets");
+    expect(el.querySelector("[role=status]")!.textContent).toBe("123%");
+  });
+
+  it("keeps its list to the room the PDF or Word view leaves below it, so Fit page and Actual size can be reached", async () => {
+    el = document.createElement("div");
+    el.className = "pdf-shell";
+    document.body.append(el);
+    root = createRoot(el);
+    // The shell ends 300 px down; the list opens at 120 px.
+    const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON() {} }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("pdf-shell") ? rect(0, 300) : this.getAttribute("role") === "menu" ? rect(120, 900) : rect(0, 0);
+    });
+    await act(async () => root!.render(<ZoomControl zoom={1} shown={1} paged onChange={() => {}} />));
+    await open();
+    expect(document.querySelector<HTMLElement>("[role=menu]")!.style.maxHeight).toBe("172px");
+  });
+
+  it("leaves the list alone outside a view that clips it", async () => {
+    await mount({ zoom: 1 });
+    await open();
+    expect(document.querySelector<HTMLElement>("[role=menu]")!.style.maxHeight).toBe("");
   });
 
   it("steps out and in from the zoom it has", async () => {

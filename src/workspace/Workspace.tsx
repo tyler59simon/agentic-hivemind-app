@@ -10,6 +10,7 @@ import { CompareTab } from "../features/power/Compare";
 import { FindInFilesTab } from "../features/search/FindInFiles";
 import { discard, flushAllDrafts, keyOf, useDocuments } from "../documents/store";
 import { isUnsaved } from "../documents/session";
+import { drawnTab } from "../documents/viewer";
 import { newPageHere } from "../features/notes/actions";
 import { hasTextColumn, resolveTextZoom, stepTabZoom, useDocZoom, useShownZoom, zoomKindOf } from "../lib/docZoom";
 import { DOC_WIDTHS } from "../lib/fonts";
@@ -27,7 +28,7 @@ import { remPx, toggleRail, useLayout } from "../shell/layout";
 import { useBudget } from "../shell/useBudget";
 import { ContextMenu } from "../ui/ContextMenu";
 import { Splitter } from "../ui/Splitter";
-import { MAX_PANES, paneSize, railShown, tabLabel, useWorkspace, type Mode, type Pane, type Tab } from "./store";
+import { MAX_PANES, paneSize, railShown, tabLabel, useWorkspace, type Pane, type Tab } from "./store";
 import { modalOpen } from "../ui/layers";
 
 /** What a tab shows. */
@@ -157,10 +158,10 @@ function PaneView({ pane, name, grow, focused, last, onClose }: {
   // The document's zoom (DOC-ZOOM): `--doc-zoom` on the pane body, which App.css multiplies into the text and the column. A fit
   // mode fills the pane with the column (the Document width), so it follows the pane's width.
   const body = useRef<HTMLDivElement>(null);
-  // A file that opens in the large file or hex viewer by itself (too big, or binary) has no tab mode saying so; the document does.
+  // A file that opens in the large file or hex viewer by itself (too big, or binary) is zoomed as that viewer, whatever mode its tab
+  // was opened in; the document says which (the same answer the tab view draws by).
   const opened = useDocuments((s) => (active?.kind === "file" && active.file ? s.docs[keyOf(active.file)] : undefined));
-  const viewer: Mode | null = opened?.status === "readOnly" && opened.base?.binary ? "hex" : opened?.status === "error" && /larger than 64 MB/.test(opened.error ?? "") ? "bigfile" : null;
-  const shown = active && viewer && !active.mode ? { ...active, mode: viewer } : active;
+  const shown = active ? drawnTab(active, opened) : active;
   // "text": scaled here by --doc-zoom. "paged" (PDF, Word preview): drawn at its own scale, which the view reports through useShownZoom.
   const kind = zoomKindOf(shown);
   const zoomable = kind !== null;

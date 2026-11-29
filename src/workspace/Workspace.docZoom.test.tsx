@@ -24,7 +24,7 @@ class FakeResizeObserver {
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
 const resize = (width: number) => act(async () => { layout.width = width; observers.forEach((cb) => cb()); });
 
-const files = new Map<string, string>([["A.md", "# A\n\ntext\n"], ["B.txt", "plain\n"], ["P.hmdoc", "{}"], ["BIN.dat", ""]]);
+const files = new Map<string, string>([["A.md", "# A\n\ntext\n"], ["B.txt", "plain\n"], ["P.hmdoc", "{}"], ["BIN.dat", ""], ["HUGE.md", ""]]);
 const asked: string[] = [];
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -37,6 +37,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "notebook_tree": return { entries: [...files.keys()].map((p) => ({ path: p, kind: "page" })), truncated: false };
       case "file_read":
         // A file of bytes that are not text opens in the hex viewer by itself.
+        if (path === "HUGE.md") throw new Error("HUGE.md is larger than 64 MB: open it in the large file viewer");
         if (path === "BIN.dat") return { text: "", sha256: "sha", size: 1, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf" }, readOnly: "This file is binary", binary: true };
         return { text: files.get(path) ?? "", sha256: "sha", size: 1, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf" }, readOnly: null, binary: false };
       case "asset_base": return "http://hmfile.localhost/g1/";
@@ -91,6 +92,9 @@ const tabs = () => [
   { id: "docx", kind: "file" as const, file: file("W.docx"), mode: "preview" as const },
   { id: "docxedit", kind: "file" as const, file: file("W.docx"), mode: "edit" as const },
   { id: "bin", kind: "file" as const, file: file("BIN.dat") },
+  // Opened the way openPage opens a file: with the mode of an editor, whatever the file turns out to be.
+  { id: "binsrc", kind: "file" as const, file: file("BIN.dat"), mode: "source" as const },
+  { id: "huge", kind: "file" as const, file: file("HUGE.md"), mode: "live" as const },
 ];
 
 beforeEach(() => {
@@ -380,6 +384,31 @@ describe("a file that opens in the hex viewer by itself", () => {
     await act(async () => { body().dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -100, bubbles: true, cancelable: true })); });
     await settle();
     expect(asked.filter((c) => c === "ui_zoom_set")).toHaveLength(1);
+  });
+});
+
+describe("a file that opens in a viewer although its tab has an editor's mode", () => {
+  it("a binary file in the hex view leaves the wheel to the window, also when opened in Source", async () => {
+    await mount();
+    await show("binsrc");
+    await settle();
+    expect([body().hasAttribute("data-doc-zoom"), zoomVar()]).toEqual([false, ""]);
+    await act(async () => { body().dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -100, bubbles: true, cancelable: true })); });
+    await settle();
+    expect(asked.filter((c) => c === "ui_zoom_set")).toHaveLength(1);
+  });
+
+  it("an oversized Markdown file in the large file viewer is zoomed with no Markdown column: Fit width is 100%", async () => {
+    await mount();
+    await show("huge");
+    await settle();
+    expect(body().hasAttribute("data-doc-zoom")).toBe(true);
+    await act(async () => setDocZoomOf(ws().panes[0].tabs.find((t) => t.id === "huge")!, "fit-width"));
+    expect(zoomVar()).toBe("1");
+    // A Markdown page in Live mode still fills the pane with its column.
+    await show("live");
+    await act(async () => setDocZoomOf(ws().panes[0].tabs.find((t) => t.id === "live")!, "fit-width"));
+    expect(zoomVar()).toBe("2");
   });
 });
 

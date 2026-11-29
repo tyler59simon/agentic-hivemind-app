@@ -184,7 +184,7 @@ describe("the PDF view's zoom", () => {
     await mount();
     await act(async () => el.querySelector<HTMLButtonElement>('.zoom-control button[aria-label="Zoom in"]')!.click());
     expect(docZoomOf(tab())).toBe(1.1);
-    await act(async () => el.querySelector<HTMLButtonElement>('.zoom-control button[aria-label="Zoom presets"]')!.click());
+    await act(async () => el.querySelector<HTMLButtonElement>('.zoom-control .menu-button')!.click());
     const items = [...document.querySelectorAll<HTMLElement>("[role=menu] [role^=menuitem]")].map((i) => i.textContent);
     expect(items).toContain("Fit page");
     expect(items).toContain("Fit width");

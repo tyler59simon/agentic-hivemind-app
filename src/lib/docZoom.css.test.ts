@@ -33,6 +33,14 @@ describe("the document zoom in App.css", () => {
     expect(decl(".docx-preview-zoomed", "transform-origin")).toEqual(["0 0"]);
   });
 
+  it("keeps what is scaled inside the box it is scaled to, so the scroll bars follow the visible page (a transform cannot shrink overflow)", () => {
+    for (const selector of [".pdf-page-card", ".docx-preview-scale"]) {
+      expect(decl(selector, "overflow"), selector).toEqual(["clip"]);
+      // A margin, so a selection frame or a handle at the edge of a page is not cut off.
+      expect(decl(selector, "overflow-clip-margin"), selector).toEqual(["14px"]);
+    }
+  });
+
   it("has one rule for the zoom label, shared by the canvases and the document zoom control", () => {
     const own = rules.filter((r) => r.selectors.includes(".canvas-zoom"));
     expect(own).toHaveLength(1);

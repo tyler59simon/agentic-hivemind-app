@@ -6,8 +6,11 @@ import { useLayer } from "./layers";
  *  The menu takes the focus when it opens, the arrow keys, Home, End and the first letter of an item move in it, and
  *  closing it puts focus back on the button (DESK-5), before the item's action runs, so a dialog the action opens returns
  *  focus there too. */
-export function Menu({ button, className = "", align = "left", up, label, buttonLabel, children }: {
+export function Menu({ button, className = "", align = "left", up, within, label, buttonLabel, children }: {
   button: ReactNode; className?: string; align?: "left" | "right"; up?: boolean; label: string;
+  /** A selector for an ancestor that clips the list (a viewer that hides its overflow): the list is kept to the room that ancestor
+   *  leaves below the button, and scrolls inside it, so every item can be reached. */
+  within?: string;
   /** The button's own name. Defaults to `label`, which also names the menu. A button that shows text has no `aria-label` of its own
    *  (null): its content names it, so the name always contains the visible text (WCAG 2.5.3). */
   buttonLabel?: string | null;
@@ -26,6 +29,13 @@ export function Menu({ button, className = "", align = "left", up, label, button
     return () => window.removeEventListener("mousedown", away);
   }, [open]);
   useLayoutEffect(() => { if (open && list.current) menuItems(list.current)[0]?.focus(); }, [open]);
+  useLayoutEffect(() => {
+    const el = list.current, clip = within ? box.current?.closest(within) : null;
+    if (!open || !el || !clip) return;
+    el.style.maxHeight = "";
+    const room = clip.getBoundingClientRect().bottom - el.getBoundingClientRect().top - 8;
+    if (room > 0) el.style.maxHeight = `${Math.max(96, room)}px`;
+  }, [open, within]);
   return (
     <div className={`menu ${className}`} ref={box}>
       <button ref={trigger} className="menu-button" aria-haspopup="menu" aria-expanded={open} aria-label={buttonLabel === null ? undefined : buttonLabel ?? label}

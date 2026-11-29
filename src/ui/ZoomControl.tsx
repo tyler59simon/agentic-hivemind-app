@@ -21,7 +21,9 @@ export function ZoomControl({ zoom, shown, onChange, paged = false }: {
   return (
     <div className="zoom-control" role="group" aria-label="Document zoom">
       <button type="button" className="icon-button" title="Zoom out" aria-label="Zoom out" disabled={!canOut} onClick={() => onChange(stepDocZoom(zoom, -1, shown))}><Minus size="1.1em" aria-hidden /></button>
-      <Menu label="Zoom presets" buttonLabel="Zoom presets" align="right" className="zoom-menu" button={<span className="canvas-zoom" role="status" aria-label="Zoom level">{percent}</span>}>
+      {/* The name starts with the percent the button shows (WCAG 2.5.3); the menu it opens is "Zoom presets". The PDF and Word views clip
+          what overflows them, so the list is kept to the room they leave. */}
+      <Menu label="Zoom presets" buttonLabel={`${percent}, zoom presets`} within=".pdf-shell, .docx-preview-shell" align="right" className="zoom-menu" button={<span className="canvas-zoom" role="status" aria-label="Zoom level">{percent}</span>}>
         {(close) => {
           const pick = (value: DocZoom, label: string) => (
             <li key={String(value)}>

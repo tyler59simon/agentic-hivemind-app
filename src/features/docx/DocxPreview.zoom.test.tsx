@@ -123,7 +123,7 @@ describe("the Word preview's zoom", () => {
     await act(async () => el.querySelector<HTMLButtonElement>('.docx-preview-bar button[aria-label="Zoom in"]')!.click());
     expect(docZoomOf(tab())).toBe(1.1);
     expect(status()).toBe("110%");
-    await act(async () => el.querySelector<HTMLButtonElement>('.docx-preview-bar button[aria-label="Zoom presets"]')!.click());
+    await act(async () => el.querySelector<HTMLButtonElement>('.docx-preview-bar .zoom-control .menu-button')!.click());
     expect([...document.querySelectorAll("[role=menu] [role^=menuitem]")].map((i) => i.textContent)).toContain("Fit page");
   });
 
