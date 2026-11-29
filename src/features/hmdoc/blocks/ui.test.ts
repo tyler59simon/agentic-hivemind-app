@@ -1,7 +1,7 @@
 // NS-3D UI pass: styles jsdom cannot lay out are checked as the rules the stylesheet holds (a selector that is gone or
 // loses its declaration fails here), and the code range header says its label once.
 import { describe, expect, it } from "vitest";
-// @ts-expect-error type error without @types/node package
+// @ts-ignore type error without @types/node package
 import { readFileSync } from "node:fs";
 
 // Read from disk: Vitest hands a stylesheet imported as text back empty.

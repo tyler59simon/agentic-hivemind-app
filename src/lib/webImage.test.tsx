@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // REG-30: no web picture is loaded, by the CSP or by the renderers.
-// @ts-expect-error no @types/node package (as in src/test/css.ts). The path is from the repo root, where vitest runs.
+// @ts-ignore no @types/node package (as in src/test/css.ts). The path is from the repo root, where vitest runs.
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";

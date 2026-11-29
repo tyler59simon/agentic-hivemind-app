@@ -55,7 +55,7 @@ fn base_url_for(windows: bool, grant: &str) -> String {
     if windows { format!("http://{SCHEME}.localhost/{grant}/") } else { format!("{SCHEME}://localhost/{grant}/") }
 }
 
-fn content_type(ext: &str) -> Option<&'static str> {
+pub(crate) fn content_type(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",

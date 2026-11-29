@@ -1,36 +1,53 @@
-// Export to PDF (DOCOS-1A). The page is drawn once more in its Reading view inside `.print-root`, a container that is
-// hidden on screen and is the only thing the print rules in App.css show. When everything in it has drawn, Rust asks
-// where to save and has the webview print itself (`page_export_pdf`). One export runs at a time, drawn by `PrintHost`
-// beside the shell, so a second export cannot add its page to the first one's PDF and switching tabs does not take the
-// copy away (Codex review of f38e4c3, P1 and P2).
+// Export of one page to PDF (DOCOS-1A), HTML or Word (DOCOS-1E). The page is drawn once more in its Reading view inside
+// `.print-root`, a container that is hidden on screen and is the only thing the print rules in App.css show. When
+// everything in it has drawn, the export reads the drawn page: for PDF Rust asks where to save and has the webview print
+// itself (`page_export_pdf`); HTML and Word build a file from the DOM (`exportHtml.ts`, `exportDocx.ts`) and save it
+// with `saveBytesAs`. One export runs at a time, drawn by `PrintHost` beside the shell, so a second export cannot add
+// its page to the first one's PDF and switching tabs does not take the copy away (Codex review of f38e4c3, P1 and P2).
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { treeQuery } from "../../documents/io";
+import type { FileRef } from "../../documents/keys";
 import { classify } from "../../lib/errors";
-import { exportPagePdf, isLoose } from "../../lib/opens";
-import { fileName } from "../../lib/notebooks";
+import { exportPagePdf, inlineImage, isLoose, saveBytesAs } from "../../lib/opens";
+import { fileName, pageTitle } from "../../lib/notebooks";
 import { toast } from "../../ui/toast";
 import type { EmbedPage } from "../editor/rich/context";
+import { buildDocx } from "./exportDocx";
+import { mathFont } from "./exportFonts";
+import { buildHtml } from "./exportHtml";
+import { decodePicture, snapshotSvg } from "./exportImages";
+import { ExportedReport, useExportReport } from "./exportReport";
 import { PageView, type Follow, type Pictures } from "./PageView";
 
-/** The tab the palette asked to export; the tab itself starts the export, since only it has the page's pictures and
- *  embeds. */
-export const usePrintIntent = create<{ tabId: string | null; request: (tabId: string) => void; clear: () => void }>((set) => ({
+/** What an export makes. */
+export type ExportKind = "pdf" | "html" | "docx";
+const KIND_NAME: Record<ExportKind, string> = { pdf: "PDF", html: "HTML", docx: "Word" };
+
+/** The tab the palette asked to export, and as what; the tab itself starts the export, since only it has the page's
+ *  pictures and embeds. */
+export const usePrintIntent = create<{ tabId: string | null; kind: ExportKind; request: (tabId: string, kind?: ExportKind) => void; clear: () => void }>((set) => ({
   tabId: null,
-  request: (tabId) => set({ tabId }),
+  kind: "pdf",
+  request: (tabId, kind = "pdf") => set({ tabId, kind }),
   clear: () => set({ tabId: null }),
 }));
 
-/** One page to export, as the tab had it when the export started. */
+/** One page to export, as the tab had it when the export started. `text` is the page's Markdown (for a `.hmdoc` page,
+ *  its export to Markdown) and `notes` what that conversion could not keep, which the export's report starts with. */
 export interface PrintJob {
+  kind: ExportKind; notebook: string;
   text: string; tabId: string; path: string; onLink: Follow;
-  pictures?: Pictures; embed?: (target: string) => Promise<EmbedPage | null>;
+  pictures?: Pictures; embed?: (target: string) => Promise<EmbedPage | null>; notes?: string[];
 }
 
 let jobs = 0;
 export const usePrintJob = create<{ job: (PrintJob & { id: number }) | null }>(() => ({ job: null }));
+
+/** What the export that is running makes, for the message to a second request. */
+export const runningKind = () => KIND_NAME[usePrintJob.getState().job?.kind ?? "pdf"];
 
 /** Start exporting `job`; false while another export is still running. */
 export function startPrint(job: PrintJob): boolean {
@@ -80,11 +97,27 @@ export function whenRendered(root: ParentNode, limit = DRAW_LIMIT): Promise<void
   });
 }
 
-/** The file name the save dialog suggests: the page's name with `.pdf`. */
-export const pdfName = (path: string) => `${(path.split(/[\\/]/).pop() ?? "Page").replace(/\.(md|markdown)$/i, "")}.pdf`;
+/** The file name the save dialog suggests: the page's name with `ext`. */
+export const exportName = (path: string, ext: string) => `${(path.split(/[\\/]/).pop() ?? "Page").replace(/\.(md|markdown|hmdoc)$/i, "")}.${ext}`;
+export const pdfName = (path: string) => exportName(path, "pdf");
+
+/** Make the file from the drawn page `root`, save it, and say what it could not carry over. `saved` is null when the
+ *  user cancelled the save dialog. */
+async function exportDrawn(root: HTMLElement, job: PrintJob): Promise<{ saved: FileRef | null; report: string[] }> {
+  if (job.kind === "pdf") return { saved: await exportPagePdf(pdfName(job.path)), report: [] };
+  const image = (path: string) => inlineImage(job.notebook, path);
+  const title = pageTitle(job.path);
+  const built = job.kind === "html"
+    ? await buildHtml(root, { title, base: job.pictures?.base }, { image, font: mathFont })
+    : await buildDocx({ text: job.text, title, folder: job.pictures?.folder ?? "", files: job.pictures?.files ?? [], drawn: root },
+      { image, decode: decodePicture, snapshot: snapshotSvg });
+  const saved = await saveBytesAs(built.bytes, exportName(job.path, job.kind));
+  return { saved, report: [...(job.notes ?? []), ...built.report] };
+}
 
 /** Draw the page for print, export it once it has drawn, then call `onDone`. */
-function PrintPage({ text, tabId, path, onLink, pictures, embed, onDone }: PrintJob & { onDone: () => void }) {
+function PrintPage({ onDone, ...job }: PrintJob & { onDone: () => void }) {
+  const { text, tabId, onLink, pictures, embed, kind } = job;
   const client = useQueryClient();
   const root = useRef<HTMLDivElement>(null);
   // Once per mount, though StrictMode runs effects twice.
@@ -93,13 +126,14 @@ function PrintPage({ text, tabId, path, onLink, pictures, embed, onDone }: Print
     if (started.current || !root.current) return;
     started.current = true;
     whenRendered(root.current)
-      .then(() => exportPagePdf(pdfName(path)))
-      .then((saved) => {
+      .then(() => exportDrawn(root.current!, job))
+      .then(({ saved, report }) => {
         if (!saved) return;
-        // Hivemind's own writes do not reach the watcher, so a PDF saved into a notebook is shown in its tree here
+        // Hivemind's own writes do not reach the watcher, so a file saved into a notebook is shown in its tree here
         // (Codex review of f38e4c3, P3).
         if (!isLoose(saved)) void client.invalidateQueries({ queryKey: treeQuery(saved.notebook).queryKey });
         toast(`Saved ${fileName(saved.path)}`);
+        if (report.length) useExportReport.setState({ shown: { title: `Exported to ${KIND_NAME[kind]}`, name: fileName(saved.path), report } });
       })
       .catch((e) => toast(classify(e).message, "error"))
       .finally(onDone);
@@ -113,10 +147,15 @@ function PrintPage({ text, tabId, path, onLink, pictures, embed, onDone }: Print
   );
 }
 
-/** Draws the export in progress, if any. Mounted once, beside the shell. */
+/** Draws the export in progress, if any, and the report of the last one that left something out. Mounted once, beside
+ *  the shell. */
 export function PrintHost() {
   const job = usePrintJob((s) => s.job);
-  if (!job) return null;
-  const { id, ...rest } = job;
-  return <PrintPage key={id} {...rest} onDone={() => usePrintJob.setState({ job: null })} />;
+  const shown = useExportReport((s) => s.shown);
+  return (
+    <>
+      {job && <PrintPage key={job.id} {...job} onDone={() => usePrintJob.setState({ job: null })} />}
+      {shown && <ExportedReport {...shown} onClose={() => useExportReport.setState({ shown: null })} />}
+    </>
+  );
 }

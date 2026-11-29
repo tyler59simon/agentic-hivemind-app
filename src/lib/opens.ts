@@ -28,6 +28,12 @@ export const saveBytesAs = (bytes: Uint8Array, suggested: string) =>
 /** Export what the webview shows for print as a PDF where the user picks; how the webview names the saved file, or
  *  null when they cancelled (DOCOS-1A). */
 export const exportPagePdf = (suggested: string) => invoke<FileRef | null>("page_export_pdf", { suggested });
+/** A picture of `notebook` as raw bytes, for HTML and Word export (DOCOS-1E). Rejects for a picture outside the notebook,
+ *  a hidden one, a type that is not a picture, or one over the size limit. */
+export const inlineImage = async (notebook: string, path: string): Promise<Uint8Array> => {
+  const res = await invoke<ArrayBuffer | Uint8Array | number[]>("page_inline_image", { notebook, path });
+  return res instanceof Uint8Array ? res : new Uint8Array(res);
+};
 /** The URL prefix pictures beside the page load from. */
 export const assetBase = (notebook: string, path: string) => invoke<string>("asset_base", { notebook, path });
 /** Add a folder dropped on the window as a notebook, by the token Rust gave for it. */

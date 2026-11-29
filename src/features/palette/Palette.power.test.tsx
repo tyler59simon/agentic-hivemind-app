@@ -113,6 +113,23 @@ describe("the command palette", () => {
     expect(document.querySelector(".palette")).toBeNull();
   });
 
+  it("offers Export to HTML and Export to Word for a Markdown page, and asks that tab for the one chosen (DOCOS-1E)", async () => {
+    usePrintIntent.setState({ tabId: null, kind: "pdf" });
+    useApp.setState({ route: { page: "notes" } });
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path: "a.md" }, mode: "reading" }], active: "tab-1" }] });
+    await open("Export to");
+    expect(labels()).toEqual(["Export to PDF…", "Export to HTML…", "Export to Word…"]);
+    await act(async () => { document.querySelectorAll<HTMLButtonElement>(".palette li button")[2].click(); });
+    expect(usePrintIntent.getState()).toMatchObject({ tabId: "tab-1", kind: "docx" });
+  });
+
+  it("offers only Export to Word for a rich page", async () => {
+    useApp.setState({ route: { page: "notes" } });
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path: "a.hmdoc" }, mode: "live" }], active: "tab-1" }] });
+    await open("Export to");
+    expect(labels()).toEqual(["Export to Word…"]);
+  });
+
   it("does not offer Export to PDF for a text file, or away from the Notes page", async () => {
     useApp.setState({ route: { page: "notes" } });
     useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path: "a.txt" }, mode: "source" }], active: "tab-1" }] });

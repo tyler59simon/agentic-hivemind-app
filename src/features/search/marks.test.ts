@@ -1,6 +1,6 @@
 // UI-1 and UI-2 of NS-4A: a match stays visible on the selected row in every theme, and Living Memory's unmarked memory note
 // snippets get their matches marked on the client.
-// @ts-expect-error no @types/node package (as in vite.config.ts); vitest empties CSS imports, so the file is read directly
+// @ts-ignore no @types/node package (as in vite.config.ts); vitest empties CSS imports, so the file is read directly
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MARK_CLOSE, MARK_OPEN, markWords, marked, queryTerms } from "../../lib/noteindex";

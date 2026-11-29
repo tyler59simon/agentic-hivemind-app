@@ -30,12 +30,13 @@ import { convertToRich, movePath, openPage, renamed, saveBothVersions, saveCopy,
 import { DeleteConfirm } from "./DeleteConfirm";
 import { forgetRecent } from "./opening";
 import { PageView } from "./PageView";
-import { startPrint, usePrintIntent } from "./printPage";
+import { runningKind, startPrint, usePrintIntent, type ExportKind } from "./printPage";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { useRichPage } from "./richPage";
 import { RICH_LIMIT } from "../editor/rich/context";
 import { isPicture } from "../editor/rich/parse";
 import { oversizeReason } from "../hmdoc/envelope";
+import { exportText } from "../hmdoc/toMarkdown";
 import { canvasProblem } from "../canvas/model";
 import { DayNav } from "./DailyViews";
 import { runExport } from "./richActions";
@@ -371,24 +372,32 @@ function TextFileTab({ tab }: { tab: Tab }) {
   const rich = useRichPage({ ref, files, base: pictures.data, loose, follow, takesLink, linkStyle });
   const richStamp = useMemo(() => ({}), [pictures.data, files]); // eslint-disable-line react-hooks/exhaustive-deps
   const pictureFiles = useMemo(() => files.filter(isPicture), [files]);
-  // Export to PDF (DOCOS-1A): from the page actions menu, or from the palette through the print intent. It starts once
-  // the page, its picture prefix and the notebook's files are known, so pictures are drawn rather than left as
-  // placeholders (Codex review of f38e4c3, P2).
-  const [wantPrint, setWantPrint] = useState(false);
+  // Export to PDF (DOCOS-1A), HTML or Word (DOCOS-1E): from the page actions menu, or from the palette through the print
+  // intent. It starts once the page, its picture prefix and the notebook's files are known, so pictures are drawn rather
+  // than left as placeholders (Codex review of f38e4c3, P2). A `.hmdoc` page exports to Word through its Markdown.
+  const [wantPrint, setWantPrint] = useState<ExportKind | null>(null);
   const askedToPrint = usePrintIntent((s) => s.tabId === tab.id);
   const tree = useQuery({ ...treeQuery(ref.notebook), enabled: !loose });
-  const printReady = markdown && !!doc && doc.status !== "loading" && doc.status !== "error" && !pictures.isPending && (loose || !tree.isPending);
+  const printReady = (markdown || richDoc) && !!doc && doc.status !== "loading" && doc.status !== "error" && !pictures.isPending && (loose || !tree.isPending);
   useEffect(() => {
     if (!askedToPrint) return;
+    const { kind } = usePrintIntent.getState();
     usePrintIntent.getState().clear();
-    if (markdown) setWantPrint(true);
-  }, [askedToPrint, markdown]);
+    if (markdown || (richDoc && kind === "docx")) setWantPrint(kind);
+  }, [askedToPrint, markdown, richDoc]);
   useEffect(() => {
     if (!wantPrint || !printReady) return;
-    setWantPrint(false);
-    const started = startPrint({ text: doc!.text, tabId: tab.id, path: ref.path, onLink: follow,
+    setWantPrint(null);
+    let text = doc!.text, notes: string[] | undefined;
+    if (richDoc) {
+      const exported = exportText(text, folderOf(ref.path));
+      if (!exported.ok) { toast(exported.reason, "error"); return; }
+      text = exported.markdown;
+      notes = exported.report.map((r) => `${r.label}: ${r.count}`);
+    }
+    const started = startPrint({ kind: wantPrint, notebook: ref.notebook, text, notes, tabId: tab.id, path: ref.path, onLink: follow,
       pictures: { base: pictures.data, folder: loose ? "" : folderOf(ref.path), files }, embed: loose ? undefined : rich.readEmbed });
-    if (!started) toast("Another page is still being exported to PDF", "warn");
+    if (!started) toast(`Another page is still being exported to ${runningKind()}`, "warn");
   }, [wantPrint, printReady]); // eslint-disable-line react-hooks/exhaustive-deps
   const remove = () => setDialog(
     <DeleteConfirm notebook={ref.notebook} path={ref.path} section={false}
@@ -495,7 +504,9 @@ function TextFileTab({ tab }: { tab: Tab }) {
                   {item("Hex view", () => updateTab(tab.id, { mode: "hex" }))}
                   {!loose && markdown && item("Convert to rich page", () => convertToRich(client, ref, doc.text).catch((e) => toast(classify(e).message, "error")))}
                   {!loose && richDoc && item("Export to Markdown…", () => runExport(client, ref, setDialog, doc.text))}
-                  {markdown && item("Export to PDF…", () => setWantPrint(true))}
+                  {markdown && item("Export to PDF…", () => setWantPrint("pdf"))}
+                  {markdown && item("Export to HTML…", () => setWantPrint("html"))}
+                  {(markdown || richDoc) && item("Export to Word…", () => setWantPrint("docx"))}
                   {paper}
                   {!loose && item("Delete page…", remove, "danger-text")}
                 </>

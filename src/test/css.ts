@@ -1,5 +1,5 @@
 // A small reader of src/App.css for the tests that check CSS (jsdom has no layout, and vitest empties CSS imports, so the file is read as text).
-// @ts-expect-error no @types/node package (as in vite.config.ts)
+// @ts-ignore no @types/node package (as in vite.config.ts)
 import { readFileSync } from "node:fs";
 
 export type Rule = { selectors: string[]; decls: Map<string, string>; media: string; text: string };

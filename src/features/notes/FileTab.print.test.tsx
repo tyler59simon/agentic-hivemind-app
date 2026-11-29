@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // DOCOS-1A: Export to PDF from a Markdown page's menu or the palette's print intent. The page is drawn for print in
 // `.print-root` by PrintHost, Rust is asked to save it, and the copy is gone afterwards. Only Markdown pages offer it.
+// DOCOS-1E: Export to HTML and Word read the same drawn copy, save through Save As, and list what they left out.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,13 +15,14 @@ Object.defineProperty(HTMLImageElement.prototype, "complete", { get: () => true,
 
 const files = new Map<string, string>();
 type Saved = { notebook: string; path: string };
-const exports = vi.hoisted(() => ({ asked: [] as string[], answer: null as Saved | null | Error, printRoot: [] as number[], pictures: [] as (string | null)[][], hold: null as Promise<void> | null }));
+const exports = vi.hoisted(() => ({ asked: [] as string[], answer: null as Saved | null | Error, printRoot: [] as number[], pictures: [] as (string | null)[][], hold: null as Promise<void> | null,
+  saved: [] as { name: string; bytes: Uint8Array }[], inlined: [] as string[], unreadable: new Set<string>() }));
 const grants = vi.hoisted(() => ({ wait: null as Promise<void> | null }));
 const toasts = vi.hoisted(() => [] as { text: string; kind?: string }[]);
 vi.mock("../../ui/toast", () => ({ toast: (text: string, kind?: string) => { toasts.push({ text, kind }); }, Toasts: () => null }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (cmd: string, a: Record<string, unknown>) => {
+  invoke: vi.fn(async (cmd: string, a: Record<string, unknown>, opts?: { headers?: Record<string, string> }) => {
     const path = a?.path as string;
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\nb", title: "Notebook", added: "" }];
@@ -29,6 +31,14 @@ vi.mock("@tauri-apps/api/core", () => ({
         if (!files.has(path)) throw new Error(`${path} not found`);
         return { text: files.get(path), sha256: `sha-${path}`, size: files.get(path)!.length, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf" }, readOnly: null, binary: false };
       case "asset_base": await grants.wait; return "http://hmfile.localhost/g1/";
+      case "file_save_bytes_as":
+        exports.saved.push({ name: decodeURIComponent(opts!.headers!.suggested), bytes: a as unknown as Uint8Array });
+        if (exports.answer instanceof Error) throw exports.answer;
+        return exports.answer && { ...exports.answer, path: decodeURIComponent(opts!.headers!.suggested) };
+      case "page_inline_image":
+        exports.inlined.push(path);
+        if (exports.unreadable.has(path)) throw new Error(`${path} is not a picture Hivemind can inline`);
+        return new Uint8Array([1, 2, 3]);
       case "page_export_pdf":
         exports.asked.push(a.suggested as string);
         // How many pages the webview shows for print while Rust prints it.
@@ -45,6 +55,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { FileTab } = await import("./FileTab");
 const { PrintHost, usePrintIntent, usePrintJob } = await import("./printPage");
+const { useExportReport } = await import("./exportReport");
+const { stringifyEnvelope } = await import("../hmdoc/envelope");
 const { useWorkspace } = await import("../../workspace/store");
 const { useApp } = await import("../../store");
 const docs = await import("../../documents/store");
@@ -68,7 +80,7 @@ const click = (el: Element | null) => act(async () => { (el as HTMLElement).clic
 const client = { current: new QueryClient() };
 
 /** Open `path` in a tab beside the app's print host, which lives in its own root so the tab can go while it exports. */
-async function open(path: string, node?: (tab: ReturnType<typeof ws>["panes"][0]["tabs"][0]) => ReactNode) {
+async function open(path: string, node?: (tab: ReturnType<typeof ws>["panes"][0]["tabs"][0]) => ReactNode, ready = ".cm-content") {
   ws().openTab({ kind: "file", file: { notebook: "nb-1", path }, mode: "source" });
   const tabs = ws().panes[0].tabs;
   const tab = tabs[tabs.length - 1];
@@ -79,7 +91,7 @@ async function open(path: string, node?: (tab: ReturnType<typeof ws>["panes"][0]
   host = createRoot(hostEl);
   await act(async () => { host!.render(<QueryClientProvider client={client.current}><PrintHost /></QueryClientProvider>); });
   await act(async () => { root!.render(<QueryClientProvider client={client.current}>{node ? node(tab) : <FileTab tab={tab} />}</QueryClientProvider>); });
-  await until(() => el.querySelector(".cm-content"), path);
+  await until(() => el.querySelector(ready), path);
   return { el, tab };
 }
 
@@ -87,6 +99,7 @@ describe("Export to PDF", () => {
   beforeEach(() => {
     files.clear();
     exports.asked.length = 0; exports.printRoot.length = 0; exports.pictures.length = 0; exports.answer = { notebook: "nb-1", path: "Plan.pdf" }; exports.hold = null;
+    exports.saved.length = 0; exports.inlined.length = 0; exports.unreadable.clear();
     grants.wait = null;
     client.current = new QueryClient();
     usePrintJob.setState({ job: null });
@@ -208,5 +221,146 @@ describe("Export to PDF", () => {
     await click(document.querySelector('[aria-label="Page actions"]'));
     expect(item("Copy path")).not.toBeNull();
     expect(item("Export to PDF…")).toBeNull();
+    expect(item("Export to HTML…")).toBeNull();
+    expect(item("Export to Word…")).toBeNull();
+  });
+});
+
+describe("Export to HTML and Word", () => {
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const lines = () => [...document.querySelectorAll('[role="dialog"] li')].map((li) => li.textContent);
+  /** The page's menu, opened, as the labels of its export entries. */
+  const exportItems = async () => {
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    return [...document.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent?.trim()).filter((t) => t?.startsWith("Export"));
+  };
+
+  beforeEach(() => {
+    files.clear();
+    exports.asked.length = 0; exports.saved.length = 0; exports.inlined.length = 0; exports.unreadable.clear(); exports.hold = null;
+    exports.answer = { notebook: "nb-1", path: "Plan.html" };
+    grants.wait = null;
+    client.current = new QueryClient();
+    usePrintJob.setState({ job: null });
+    toasts.length = 0;
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
+    useApp.setState({ route: { page: "notes" }, back: [] });
+    docs.useDocuments.setState({ docs: {}, refs: {} });
+    usePrintIntent.setState({ tabId: null, kind: "pdf" });
+    useExportReport.setState({ shown: null });
+    stop = startDocumentSync();
+  });
+  afterEach(async () => {
+    await act(async () => root?.unmount());
+    await act(async () => host?.unmount());
+    root = null; host = null;
+    document.body.innerHTML = "";
+    stop();
+  });
+
+  it("a Markdown page's menu offers PDF, HTML and Word, in that order", async () => {
+    files.set("Plan.md", "# Plan\n");
+    await open("Plan.md");
+    expect(await exportItems()).toEqual(["Export to PDF…", "Export to HTML…", "Export to Word…"]);
+  });
+
+  it("Export to HTML saves one self-contained file through Save As, with its picture inlined, and shows no report when nothing was left out", async () => {
+    files.set("Notes/Plan.md", "# Plan\n\nSome *text* and ![chart](chart.png)\n");
+    exports.answer = { notebook: "nb-1", path: "Notes/Plan.html" };
+    await open("Notes/Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Export to HTML…"));
+    await until(() => toasts.length, "the toast");
+    expect(exports.saved.map((f) => f.name)).toEqual(["Plan.html"]);
+    expect(exports.inlined).toEqual(["Notes/chart.png"]);
+    const html = new TextDecoder().decode(exports.saved[0].bytes);
+    expect(html.startsWith("<!doctype html>")).toBe(true);
+    expect(html).toContain("<title>Plan</title>");
+    expect(html).toContain("data:image/png;base64,AQID");
+    expect(html).not.toContain("http://hmfile.localhost");
+    expect(toasts).toEqual([{ text: "Saved Plan.html", kind: undefined }]);
+    expect(dialog()).toBeNull();
+    expect(document.querySelector(".print-root")).toBeNull();
+  });
+
+  it("Export to HTML lists a picture it could not read, in a dialog after the toast", async () => {
+    files.set("Plan.md", "# Plan\n\n![chart](chart.png)\n\n[[Other]]\n");
+    exports.unreadable.add("chart.png");
+    await open("Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Export to HTML…"));
+    await until(() => dialog(), "the report");
+    expect(toasts).toEqual([{ text: "Saved Plan.html", kind: undefined }]);
+    expect(dialog()!.getAttribute("aria-label")).toBe("Exported to HTML");
+    expect(lines()).toEqual(["Links to other pages (1) are plain text", 'Picture "chart.png" is shown as its text: chart.png is not a picture Hivemind can inline']);
+    expect(dialog()!.textContent).toContain("Plan.html");
+    await click(dialog()!.querySelector(".actions button"));
+    expect(dialog()).toBeNull();
+  });
+
+  it("Export to Word saves a .docx and lists what Word cannot hold", async () => {
+    files.set("Plan.md", "# Plan\n\nInline $x^2$ here.\n\n- one\n- two\n");
+    exports.answer = { notebook: "nb-1", path: "Plan.docx" };
+    await open("Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Export to Word…"));
+    await until(() => dialog(), "the report");
+    expect(exports.saved.map((f) => f.name)).toEqual(["Plan.docx"]);
+    // A .docx is a zip file.
+    expect([...exports.saved[0].bytes.slice(0, 2)]).toEqual([0x50, 0x4b]);
+    expect(toasts).toEqual([{ text: "Saved Plan.docx", kind: undefined }]);
+    expect(dialog()!.getAttribute("aria-label")).toBe("Exported to Word");
+    expect(lines()).toEqual(["Math (1) is written as its TeX source"]);
+  });
+
+  it("a cancelled save dialog says nothing and shows no report", async () => {
+    files.set("Plan.md", "# Plan\n\n![chart](chart.png)\n");
+    exports.unreadable.add("chart.png");
+    exports.answer = null;
+    await open("Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Export to HTML…"));
+    await until(() => exports.saved.length === 1 && !document.querySelector(".print-root"), "the cancelled export");
+    expect(toasts).toEqual([]);
+    expect(dialog()).toBeNull();
+  });
+
+  it("the palette's print intent exports the kind it names", async () => {
+    files.set("Notes/Daily.markdown", "Today\n");
+    exports.answer = { notebook: "nb-1", path: "Notes/Daily.html" };
+    const { tab } = await open("Notes/Daily.markdown");
+    await act(async () => { usePrintIntent.getState().request(tab.id, "html"); });
+    await until(() => toasts.length, "the toast");
+    expect(exports.saved.map((f) => f.name)).toEqual(["Daily.html"]);
+    expect(usePrintIntent.getState().tabId).toBeNull();
+  });
+
+  it("a second request while one export runs is told which one", async () => {
+    files.set("Plan.md", "# Plan\n");
+    let release = () => {};
+    exports.hold = new Promise((r) => { release = r; });
+    const { tab } = await open("Plan.md");
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    await click(item("Export to PDF…"));
+    await until(() => exports.asked.length === 1, "the first export");
+    await act(async () => { usePrintIntent.getState().request(tab.id, "docx"); });
+    await until(() => toasts.length, "the warning");
+    expect(toasts).toEqual([{ text: "Another page is still being exported to PDF", kind: "warn" }]);
+    await act(async () => { release(); });
+    await until(() => !document.querySelector(".print-root"), "the end of the export");
+  });
+
+  it("a rich page offers Word only, and exports through its Markdown", async () => {
+    const heading = { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Plan" }] };
+    const hello = { type: "paragraph", content: [{ type: "text", text: "Hello" }] };
+    files.set("Plan.hmdoc", stringifyEnvelope({ schemaVersion: 1, format: "hivemind-rich", meta: { title: "Plan" }, content: { type: "doc", content: [heading, hello] } } as never));
+    exports.answer = { notebook: "nb-1", path: "Plan.docx" };
+    await open("Plan.hmdoc", undefined, ".rich-doc");
+    expect(await exportItems()).toEqual(["Export to Markdown…", "Export to Word…"]);
+    await click(item("Export to Word…"));
+    await until(() => toasts.length, "the toast");
+    expect(exports.saved.map((f) => f.name)).toEqual(["Plan.docx"]);
+    expect(new TextDecoder().decode(exports.saved[0].bytes.slice(0, 2))).toBe("PK");
+    expect(dialog()).toBeNull();
   });
 });

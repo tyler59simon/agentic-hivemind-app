@@ -1,4 +1,4 @@
-// @ts-expect-error no @types/node package (as in vite.config.ts); vitest empties CSS imports, so the file is read directly
+// @ts-ignore no @types/node package (as in vite.config.ts); vitest empties CSS imports, so the file is read directly
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DOC_WIDTHS, FONT_STACKS, TYPE_DEFAULTS } from "./fonts";
