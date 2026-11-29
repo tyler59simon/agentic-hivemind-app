@@ -11,7 +11,7 @@ import { FindInFilesTab } from "../features/search/FindInFiles";
 import { discard, flushAllDrafts, keyOf, useDocuments } from "../documents/store";
 import { isUnsaved } from "../documents/session";
 import { newPageHere } from "../features/notes/actions";
-import { hasTextColumn, isZoomableTab, resolveTextZoom, stepTabZoom, useDocZoom, useShownZoom } from "../lib/docZoom";
+import { hasTextColumn, resolveTextZoom, stepTabZoom, useDocZoom, useShownZoom, zoomKindOf } from "../lib/docZoom";
 import { DOC_WIDTHS } from "../lib/fonts";
 import { fileName, isMarkdown, isRichDoc } from "../lib/notebooks";
 import { announceDocumentLook, useWhitePaper } from "../lib/paper";
@@ -27,7 +27,7 @@ import { remPx, toggleRail, useLayout } from "../shell/layout";
 import { useBudget } from "../shell/useBudget";
 import { ContextMenu } from "../ui/ContextMenu";
 import { Splitter } from "../ui/Splitter";
-import { MAX_PANES, paneSize, railShown, tabLabel, useWorkspace, type Pane, type Tab } from "./store";
+import { MAX_PANES, paneSize, railShown, tabLabel, useWorkspace, type Mode, type Pane, type Tab } from "./store";
 import { modalOpen } from "../ui/layers";
 
 /** What a tab shows. */
@@ -157,16 +157,22 @@ function PaneView({ pane, name, grow, focused, last, onClose }: {
   // The document's zoom (DOC-ZOOM): `--doc-zoom` on the pane body, which App.css multiplies into the text and the column. A fit
   // mode fills the pane with the column (the Document width), so it follows the pane's width.
   const body = useRef<HTMLDivElement>(null);
-  const zoomable = isZoomableTab(active);
+  // A file that opens in the large file or hex viewer by itself (too big, or binary) has no tab mode saying so; the document does.
+  const opened = useDocuments((s) => (active?.kind === "file" && active.file ? s.docs[keyOf(active.file)] : undefined));
+  const viewer: Mode | null = opened?.status === "readOnly" && opened.base?.binary ? "hex" : opened?.status === "error" && /larger than 64 MB/.test(opened.error ?? "") ? "bigfile" : null;
+  const shown = active && viewer && !active.mode ? { ...active, mode: viewer } : active;
+  // "text": scaled here by --doc-zoom. "paged" (PDF, Word preview): drawn at its own scale, which the view reports through useShownZoom.
+  const kind = zoomKindOf(shown);
+  const zoomable = kind !== null;
   const { zoom } = useDocZoom(active);
   const fit = typeof zoom === "string";
-  const paneWidth = useContentWidth(body, zoomable && fit);
+  const paneWidth = useContentWidth(body, kind === "text" && fit);
   const widthPreset = useType("doc_width");
-  const column = widthPreset === "full" || !hasTextColumn(active) ? null : parseFloat(DOC_WIDTHS.find((w) => w.value === widthPreset)?.width ?? "54") * remPx();
-  const drawn = zoomable ? resolveTextZoom(zoom, paneWidth, column) : null;
+  const column = widthPreset === "full" || !hasTextColumn(shown) ? null : parseFloat(DOC_WIDTHS.find((w) => w.value === widthPreset)?.width ?? "54") * remPx();
+  const drawn = kind === "text" ? resolveTextZoom(zoom, paneWidth, column) : null;
   const shownZoom = useShownZoom((s) => s.show);
   const activeId = active?.id;
-  useEffect(() => { if (activeId) shownZoom(activeId, drawn); }, [activeId, drawn, shownZoom]);
+  useEffect(() => { if (activeId && kind !== "paged") shownZoom(activeId, drawn); }, [activeId, kind, drawn, shownZoom]);
   useEffect(() => { if (activeId) return () => shownZoom(activeId, null); }, [activeId, shownZoom]);
   // Editors measure their text again when it changes size.
   const shownDrawn = useRef(drawn);
@@ -225,7 +231,8 @@ function PaneView({ pane, name, grow, focused, last, onClose }: {
         )}
       </div>
       <div className="pane-body" data-paper={white ? "" : undefined} ref={body} role="tabpanel"
-        {...(drawn !== null ? { "data-doc-zoom": "", "data-own-zoom": "", "data-own-zoom-keys": "", style: { "--doc-zoom": drawn } as CSSProperties } : {})} tabIndex={-1} aria-label={active ? tabLabel(active) : "No tab open"}>
+        {...(zoomable ? { "data-doc-zoom": "", "data-own-zoom": "", "data-own-zoom-keys": "" } : {})}
+        {...(drawn !== null ? { style: { "--doc-zoom": drawn } as CSSProperties } : {})} tabIndex={-1} aria-label={active ? tabLabel(active) : "No tab open"}>
         {active ? <ErrorBoundary label="This tab" resetKey={active.id} onError={() => void flushAllDrafts()}>{TAB_VIEWS[active.kind](active)}</ErrorBoundary> : (
           <div className="center muted"><p>Open a note or page here: Ctrl+click a link, or press <kbd>{goTo}</kbd>.</p></div>
         )}

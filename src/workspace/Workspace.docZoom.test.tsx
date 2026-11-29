@@ -24,7 +24,7 @@ class FakeResizeObserver {
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
 const resize = (width: number) => act(async () => { layout.width = width; observers.forEach((cb) => cb()); });
 
-const files = new Map<string, string>([["A.md", "# A\n\ntext\n"], ["B.txt", "plain\n"], ["P.hmdoc", "{}"]]);
+const files = new Map<string, string>([["A.md", "# A\n\ntext\n"], ["B.txt", "plain\n"], ["P.hmdoc", "{}"], ["BIN.dat", ""]]);
 const asked: string[] = [];
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -36,9 +36,12 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\nb", title: "Notebook", added: "" }];
       case "notebook_tree": return { entries: [...files.keys()].map((p) => ({ path: p, kind: "page" })), truncated: false };
       case "file_read":
+        // A file of bytes that are not text opens in the hex viewer by itself.
+        if (path === "BIN.dat") return { text: "", sha256: "sha", size: 1, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf" }, readOnly: "This file is binary", binary: true };
         return { text: files.get(path) ?? "", sha256: "sha", size: 1, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf" }, readOnly: null, binary: false };
       case "asset_base": return "http://hmfile.localhost/g1/";
       case "ui_zoom_set": return a.zoom;
+      case "bigfile_open": throw new Error("the viewer is not under test");
     }
     return null;
   }),
@@ -51,7 +54,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { Workspace } = await import("./Workspace");
 const { useWorkspace } = await import("./store");
 const { useApp } = await import("../store");
-const { applyDocZoomDefault, setDocZoomOf, useDocZooms, useShownZoom } = await import("../lib/docZoom");
+const { applyDocZoomDefault, docZoomOf, setDocZoomOf, useDocZooms, useShownZoom } = await import("../lib/docZoom");
 const { applyType } = await import("../lib/typography");
 const { initZoom } = await import("../lib/zoom");
 const docs = await import("../documents/store");
@@ -84,6 +87,10 @@ const tabs = () => [
   { id: "note", kind: "note" as const, ref: "d:1", mode: "reading" as const },
   { id: "new", kind: "new-note" as const },
   { id: "newfile", kind: "new-file" as const },
+  { id: "pdf", kind: "file" as const, file: file("R.pdf") },
+  { id: "docx", kind: "file" as const, file: file("W.docx"), mode: "preview" as const },
+  { id: "docxedit", kind: "file" as const, file: file("W.docx"), mode: "edit" as const },
+  { id: "bin", kind: "file" as const, file: file("BIN.dat") },
 ];
 
 beforeEach(() => {
@@ -320,6 +327,59 @@ describe("Ctrl+wheel and the zoom keys", () => {
     await act(async () => { wheel(body(), -100); });
     await settle();
     expect(windowZooms()).toBe(1);
+  });
+});
+
+describe("PDF and Word preview tabs", () => {
+  const wheel = (target: Element, deltaY: number) => { target.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY, bubbles: true, cancelable: true })); };
+
+  it("get the markers, so the wheel and the zoom keys zoom them, but no --doc-zoom: they scale their own pages", async () => {
+    await mount();
+    for (const id of ["pdf", "docx"]) {
+      await show(id);
+      expect([id, zoomVar(), body().hasAttribute("data-doc-zoom"), body().hasAttribute("data-own-zoom"), body().hasAttribute("data-own-zoom-keys")]).toEqual([id, "", true, true, true]);
+    }
+  });
+
+  it("do not zoom the Word editor, which has no zoom to drive: the markers are not there", async () => {
+    await mount();
+    await show("docxedit");
+    expect([zoomVar(), body().hasAttribute("data-doc-zoom"), body().hasAttribute("data-own-zoom")]).toEqual(["", false, false]);
+  });
+
+  it("step the PDF's own zoom on Ctrl+wheel inside it, and do not call ui_zoom_set", async () => {
+    await mount();
+    await show("pdf");
+    const pdf = ws().panes[0].tabs.find((t) => t.id === "pdf")!;
+    expect(docZoomOf(pdf)).toBe(1);
+    await act(async () => { wheel(body(), -100); });
+    expect(docZoomOf(pdf)).toBe(1.1);
+    // The view reports what a fit mode draws at; the next step goes from there.
+    await act(async () => { setDocZoomOf(pdf, "fit-width"); useShownZoom.getState().show("pdf", 1.3); });
+    await act(async () => { wheel(body(), 100); });
+    expect(docZoomOf(pdf)).toBe(1.25);
+    expect(zoomVar()).toBe("");
+    expect(asked.filter((c) => c === "ui_zoom_set")).toHaveLength(0);
+  });
+
+  it("keep the report the view made: the pane does not clear it", async () => {
+    await mount();
+    await show("pdf");
+    await act(async () => { useShownZoom.getState().show("pdf", 1.75); });
+    await settle();
+    expect(useShownZoom.getState().byTab.pdf).toBe(1.75);
+  });
+});
+
+describe("a file that opens in the hex viewer by itself", () => {
+  it("is not a zoomable document: the wheel zooms the window, as before", async () => {
+    await mount();
+    await show("bin");
+    await settle();
+    expect(body().hasAttribute("data-doc-zoom")).toBe(false);
+    await act(async () => { body().dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -100, bubbles: true, cancelable: true })); });
+    await settle();
+    expect(asked.filter((c) => c === "ui_zoom_set")).toHaveLength(1);
   });
 });
 

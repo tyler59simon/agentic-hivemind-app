@@ -4,11 +4,12 @@
 import type { PDFDocumentProxy, PageViewport, RenderTask } from "pdfjs-dist";
 import {
   ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Eraser, FilePlus, Files, Highlighter, ImagePlus,
-  Layers, Minus, Move, PenTool, Plus, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
+  Layers, Move, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
   Trash2, Type, Underline, Undo2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FileRef } from "../../documents/keys";
+import { DOC_ZOOM_STEPS, useDocZoom, useShownZoom } from "../../lib/docZoom";
 import { classify } from "../../lib/errors";
 import { scrollBehavior } from "../../lib/motion";
 import { fileName, folderOf } from "../../lib/notebooks";
@@ -16,6 +17,8 @@ import { isLoose } from "../../lib/opens";
 import { createPdfBytes, pdfRange, pickPdfForMerge } from "../../lib/pdf";
 import { loadPdfjs, openPdfJsDocument } from "../../lib/pdfjs";
 import { toast } from "../../ui/toast";
+import { TabZoomControl } from "../../ui/ZoomControl";
+import type { Tab } from "../../workspace/store";
 import { extractPdfPageSpecs, type PdfAnnotation, type PdfFormFieldInfo, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
 import { SignatureModal } from "./SignatureModal";
 import {
@@ -34,8 +37,15 @@ const COLORS = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fecaca", "#dc2626", "#1a73e8"
 const RANGE_CHUNK = 256 * 1024;
 /** Sliding window around `activePage`: canvases further than this are released to prevent unbounded RAM growth. */
 const RENDER_WINDOW = 6;
+/** 100% is real size, as in Acrobat: a point is 1/72 inch and CSS draws 96 pixels to the inch, so pdf.js scale = zoom x 96/72. */
+const PX_PER_PT = 96 / 72;
+/** Wait this long after the last zoom change before the canvases are drawn again; the cards take their new size at once. */
+const REDRAW_DELAY_MS = 120;
+const ZOOM_MIN = DOC_ZOOM_STEPS[0], ZOOM_MAX = DOC_ZOOM_STEPS[DOC_ZOOM_STEPS.length - 1];
 
 export interface PdfViewerProps {
+  /** The tab, whose document keeps the zoom (DOC-ZOOM). */
+  tab: Tab;
   file: FileRef;
   session: PdfSession;
   editing: boolean;
@@ -148,7 +158,10 @@ interface PageCardProps {
   inWindow: boolean;
   baseDoc: PDFDocumentProxy | null;
   mergedDocs: (PDFDocumentProxy | null)[];
+  /** The scale the canvases are drawn at; it trails `displayScale` while zooming. */
   scale: number;
+  /** The scale the card is laid out at now: the card has this size at once, and what is drawn is stretched until it is drawn again. */
+  displayScale: number;
   editing: boolean;
   tool: Tool;
   color: string;
@@ -167,7 +180,7 @@ interface PageCardProps {
 }
 
 function PdfPageCard({
-  spec, index, inWindow, baseDoc, mergedDocs, scale, editing, tool, color, selectedAnn,
+  spec, index, inWindow, baseDoc, mergedDocs, scale, displayScale, editing, tool, color, selectedAnn,
   annotations, formFields, formValues, matchedSpans, activeMatchSpans,
   onSelectAnn, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
 }: PageCardProps) {
@@ -176,13 +189,16 @@ function PdfPageCard({
   const renderTaskRef = useRef<RenderTask | null>(null);
   const renderChainRef = useRef<Promise<void>>(Promise.resolve());
   const [mapper, setMapper] = useState<CoordMapper>(() => makeBlankMapper(scale, spec.rotation));
+  // The scale `mapper` was made at: everything inside the card is in its coordinates, stretched to the display scale.
+  const [drawnScale, setDrawnScale] = useState(scale);
+  const stretch = displayScale / drawnScale;
   const [textItems, setTextItems] = useState<{ str: string; left: number; top: number; height: number }[]>([]);
   const [draftInk, setDraftInk] = useState<{ x: number; y: number }[] | null>(null);
   const [draftBox, setDraftBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [dragPreview, setDragPreview] = useState<PdfAnnotation | null>(null);
   const annGesture = useRef<AnnGesture | null>(null);
-  const latestRef = useRef({ mapper, onUpdateAnn });
-  latestRef.current = { mapper, onUpdateAnn };
+  const latestRef = useRef({ mapper, onUpdateAnn, stretch });
+  latestRef.current = { mapper, onUpdateAnn, stretch };
 
   const srcDoc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
 
@@ -202,6 +218,7 @@ function PdfPageCard({
       renderTaskRef.current?.cancel();
       const next = makeBlankMapper(scale, spec.rotation);
       setMapper(next);
+      setDrawnScale(scale);
       onPageSize(spec.id, next.pageWidthPt, next.pageHeightPt);
       setTextItems([]);
       const c = canvasRef.current;
@@ -229,6 +246,7 @@ function PdfPageCard({
         const renderVp = page.getViewport({ scale: scale * dpr, rotation: totalRot });
         const nextMapper = makeMapperFromViewport(vp, scale);
         setMapper(nextMapper);
+        setDrawnScale(scale);
         onPageSize(spec.id, nextMapper.pageWidthPt, nextMapper.pageHeightPt);
         const c = canvasRef.current;
         if (c && !cancelled) {
@@ -270,9 +288,10 @@ function PdfPageCard({
 
   const viewPosFromClient = (clientX: number, clientY: number) => {
     const r = wrapRef.current!.getBoundingClientRect();
+    const { mapper: m, stretch: k } = latestRef.current;
     return {
-      x: Math.min(r.width, Math.max(0, clientX - r.left)),
-      y: Math.min(r.height, Math.max(0, clientY - r.top)),
+      x: Math.min(m.width, Math.max(0, (clientX - r.left) / k)),
+      y: Math.min(m.height, Math.max(0, (clientY - r.top) / k)),
     };
   };
 
@@ -476,11 +495,12 @@ function PdfPageCard({
       data-pdf-page={index + 1}
       data-pdf-index={index}
       className="pdf-page-card"
-      style={{ width: mapper.width, height: mapper.height }}
+      style={{ width: Math.floor(mapper.pageWidthPt * displayScale + 1e-6), height: Math.floor(mapper.pageHeightPt * displayScale + 1e-6) }}
       onPointerDown={onOverlayDown}
       onPointerMove={onOverlayMove}
       onPointerUp={onOverlayUp}
     >
+      <div className="pdf-page-inner" style={{ width: mapper.width, height: mapper.height, transform: stretch === 1 ? undefined : `scale(${stretch})` }}>
       <canvas ref={canvasRef} className="pdf-page-canvas" />
 
       {/* Selectable text & full-document search highlight layer */}
@@ -791,11 +811,36 @@ function PdfPageCard({
       })}
 
       <span className="pdf-page-badge">{index + 1}</span>
+      </div>
     </div>
   );
 }
 
-export default function PdfViewer({ file, session, editing }: PdfViewerProps) {
+interface ReadingAnchor { page: number; frac: number; across: number }
+
+/** Where the reader is: the page at the top of the scrolling area and how far down it the area's top edge is (a fraction of the page),
+ *  and the middle of the width as a fraction of the scrollable width. Null when no page is in view. */
+function readAnchor(area: HTMLElement | null): ReadingAnchor | null {
+  if (!area) return null;
+  const top = area.getBoundingClientRect().top;
+  for (const card of area.querySelectorAll<HTMLElement>("[data-pdf-index]")) {
+    const r = card.getBoundingClientRect();
+    if (r.bottom <= top + 1) continue;
+    return { page: Number(card.dataset.pdfIndex), frac: r.height > 0 ? (top - r.top) / r.height : 0, across: (area.scrollLeft + area.clientWidth / 2) / Math.max(1, area.scrollWidth) };
+  }
+  return null;
+}
+
+/** Scroll so that the reader sees what `at` described, with the cards at their new size. */
+function restoreAnchor(area: HTMLElement | null, at: ReadingAnchor): void {
+  const card = area?.querySelector<HTMLElement>(`[data-pdf-index="${at.page}"]`);
+  if (!area || !card) return;
+  const r = card.getBoundingClientRect();
+  area.scrollTop = r.top - area.getBoundingClientRect().top + area.scrollTop + at.frac * r.height;
+  area.scrollLeft = Math.max(0, at.across * area.scrollWidth - area.clientWidth / 2);
+}
+
+export default function PdfViewer({ tab, file, session, editing }: PdfViewerProps) {
   const key = pdfKey(file);
   const scrollRef = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
@@ -808,7 +853,6 @@ export default function PdfViewer({ file, session, editing }: PdfViewerProps) {
   const [needPassword, setNeedPassword] = useState(false);
   const [password, setPassword] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [scale, setScale] = useState(1.1);
   const [activePage, setActivePage] = useState(0);
   const [sidebar, setSidebar] = useState<"thumbs" | "outline" | null>("thumbs");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -906,6 +950,78 @@ export default function PdfViewer({ file, session, editing }: PdfViewerProps) {
     if (!baseDoc) return [];
     return Array.from({ length: baseDoc.numPages }, (_, i) => ({ id: `base-${i}`, source: "base" as const, sourcePageIndex: i, rotation: 0 as const }));
   }, [session.edits.pages, baseDoc]);
+
+  // Zoom (DOC-ZOOM). The document keeps its zoom; a fit mode follows the size of the scrolling area and page 1.
+  const { zoom } = useDocZoom(tab);
+  const [area, setArea] = useState({ w: 0, h: 0 });
+  const [firstPage, setFirstPage] = useState<{ w: number; h: number } | null>(null);
+  const measureArea = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const cs = getComputedStyle(el);
+    const pad = (a: string, b: string) => (parseFloat(a) || 0) + (parseFloat(b) || 0);
+    const w = el.clientWidth - pad(cs.paddingLeft, cs.paddingRight), h = el.clientHeight - pad(cs.paddingTop, cs.paddingBottom);
+    setArea((a) => (a.w === w && a.h === h ? a : { w, h }));
+  }, []);
+  // Measured again when the sidebar opens or closes, which changes the room beside it, as well as when the area itself resizes.
+  useLayoutEffect(() => {
+    measureArea();
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measureArea);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [measureArea, sidebar, needPassword, loadError]);
+  const first = pages[0];
+  const [firstId, firstSource, firstMerged, firstIndex, firstRotation] = [first?.id, first?.source, first?.mergedIndex, first?.sourcePageIndex, first?.rotation];
+  useEffect(() => {
+    if (!first) { setFirstPage(null); return; }
+    if (first.source === "blank") {
+      const turned = first.rotation === 90 || first.rotation === 270;
+      setFirstPage(turned ? { w: 792, h: 612 } : { w: 612, h: 792 });
+      return;
+    }
+    const doc = first.source === "base" ? baseDoc : first.mergedIndex !== undefined ? mergedDocs[first.mergedIndex] ?? null : null;
+    if (!doc || first.sourcePageIndex === undefined) return;
+    let live = true;
+    doc.getPage(first.sourcePageIndex + 1).then((page) => {
+      const vp = page.getViewport({ scale: 1, rotation: (page.rotate + first.rotation) % 360 });
+      if (live) setFirstPage({ w: vp.width, h: vp.height });
+    }, () => undefined);
+    return () => { live = false; };
+  }, [firstId, firstSource, firstMerged, firstIndex, firstRotation, baseDoc, mergedDocs]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 100% is real size. Fit width fills the area with page 1's width, Fit page is the smaller of that and the height fit.
+  const fitWidth = firstPage && area.w > 0 ? area.w / (firstPage.w * PX_PER_PT) : null;
+  const fitHeight = firstPage && area.h > 0 ? area.h / (firstPage.h * PX_PER_PT) : null;
+  const wanted = typeof zoom === "number" ? zoom : zoom === "fit-width" ? fitWidth : fitWidth !== null && fitHeight !== null ? Math.min(fitWidth, fitHeight) : null;
+  const shownZoom = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, wanted ?? 1)) * 1000) / 1000;
+  const displayScale = shownZoom * PX_PER_PT;
+  // The canvases are drawn at `renderScale`, which follows `displayScale` once it has stood still a moment; the cards change size at once.
+  const [renderScale, setRenderScale] = useState(displayScale);
+  const sized = useRef(false);
+  const measured = wanted !== null;
+  useEffect(() => {
+    if (!measured) return;
+    if (!sized.current) { sized.current = true; setRenderScale(displayScale); return; }
+    const timer = setTimeout(() => setRenderScale(displayScale), REDRAW_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [measured, displayScale]);
+  // Keep the reading position over a zoom: the page at the top of the area, how far down it the top edge is, and the middle of the width.
+  // It is read while rendering, before the cards have their new size.
+  const anchor = useRef<ReadingAnchor | null>(null);
+  const laidOutAt = useRef(displayScale);
+  if (laidOutAt.current !== displayScale) {
+    laidOutAt.current = displayScale;
+    anchor.current = readAnchor(scrollRef.current);
+  }
+  useLayoutEffect(() => {
+    const at = anchor.current;
+    anchor.current = null;
+    if (at) restoreAnchor(scrollRef.current, at);
+  }, [displayScale]);
+  const showZoom = useShownZoom((s) => s.show);
+  useEffect(() => { showZoom(tab.id, shownZoom); }, [tab.id, shownZoom, showZoom]);
+  useEffect(() => () => showZoom(tab.id, null), [tab.id, showZoom]);
 
   // Keep `activePage` clamped and prune deleted page IDs from `selectedPageIds`.
   useEffect(() => {
@@ -1157,9 +1273,7 @@ export default function PdfViewer({ file, session, editing }: PdfViewerProps) {
         <span className="small muted">{pages.length ? `${activePage + 1} / ${pages.length}` : "-"}</span>
         <button type="button" onClick={() => jumpToPage(activePage + 1)} disabled={activePage >= pages.length - 1} aria-label="Next page"><ChevronRight size="1em" aria-hidden /></button>
         <span className="canvas-sep" aria-hidden />
-        <button type="button" onClick={() => setScale((s) => Math.max(0.4, +(s - 0.15).toFixed(2)))} aria-label="Zoom out"><Minus size="1em" aria-hidden /></button>
-        <span className="small">{Math.round(scale * 100)}%</span>
-        <button type="button" onClick={() => setScale((s) => Math.min(3, +(s + 0.15).toFixed(2)))} aria-label="Zoom in"><Plus size="1em" aria-hidden /></button>
+        <TabZoomControl tab={tab} paged />
         <span className="canvas-sep" aria-hidden />
         <button type="button" className={searchOpen ? "on" : ""} onClick={() => setSearchOpen(!searchOpen)} title="Find in PDF (Ctrl+F)">
           <Search size="1em" aria-hidden /> Find
@@ -1289,7 +1403,8 @@ export default function PdfViewer({ file, session, editing }: PdfViewerProps) {
                 inWindow={Math.abs(idx - activePage) <= RENDER_WINDOW}
                 baseDoc={baseDoc}
                 mergedDocs={mergedDocs}
-                scale={scale}
+                scale={renderScale}
+                displayScale={displayScale}
                 editing={editing}
                 tool={tool}
                 color={color}

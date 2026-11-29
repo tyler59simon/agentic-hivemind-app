@@ -181,7 +181,7 @@ export function DocxTab({ tab }: { tab: Tab }) {
       ) : (
         <div className="note file-editor">
           <Suspense fallback={<div className="center muted">Loading layout preview…</div>}>
-            <DocxPreview file={ref} version={session.version} dirty={dirty} />
+            <DocxPreview tab={tab} file={ref} version={session.version} dirty={dirty} />
           </Suspense>
         </div>
       )}

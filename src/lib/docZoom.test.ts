@@ -6,10 +6,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   adoptLooseZoom, applyDocZoomDefault, DOC_ZOOM_DEFAULTS, DOC_ZOOM_LIMIT, DOC_ZOOM_STEPS, docZoomDefault, docZoomMoved, docZoomOf, hasTextColumn,
-  initDocZoomDefault, isZoomableTab, resolveTextZoom, sanitize, setDocZoomOf, stepDocZoom, stepTabZoom, useDocZoom, useDocZooms, useShownZoom, type DocZoom,
+  initDocZoomDefault, isZoomableTab, resolveTextZoom, sanitize, setDocZoomOf, stepDocZoom, stepTabZoom, useDocZoom, useDocZooms, useShownZoom, zoomKindOf, type DocZoom,
 } from "./docZoom";
 import { prefs } from "./prefs";
 import { applyType } from "./typography";
+import type { Mode } from "../workspace/store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -272,7 +273,7 @@ describe("the zoom of a tab's document", () => {
 });
 
 describe("which tabs zoom as documents", () => {
-  const f = (path: string, mode?: "reading" | "live" | "source" | "bigfile" | "hex" | "history") => ({ id: "t", kind: "file" as const, file: { notebook: "nb", path }, mode });
+  const f = (path: string, mode?: Mode) => ({ id: "t", kind: "file" as const, file: { notebook: "nb", path }, mode });
 
   it("takes notes, new notes, new files, Markdown pages, code and text files and the large file view", () => {
     for (const tab of [{ id: "t", kind: "note" as const, ref: "d:1" }, { id: "t", kind: "new-note" as const }, { id: "t", kind: "new-file" as const },
@@ -282,12 +283,27 @@ describe("which tabs zoom as documents", () => {
   });
 
   it("leaves out rich pages, boards, drawings, SVG and Mermaid files, PDF and Word, the hex view, history and tabs that are not documents", () => {
-    for (const path of ["p.hmdoc", "c.canvas", "d.drawio", "d.dio", "i.svg", "m.mmd", "m.mermaid", "r.pdf", "w.docx", "R.PDF"]) expect(isZoomableTab(f(path)), path).toBe(false);
+    for (const path of ["p.hmdoc", "c.canvas", "d.drawio", "d.dio", "i.svg", "m.mmd", "m.mermaid"]) expect(isZoomableTab(f(path)), path).toBe(false);
+    for (const mode of ["hex", "history"] as const) for (const path of ["r.pdf", "w.docx"]) expect(isZoomableTab(f(path, mode)), `${path} ${mode}`).toBe(false);
+    expect(isZoomableTab(f("w.docx", "edit"))).toBe(false);
     expect(isZoomableTab(f("a.bin", "hex"))).toBe(false);
     expect(isZoomableTab(f("a.md", "history"))).toBe(false);
     expect(isZoomableTab({ id: "t", kind: "find" })).toBe(false);
     expect(isZoomableTab({ id: "t", kind: "compare" })).toBe(false);
     expect(isZoomableTab(undefined)).toBe(false);
+  });
+
+  it("scales PDF and Word preview pages itself, so the pane marks them without scaling their text", () => {
+    for (const path of ["r.pdf", "R.PDF", "w.docx"]) {
+      for (const mode of [undefined, "preview", "edit"] as const) {
+        if (path.endsWith("docx") && mode === "edit") continue;
+        expect([path, mode, zoomKindOf(f(path, mode))]).toEqual([path, mode, "paged"]);
+      }
+    }
+    expect(zoomKindOf(f("a.md", "live"))).toBe("text");
+    expect(zoomKindOf({ id: "t", kind: "note" as const, ref: "d:1" })).toBe("text");
+    expect(zoomKindOf(f("p.hmdoc"))).toBeNull();
+    for (const path of ["r.pdf", "w.docx"]) expect(hasTextColumn(f(path)), path).toBe(false);
   });
 
   it("has the Document width column for notes and Markdown pages only", () => {

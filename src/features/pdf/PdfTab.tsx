@@ -162,7 +162,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
       ) : (
         <div className="note file-editor">
           <Suspense fallback={<div className="center muted">Loading PDF viewer…</div>}>
-            <PdfViewer file={ref} session={session} editing={mode === "edit" && canEdit} />
+            <PdfViewer tab={tab} file={ref} session={session} editing={mode === "edit" && canEdit} />
           </Suspense>
         </div>
       )}

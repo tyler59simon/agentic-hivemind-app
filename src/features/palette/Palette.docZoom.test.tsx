@@ -58,12 +58,14 @@ describe("the palette's document zoom commands", () => {
     expect(labels()).toEqual(expect.arrayContaining([...DOC, "Zoom in", "Zoom out", "Reset zoom"]));
   });
 
-  it("are listed for a memory note and a text file, and not for a rich page, a board, a PDF or no tab", async () => {
-    await openWith({ kind: "note", ref: "d:1", mode: "reading" });
-    expect(labels()).toEqual(expect.arrayContaining(DOC));
-    await act(async () => root!.unmount());
+  it("are listed for a memory note, a PDF and a Word document, and not for a rich page, a board or no tab", async () => {
+    for (const tab of [{ kind: "note", ref: "d:1", mode: "reading" }, { kind: "file", file: { notebook: "nb", path: "r.pdf" } }, { kind: "file", file: { notebook: "nb", path: "w.docx" } }]) {
+      await openWith(tab);
+      expect(labels(), JSON.stringify(tab)).toEqual(expect.arrayContaining(DOC));
+      await act(async () => root!.unmount());
+    }
     for (const tab of [{ kind: "file", file: { notebook: "nb", path: "p.hmdoc" } }, { kind: "file", file: { notebook: "nb", path: "c.canvas" } },
-      { kind: "file", file: { notebook: "nb", path: "r.pdf" } }, null]) {
+      { kind: "file", file: { notebook: "nb", path: "w.docx" }, mode: "edit" }, null]) {
       await openWith(tab);
       for (const label of DOC) expect(labels(), `${label} ${JSON.stringify(tab)}`).not.toContain(label);
       expect(labels()).toContain("Zoom in");

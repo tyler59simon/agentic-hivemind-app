@@ -135,22 +135,28 @@ export const adoptLooseZoom = (tabId: string, key: string): void => useDocZooms.
 
 type ZoomTab = Pick<Tab, "id" | "kind" | "ref" | "file" | "compare" | "mode">;
 
-/** Whether the document a tab shows zooms with DOC-ZOOM: notes and pages as text, code and text files, and the large file view.
- *  Not rich pages (.hmdoc), canvases, drawings, SVG and Mermaid files (they zoom themselves), the hex view, history, or the
- *  PDF and Word views (those have their own zoom, stage C). */
-export function isZoomableTab(tab: ZoomTab | undefined): boolean {
-  if (!tab) return false;
-  if (tab.kind === "note" || tab.kind === "new-note" || tab.kind === "new-file") return true;
-  if (tab.kind !== "file" || !tab.file) return false;
+/** How the document a tab shows zooms with DOC-ZOOM: "text" is notes and pages as text, code and text files, and the large file
+ *  view, which the pane scales with --doc-zoom; "paged" is the PDF view and the Word preview, which scale their own pages and
+ *  tell the pane what they draw at. Null for everything else: rich pages (.hmdoc), canvases, drawings, SVG and Mermaid files (they
+ *  zoom themselves), the hex view, history, and the Word editor (no zoom of its own to drive). */
+export function zoomKindOf(tab: ZoomTab | undefined): "text" | "paged" | null {
+  if (!tab) return null;
+  if (tab.kind === "note" || tab.kind === "new-note" || tab.kind === "new-file") return "text";
+  if (tab.kind !== "file" || !tab.file) return null;
   const path = tab.file.path;
-  if (tab.mode === "hex" || tab.mode === "history") return false;
-  return !(isDocx(path) || isPdf(path) || isRichDoc(path) || isCanvas(path) || isDrawio(path) || isSvg(path) || isMermaid(path));
+  if (tab.mode === "hex" || tab.mode === "history") return null;
+  if (isPdf(path)) return "paged";
+  if (isDocx(path)) return tab.mode === "edit" ? null : "paged";
+  return isRichDoc(path) || isCanvas(path) || isDrawio(path) || isSvg(path) || isMermaid(path) ? null : "text";
 }
+
+/** Whether the document a tab shows zooms at all (see `zoomKindOf`). */
+export const isZoomableTab = (tab: ZoomTab | undefined): boolean => zoomKindOf(tab) !== null;
 
 /** Whether a zoomable tab draws its text in the Document width column, so that Fit width can fill the pane with it. Code and
  *  text files and the large file view fill the pane already. */
 export function hasTextColumn(tab: ZoomTab | undefined): boolean {
-  if (!tab || !isZoomableTab(tab)) return false;
+  if (zoomKindOf(tab) !== "text" || !tab) return false;
   if (tab.kind === "file") return !!tab.file && isMarkdown(tab.file.path) && tab.mode !== "bigfile";
   return tab.kind !== "new-file";
 }

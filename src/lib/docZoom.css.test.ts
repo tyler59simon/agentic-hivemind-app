@@ -24,6 +24,15 @@ describe("the document zoom in App.css", () => {
     }
   });
 
+  it("lets a PDF page wider than the area scroll sideways with its left edge reachable, and a Word page too: no centring by alignment", () => {
+    expect(decl(".pdf-pages-scroll", "overflow")).toEqual(["auto"]);
+    expect(decl(".pdf-pages-scroll", "align-items")).toEqual(["flex-start"]);
+    expect(decl(".pdf-page-card", "margin-inline")).toEqual(["auto"]);
+    expect(decl(".docx-preview-scroll", "overflow")).toEqual(["auto"]);
+    expect(decl(".docx-preview-scale", "margin")).toEqual(["0 auto"]);
+    expect(decl(".docx-preview-zoomed", "transform-origin")).toEqual(["0 0"]);
+  });
+
   it("has one rule for the zoom label, shared by the canvases and the document zoom control", () => {
     const own = rules.filter((r) => r.selectors.includes(".canvas-zoom"));
     expect(own).toHaveLength(1);
