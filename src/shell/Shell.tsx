@@ -79,7 +79,6 @@ export function Shell({ info, onSettings, onReconnect }: { info: ConnectInfo; on
       <div className="main">
         {focus && (
           <div className="focus-bar">
-            <span className="muted small">Focus mode hides the tab strip and the PDF pages list.</span>
             <button type="button" className="focus-exit" title={`Exit focus mode (Esc or ${exitKeys})`} onClick={() => useLayout.getState().setFocusMode(false)}>
               <Minimize2 size="1.1em" aria-hidden />Exit focus mode
             </button>

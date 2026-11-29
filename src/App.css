@@ -2170,7 +2170,7 @@ button.owner-chip { cursor: pointer; }
 .shell.focus > .sidebar, .shell.focus .topbar, .shell.focus .notebooks, .shell.focus .note-rail, .shell.focus .note-tabs, .shell.focus > .splitter, .shell.focus .notes-page > .splitter, .shell.focus .notes-area > .splitter { display: none; }
 .shell.focus .main { grid-template-rows: auto minmax(0, 1fr); }
 .shell.focus .notes-page, .shell.focus .notes-area { grid-template-columns: minmax(0, 1fr); }
-.focus-bar { display: flex; justify-content: flex-end; align-items: center; gap: var(--sp-16); padding: var(--sp-4) var(--sp-16); background: var(--bg-topbar); border-bottom: 1px solid var(--border); }
+.focus-bar { display: flex; justify-content: flex-end; padding: var(--sp-4) var(--sp-16); background: var(--bg-topbar); border-bottom: 1px solid var(--border); }
 .focus-exit { display: inline-flex; align-items: center; gap: var(--sp-8); }
 
 /* ---- Keyboard focus (DESK-4, DESK-6, DESK-10) ---- */
