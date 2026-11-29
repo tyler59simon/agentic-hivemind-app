@@ -2,6 +2,7 @@
 import type { Mode } from "../workspace/store";
 import { TYPE_CHOICES, TYPE_DEFAULTS, type TypeKey, type TypeValue } from "./fonts";
 import type { ThemeChoice } from "./theme";
+import type { DocZoomDefault } from "./docZoom";
 import type { PaperDefault } from "./paper";
 
 const get = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -10,7 +11,7 @@ const set = (key: string, value: string) => { try { localStorage.setItem(key, va
 /** What each appearance setting is when nothing was chosen (DESK-11): the getters below fall back to it, and so does a
  *  refused save when the settings file holds nothing for the key (lib/appearance). */
 export const APPEARANCE_DEFAULTS = {
-  theme: "purple" as ThemeChoice, document_background: "theme" as PaperDefault, document_size: 1, default_mode: "reading" as Mode, spellcheck: true,
+  theme: "purple" as ThemeChoice, document_background: "theme" as PaperDefault, document_size: 1, document_zoom: 1 as DocZoomDefault, default_mode: "reading" as Mode, spellcheck: true,
   ...TYPE_DEFAULTS,
 };
 
@@ -63,4 +64,12 @@ export const prefs = {
   /** The document text size multiple; 1 when unset or not a number. */
   docSize: (): number => { const n = Number(get("hivemind.documentSize")); return Number.isFinite(n) && n > 0 ? n : APPEARANCE_DEFAULTS.document_size; },
   setDocSize: (size: number) => set("hivemind.documentSize", String(size)),
+  docZoomKey: "hivemind.documentZoom",
+  /** The copy of the default document zoom: a step as a number, or "fit-width"; null when none was kept or it is not one of those. */
+  storedDocZoom: (): DocZoomDefault | null => {
+    const saved = get("hivemind.documentZoom"), n = Number(saved);
+    return saved === "fit-width" ? saved : saved !== null && Number.isFinite(n) && n > 0 ? n : null;
+  },
+  docZoom: (): DocZoomDefault => prefs.storedDocZoom() ?? APPEARANCE_DEFAULTS.document_zoom,
+  setDocZoom: (zoom: DocZoomDefault) => set("hivemind.documentZoom", String(zoom)),
 };

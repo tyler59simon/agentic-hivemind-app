@@ -1541,6 +1541,7 @@ fn settings_to_save(previous: &Settings, value: Settings) -> Result<Settings, St
     value.theme = previous.theme.clone();
     value.document_background = previous.document_background.clone();
     value.document_size = previous.document_size;
+    value.document_zoom = previous.document_zoom.clone();
     value.default_mode = previous.default_mode.clone();
     value.spellcheck = previous.spellcheck;
     value.ui_font = previous.ui_font.clone();
@@ -2315,6 +2316,13 @@ mod tests {
         assert_eq!(saved.python.as_deref(), Some("py"));
         assert_eq!((saved.theme, saved.document_background, saved.document_size, saved.default_mode, saved.spellcheck),
             (previous.theme, previous.document_background, previous.document_size, previous.default_mode, previous.spellcheck));
+    }
+
+    #[test]
+    fn a_settings_form_save_keeps_the_document_zoom_it_did_not_change() {   // DOC-ZOOM
+        let previous = Settings { document_zoom: Some(serde_json::json!("fit-width")), ..Default::default() };
+        let form = Settings { python: Some("py".into()), document_zoom: Some(serde_json::json!(2.0)), ..Default::default() };
+        assert_eq!(settings_to_save(&previous, form).unwrap().document_zoom, previous.document_zoom);
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub struct Appearance {
     pub theme: Option<String>,
     pub document_background: Option<String>,
     pub document_size: Option<f64>,
+    pub document_zoom: Option<serde_json::Value>,
     pub default_mode: Option<String>,
     pub spellcheck: Option<bool>,
     pub ui_font: Option<String>,
@@ -48,6 +49,7 @@ pub fn get(saved: &settings::Settings) -> Appearance {
         theme: saved.theme().map(String::from),
         document_background: saved.document_background().map(String::from),
         document_size: saved.document_size(),
+        document_zoom: saved.document_zoom(),
         default_mode: saved.default_mode().map(String::from),
         spellcheck: saved.spellcheck(),
         ui_font: saved.ui_font().map(String::from),
@@ -68,6 +70,7 @@ pub fn change(saved: &mut settings::Settings, key: &str, value: &serde_json::Val
         "default_mode" => saved.default_mode = Some(text(settings::valid_default_mode)?),
         "spellcheck" => saved.spellcheck = Some(value.as_bool().ok_or_else(|| format!("{key}: {value} is not a known value"))?),
         "document_size" => saved.document_size = Some(value.as_f64().filter(|v| settings::valid_doc_size(*v)).ok_or_else(|| format!("{key}: {value} is not a known value"))?),
+        "document_zoom" => saved.document_zoom = Some(Some(value).filter(|v| settings::valid_doc_zoom(v)).cloned().ok_or_else(|| format!("{key}: {value} is not a known value"))?),
         "ui_font" => saved.ui_font = Some(text(settings::valid_ui_font)?),
         "doc_font" => saved.doc_font = Some(text(settings::valid_doc_font)?),
         "mono_font" => saved.mono_font = Some(text(settings::valid_mono_font)?),
@@ -86,6 +89,7 @@ fn is_set(saved: &settings::Settings, key: &str) -> Result<bool, String> {
         "theme" => Ok(now.theme.is_some()),
         "document_background" => Ok(now.document_background.is_some()),
         "document_size" => Ok(now.document_size.is_some()),
+        "document_zoom" => Ok(now.document_zoom.is_some()),
         "default_mode" => Ok(now.default_mode.is_some()),
         "spellcheck" => Ok(now.spellcheck.is_some()),
         "ui_font" => Ok(now.ui_font.is_some()),
@@ -145,6 +149,27 @@ mod tests {
     }
 
     #[test]
+    fn change_keeps_a_known_document_zoom_and_refuses_the_rest() {   // DOC-ZOOM
+        let mut saved = settings::Settings::default();
+        change(&mut saved, "document_zoom", &json!(1.5)).unwrap();
+        assert_eq!(get(&saved).document_zoom, Some(json!(1.5)));
+        change(&mut saved, "document_zoom", &json!("fit-width")).unwrap();
+        assert_eq!(get(&saved).document_zoom, Some(json!("fit-width")));
+        let before = saved.clone();
+        for value in [json!(0.8), json!(4), json!("fit-page"), json!("1"), json!(null), json!(true)] {
+            assert!(change(&mut saved, "document_zoom", &value).is_err(), "{value}");
+        }
+        assert_eq!(saved, before);
+        // An init never replaces a value that is set, and writes one that is not.
+        assert!(write(&mut saved, "document_zoom", &json!(2), true).unwrap().is_none());
+        assert!(write(&mut settings::Settings::default(), "document_zoom", &json!(2), true).unwrap().is_some());
+        // A saved value that is not a known one counts as unset.
+        saved.document_zoom = Some(json!(0.8));
+        assert!(write(&mut saved, "document_zoom", &json!(2), true).unwrap().is_some());
+        assert_eq!(saved.document_zoom(), Some(json!(2)));
+    }
+
+    #[test]
     fn change_keeps_known_typography_values_and_refuses_the_rest() {   // DESK-TYPE
         let mut saved = settings::Settings::default();
         for (key, value) in [("ui_font", json!("segoe")), ("doc_font", json!("cambria")), ("mono_font", json!("consolas")), ("doc_line_height", json!(1.8)),
@@ -190,7 +215,7 @@ mod tests {
     #[test]
     fn get_leaves_out_unknown_saved_values() {
         let saved = settings::Settings { theme: Some("sepia".into()), document_size: Some(1.0), ..Default::default() };
-        assert_eq!(get(&saved), Appearance { theme: None, document_background: None, document_size: Some(1.0), default_mode: None, spellcheck: None,
+        assert_eq!(get(&saved), Appearance { theme: None, document_background: None, document_size: Some(1.0), document_zoom: None, default_mode: None, spellcheck: None,
             ui_font: None, doc_font: None, mono_font: None, doc_line_height: None, doc_width: None, density: None });
     }
 

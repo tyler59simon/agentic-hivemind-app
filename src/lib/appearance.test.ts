@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const fake = vi.hoisted(() => {
   const KNOWN: Record<string, unknown[]> = {
     theme: ["purple", "emerald", "emerald-light", "system"], document_background: ["theme", "white"],
-    document_size: [0.9, 1, 1.1, 1.25, 1.5], default_mode: ["reading", "live", "source"], spellcheck: [true, false],
+    document_size: [0.9, 1, 1.1, 1.25, 1.5], document_zoom: [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, "fit-width"], default_mode: ["reading", "live", "source"], spellcheck: [true, false],
     ui_font: ["jakarta", "segoe", "system"], doc_font: ["jakarta", "segoe", "system", "georgia", "cambria"], mono_font: ["jetbrains", "cascadia", "consolas"],
     doc_line_height: [1.4, 1.6, 1.8], doc_width: ["narrow", "normal", "wide", "full"], density: ["comfortable", "compact"],
   };
@@ -74,15 +74,15 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTheme: 
 /** A new window: its own copy of every module, as the main and the capture window each have, with the same localStorage. */
 async function openWindow() {
   vi.resetModules();
-  const [appearance, theme, paper, docSize, spell, type, prefs, toast] = await Promise.all([
-    import("./appearance"), import("./theme"), import("./paper"), import("./docSize"), import("./spellcheck"), import("./typography"), import("./prefs"), import("../ui/toast"),
+  const [appearance, theme, paper, docSize, docZoom, spell, type, prefs, toast] = await Promise.all([
+    import("./appearance"), import("./theme"), import("./paper"), import("./docSize"), import("./docZoom"), import("./spellcheck"), import("./typography"), import("./prefs"), import("../ui/toast"),
   ]);
-  return { appearance, theme, paper, docSize, spell, type, prefs, toasts: () => toast.useToasts.getState().items };
+  return { appearance, theme, paper, docSize, docZoom, spell, type, prefs, toasts: () => toast.useToasts.getState().items };
 }
 type Win = Awaited<ReturnType<typeof openWindow>>;
 
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
-const start = (w: Win) => { w.theme.initTheme(); w.paper.initPaperDefault(); w.docSize.initDocSize(); w.appearance.initDefaultMode(); w.spell.initSpellcheck(); w.type.initTypography(); };
+const start = (w: Win) => { w.theme.initTheme(); w.paper.initPaperDefault(); w.docSize.initDocSize(); w.docZoom.initDocZoomDefault(); w.appearance.initDefaultMode(); w.spell.initSpellcheck(); w.type.initTypography(); };
 const startAndWait = async (w: Win) => { start(w); await flush(); };
 const state = (w: Win) => [w.theme.currentThemeChoice(), w.paper.paperDefault()];
 const docSizeVar = () => document.documentElement.style.getPropertyValue("--doc-size");
@@ -110,6 +110,22 @@ describe("start", () => {
     await startAndWait(await openWindow());
     expect(fake.file).toEqual({ theme: "emerald", document_background: "white", document_size: 1.25, default_mode: "live" });
     expect(fake.writes.map((w) => w.cmd)).toEqual(Array(4).fill("appearance_init"));
+  });
+
+  it("moves a default document zoom only the copy has into the settings file, and applies the file's value (DOC-ZOOM)", async () => {
+    localStorage.setItem("hivemind.documentZoom", "fit-width");
+    const w = await openWindow();
+    await startAndWait(w);
+    expect(fake.file).toEqual({ document_zoom: "fit-width" });
+    expect(w.docZoom.docZoomDefault()).toBe("fit-width");
+    fake.reset();
+    fake.file = { document_zoom: 1.5 };
+    localStorage.setItem("hivemind.documentZoom", "fit-width");
+    const next = await openWindow();
+    await startAndWait(next);
+    expect(next.docZoom.docZoomDefault()).toBe(1.5);
+    expect(next.prefs.prefs.docZoom()).toBe(1.5);
+    expect(fake.writes).toEqual([]);
   });
 
   it("sends nothing for a value that was never set anywhere", async () => {
@@ -208,6 +224,20 @@ describe("a change in any window", () => {
     expect(fake.writes).toEqual([]);
   });
 
+  it("reaches the other window for the default document zoom, and refuses an unknown one (DOC-ZOOM)", async () => {
+    const [main, capture] = [await openWindow(), await openWindow()];
+    await startAndWait(capture);
+    main.docZoom.applyDocZoomDefault(2);
+    await flush();
+    expect(fake.file).toEqual({ document_zoom: 2 });
+    expect(capture.docZoom.docZoomDefault()).toBe(2);
+    expect(capture.prefs.prefs.docZoom()).toBe(2);
+    fake.externalSet({ document_zoom: "fit-width" });
+    await flush();
+    expect(capture.docZoom.docZoomDefault()).toBe("fit-width");
+    expect(fake.writes.map((x) => x.key)).toEqual(["document_zoom"]);
+  });
+
   it("leaves a setting alone when the event has no value for it", async () => {
     const w = await openWindow();
     await startAndWait(w);
@@ -269,20 +299,22 @@ describe("a change the file refuses (C5)", () => {
     w.spell.setSpellcheck(false);
     w.theme.applyTheme("emerald");
     w.docSize.applyDocSize(1.5);
+    w.docZoom.applyDocZoomDefault(2);
     w.appearance.setDefaultMode("source");
     w.paper.applyPaperDefault("white");
     await flush();
     expect(w.spell.spellcheck()).toBe(true);
     expect(w.theme.currentThemeChoice()).toBe("purple");
     expect(docSizeVar()).toBe("1");
+    expect(w.docZoom.docZoomDefault()).toBe(1);
     expect(w.appearance.defaultMode()).toBe("reading");
     expect(w.paper.paperDefault()).toBe("theme");
-    expect(["hivemind.spellcheck", "hivemind.theme", "hivemind.documentSize", "hivemind.defaultMode", "hivemind.documentBackground"]
-      .map((k) => localStorage.getItem(k))).toEqual([null, null, null, null, null]);
-    expect(w.toasts()).toHaveLength(5);
+    expect(["hivemind.spellcheck", "hivemind.theme", "hivemind.documentSize", "hivemind.documentZoom", "hivemind.defaultMode", "hivemind.documentBackground"]
+      .map((k) => localStorage.getItem(k))).toEqual([null, null, null, null, null, null]);
+    expect(w.toasts()).toHaveLength(5);   // the toast list keeps the last five, one for each of the six refused saves
     // What a refused save falls back to is what the first paint shows with no copy (Codex re-review F5).
     const { prefs, APPEARANCE_DEFAULTS } = w.prefs;
-    expect({ theme: prefs.theme(), document_background: prefs.paper(), document_size: prefs.docSize(), default_mode: prefs.defaultMode(), spellcheck: prefs.spellcheck(),
+    expect({ theme: prefs.theme(), document_background: prefs.paper(), document_size: prefs.docSize(), document_zoom: prefs.docZoom(), default_mode: prefs.defaultMode(), spellcheck: prefs.spellcheck(),
       ...Object.fromEntries(Object.keys(prefs.typeKeys).map((k) => [k, prefs.typeValue(k as keyof typeof prefs.typeKeys)])) }).toEqual(APPEARANCE_DEFAULTS);
   });
 

@@ -90,6 +90,7 @@ const { useApp } = await import("../store");
 const docs = await import("./store");
 const { retargetAll, startDocumentSync } = await import("./sync");
 const { draftKeyOf } = await import("./keys");
+const { useDocZooms } = await import("../lib/docZoom");
 const { forgetMoved } = await import("../lib/drafts");
 type FileRef = { notebook: string; path: string };
 
@@ -180,6 +181,13 @@ describe("documents store", () => {
     expect(state("Archive/Projects/A.md")).toMatchObject({ status: "dirty", text: "edited" });
     expect(state("Projects/A.md")).toBeUndefined();
     expect(ws().dirty[ws().panes[0].tabs[0].id]).toBe(true);
+  });
+
+  it("a move carries the zoom of each document under it, open or not (DOC-ZOOM)", () => {
+    useDocZooms.setState({ zooms: { "file:nb-1:Projects/A.md": 1.5, "file:nb-1:Projects/sub/B.md": "fit-width", "file:nb-2:Projects/A.md": 2 } });
+    retargetAll("nb-1", "Projects", "Archive/Projects");
+    expect(useDocZooms.getState().zooms).toEqual({ "file:nb-1:Archive/Projects/A.md": 1.5, "file:nb-1:Archive/Projects/sub/B.md": "fit-width", "file:nb-2:Projects/A.md": 2 });
+    useDocZooms.setState({ zooms: {} });
   });
 
   it("closing the last tab lets the document go; a clean outside change follows", async () => {

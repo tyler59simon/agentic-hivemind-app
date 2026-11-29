@@ -417,6 +417,7 @@ fn settings_summary(s: &Settings) -> String {
         ("theme", text(s.theme())),
         ("document_background", text(s.document_background())),
         ("document_size", number(s.document_size())),
+        ("document_zoom", s.document_zoom().map_or("default".to_string(), |v| v.as_str().map_or_else(|| v.to_string(), String::from))),
         ("default_mode", text(s.default_mode())),
         ("spellcheck", s.spellcheck().map_or("default".to_string(), |v| v.to_string())),
         ("ui_font", text(s.ui_font())),

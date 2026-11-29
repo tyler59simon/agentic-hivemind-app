@@ -1,4 +1,4 @@
-// Appearance settings in the settings file (DESK-11): theme, document background, document text size, the default note
+// Appearance settings in the settings file (DESK-11): theme, document background, document text size, the default document zoom (DOC-ZOOM), the default note
 // mode, the spelling check (DESK-8) and the fonts, document line height and width and density (DESK-TYPE). Rust keeps them (`appearance_get`, `appearance_set`) and tells every window with
 // `appearance`. localStorage holds a copy only so the first paint needs no round trip: after start the file wins, and a
 // value only the copy has (kept before the settings file held it) is sent to the file once. To add a setting: a field in
@@ -9,6 +9,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { toast } from "../ui/toast";
 import type { Mode } from "../workspace/store";
+import type { DocZoomDefault } from "./docZoom";
 import type { Density, DocFont, DocWidth, LineHeight, MonoFont, UiFont } from "./fonts";
 import { inTauri } from "./native";
 import type { PaperDefault } from "./paper";
@@ -19,6 +20,7 @@ export interface Appearance {
   theme: ThemeChoice | null;
   document_background: PaperDefault | null;
   document_size: number | null;
+  document_zoom: DocZoomDefault | null;
   default_mode: Mode | null;
   spellcheck: boolean | null;
   ui_font: UiFont | null;
@@ -37,11 +39,11 @@ const changed = (key: AppearanceKey) => { changes[key] = (changes[key] ?? 0) + 1
 // What shows each key in this window, so a refused save can put back what the file holds.
 const applies = new Map<AppearanceKey, (value: never) => void>();
 const NAMES: Record<AppearanceKey, string> = {
-  theme: "theme", document_background: "document background", document_size: "document text size", default_mode: "default note mode", spellcheck: "spelling check",
+  theme: "theme", document_background: "document background", document_size: "document text size", document_zoom: "default document zoom", default_mode: "default note mode", spellcheck: "spelling check",
   ui_font: "interface font", doc_font: "document font", mono_font: "code font", doc_line_height: "document line height", doc_width: "document width", density: "density",
 };
 const COPIES: Record<AppearanceKey, string> = {
-  theme: prefs.themeKey, document_background: prefs.paperKey, document_size: prefs.docSizeKey, default_mode: prefs.defaultModeKey, spellcheck: prefs.spellcheckKey,
+  theme: prefs.themeKey, document_background: prefs.paperKey, document_size: prefs.docSizeKey, document_zoom: prefs.docZoomKey, default_mode: prefs.defaultModeKey, spellcheck: prefs.spellcheckKey,
   ...prefs.typeKeys,
 };
 

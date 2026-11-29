@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { setDefaultMode, useDefaultMode } from "../../lib/appearance";
 import { setSpellcheck, useSpellcheck } from "../../lib/spellcheck";
 import { applyDocSize, DOC_SIZES, useDocSize } from "../../lib/docSize";
+import { applyDocZoomDefault, DOC_ZOOM_DEFAULTS, useDocZoomDefault } from "../../lib/docZoom";
 import { TYPE_CHOICES, type TypeKey } from "../../lib/fonts";
 import { isMac } from "../../lib/platform";
 import { applyType, useType } from "../../lib/typography";
@@ -53,6 +54,7 @@ export function SettingsForm({ onSaved }: { onSaved: () => void }) {
   const theme = useThemeChoice();
   const zoom = useZoom();
   const docSize = useDocSize();
+  const docZoom = useDocZoomDefault();
   const paper = usePaperDefault();
   const spelling = useSpellcheck();
   const sections = useAvailableSections().filter((s) => s.page !== "home");
@@ -205,6 +207,12 @@ export function SettingsForm({ onSaved }: { onSaved: () => void }) {
           {DOC_SIZES.map((s) => <option key={s.value} value={String(s.value)}>{s.label}</option>)}
         </select>
       </label>
+      <label className="field">
+        <span>Default document zoom</span>
+        <select value={String(docZoom)} onChange={(e) => applyDocZoomDefault(e.target.value === "fit-width" ? "fit-width" : Number(e.target.value))}>
+          {DOC_ZOOM_DEFAULTS.map((z) => <option key={z.value} value={String(z.value)}>{z.label}</option>)}
+        </select>
+      </label>
       <TypeField name="density" label="Density" />
       <TypeField name="ui_font" label="Interface font" />
       <TypeField name="doc_font" label="Document font" />
@@ -223,7 +231,7 @@ export function SettingsForm({ onSaved }: { onSaved: () => void }) {
           {PAPER_DEFAULTS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
         </select>
       </label>
-      <p className="muted small">The zoom, the density, the fonts, the document text size, line height and width, the theme and the document background change at once and are kept in the settings file; they do not need Save. White shows documents as dark text on white paper while the rest of Hivemind keeps its theme. A document's page menu can switch that one tab. The document width is the reading column of a note; a page document keeps its own width. Compact density tightens the spacing of the whole interface, not the text.</p>
+      <p className="muted small">The zoom, the density, the fonts, the document text size, the default document zoom, line height and width, the theme and the document background change at once and are kept in the settings file; they do not need Save. White shows documents as dark text on white paper while the rest of Hivemind keeps its theme. A document's page menu can switch that one tab. The document width is the reading column of a note; a page document keeps its own width. The default document zoom is what a document opens at the first time; after that each document keeps its own zoom. Compact density tightens the spacing of the whole interface, not the text.</p>
 
       <h2>Sidebar</h2>
       {sections.map((s) => (

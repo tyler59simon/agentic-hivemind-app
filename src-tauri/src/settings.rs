@@ -73,6 +73,10 @@ pub struct Settings {
     /// Document text size multiple, one of `DOC_SIZES`. Changed only by `appearance_set`.
     #[serde(default, deserialize_with = "lenient")]
     pub document_size: Option<f64>,
+    /// Zoom a document opens at until it gets its own (DOC-ZOOM): a number from `DOC_ZOOMS` or "fit-width", so a JSON value.
+    /// Changed only by `appearance_set`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub document_zoom: Option<serde_json::Value>,
     /// How a note opens, one of `DEFAULT_MODES`. Changed only by `appearance_set`.
     #[serde(default, deserialize_with = "lenient")]
     pub default_mode: Option<String>,
@@ -166,6 +170,10 @@ impl Settings {
 
     pub fn document_size(&self) -> Option<f64> {
         self.document_size.filter(|v| valid_doc_size(*v))
+    }
+
+    pub fn document_zoom(&self) -> Option<serde_json::Value> {
+        self.document_zoom.clone().filter(valid_doc_zoom)
     }
 
     pub fn default_mode(&self) -> Option<&str> {
@@ -271,11 +279,12 @@ pub fn clamp_zoom(zoom: f64) -> f64 {
     if zoom.is_finite() { zoom.clamp(ZOOM_MIN, ZOOM_MAX) } else { 1.0 }
 }
 
-/// The values the appearance settings may have (DESK-11). Keep in step with src/lib/theme.ts, paper.ts, docSize.ts, typography.ts
+/// The values the appearance settings may have (DESK-11). Keep in step with src/lib/theme.ts, paper.ts, docSize.ts, docZoom.ts, typography.ts
 /// and the "Open notes in" choice in src/features/settings/SettingsForm.tsx.
 pub const THEMES: [&str; 4] = ["purple", "emerald", "emerald-light", "system"];
 pub const PAPERS: [&str; 2] = ["theme", "white"];
 pub const DOC_SIZES: [f64; 5] = [0.9, 1.0, 1.1, 1.25, 1.5];
+pub const DOC_ZOOMS: [f64; 12] = [0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 pub const DEFAULT_MODES: [&str; 3] = ["reading", "live", "source"];
 
 pub const UI_FONTS: [&str; 3] = ["jakarta", "segoe", "system"];
@@ -288,6 +297,10 @@ pub const DENSITIES: [&str; 2] = ["comfortable", "compact"];
 pub fn valid_theme(value: &str) -> bool { THEMES.contains(&value) }
 pub fn valid_paper(value: &str) -> bool { PAPERS.contains(&value) }
 pub fn valid_doc_size(value: f64) -> bool { DOC_SIZES.contains(&value) }
+/// A zoom step as a number, or the text "fit-width" (Fit page needs pages, so it is not a default for every document).
+pub fn valid_doc_zoom(value: &serde_json::Value) -> bool {
+    value.as_f64().map_or_else(|| value.as_str() == Some("fit-width"), |v| DOC_ZOOMS.contains(&v))
+}
 pub fn valid_default_mode(value: &str) -> bool { DEFAULT_MODES.contains(&value) }
 pub fn valid_ui_font(value: &str) -> bool { UI_FONTS.contains(&value) }
 pub fn valid_doc_font(value: &str) -> bool { DOC_FONTS.contains(&value) }
@@ -406,6 +419,26 @@ mod tests {
         let good: Settings = serde_json::from_str(r#"{"theme": "emerald", "document_background": "white", "document_size": 1.25, "default_mode": "source", "spellcheck": false}"#).unwrap();
         assert_eq!((good.theme(), good.document_background(), good.document_size(), good.default_mode(), good.spellcheck()), (Some("emerald"), Some("white"), Some(1.25), Some("source"), Some(false)));
         assert_eq!(Settings::default().spellcheck(), None);
+    }
+
+    #[test]
+    fn document_zoom_is_a_step_or_fit_width() {   // DOC-ZOOM
+        use serde_json::json;
+        for step in DOC_ZOOMS { assert!(valid_doc_zoom(&json!(step)), "{step}"); }
+        assert!(valid_doc_zoom(&json!("fit-width")) && valid_doc_zoom(&json!(1)) && valid_doc_zoom(&json!(0.67)));
+        for bad in [json!(0.8), json!(0), json!(3.5), json!(-1), json!("fit-page"), json!("1"), json!("Fit-width"), json!(null), json!(true), json!([1])] {
+            assert!(!valid_doc_zoom(&bad), "{bad}");
+        }
+        assert_eq!(Settings::default().document_zoom(), None);
+        let good: Settings = serde_json::from_str(r#"{"document_zoom": 1.5}"#).unwrap();
+        assert_eq!(good.document_zoom(), Some(json!(1.5)));
+        let fit: Settings = serde_json::from_str(r#"{"document_zoom": "fit-width"}"#).unwrap();
+        assert_eq!(fit.document_zoom(), Some(json!("fit-width")));
+        // An unknown value reads as unset, and a value of the wrong type does not fail the file.
+        let unknown: Settings = serde_json::from_str(r#"{"python": "py", "document_zoom": 4}"#).unwrap();
+        assert_eq!((unknown.python.as_deref(), unknown.document_zoom()), (Some("py"), None));
+        let wrong: Settings = serde_json::from_str(r#"{"python": "py", "document_zoom": {"a": 1}}"#).unwrap();
+        assert_eq!((wrong.python.as_deref(), wrong.document_zoom()), (Some("py"), None));
     }
 
     #[test]

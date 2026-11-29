@@ -5,6 +5,7 @@ import { movedPath } from "./keys";
 import { isDocx, isPdf, type FilesChanged } from "../lib/notebooks";
 import { docxKey, isDocxDirty, refreshDocxOnDisk, releaseDocx, retargetDocx, useDocxStore } from "../features/docx/store";
 import { isPdfDirty, pdfKey, refreshPdfOnDisk, releasePdf, retargetPdf, usePdfStore } from "../features/pdf/store";
+import { docZoomMoved } from "../lib/docZoom";
 import { useWorkspace } from "../workspace/store";
 import { toast } from "../ui/toast";
 import { keyOf, onReleaseRefused, refresh, release, retarget, useDocuments } from "./store";
@@ -104,6 +105,7 @@ export function retargetAll(notebook: string, from: string, to: string) {
     retargetDocx(notebook, from, to);
     retargetPdf(notebook, from, to);
     useWorkspace.getState().retargetFile(notebook, from, to);
+    docZoomMoved(notebook, from, to);   // also for files no tab shows: they keep their zoom for when they are opened again
   } finally {
     paused = false;
   }
