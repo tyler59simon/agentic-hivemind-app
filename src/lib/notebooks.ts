@@ -86,6 +86,15 @@ export const vaultQuery = (id: string) => ({ queryKey: ["vault-info", id], query
 export const isMarkdown = (path: string) => /\.(md|markdown)$/i.test(path);
 export const fileName = (path: string) => path.split("/").pop() ?? path;
 export const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+/** `path` read from `folder`, with its `.` and `..` parts resolved; null when it climbs above the notebook's root. */
+export function fromFolder(path: string, folder: string): string | null {
+  const parts = folder ? folder.split("/") : [];
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") { if (!parts.pop()) return null; } else parts.push(part);
+  }
+  return parts.join("/");
+}
 /** A rich page (NS-3C): a JSON file of folder notebooks, edited in its own editor with no modes. */
 export const isRichDoc = (path: string) => /\.hmdoc$/i.test(path);
 /** A canvas board (NS-7C): a JSON Canvas file, drawn as a board with its own editor and shown as source on request. */

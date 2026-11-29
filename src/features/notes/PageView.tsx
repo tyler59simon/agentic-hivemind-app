@@ -6,12 +6,12 @@ import { MathView } from "../../ui/Math";
 import { Mermaid, mermaidSource } from "../../ui/Mermaid";
 import { useWorkspace } from "../../workspace/store";
 import type { EmbedPage } from "../editor/rich/context";
-import { section, splitSize } from "../editor/rich/parse";
+import { relativePath, section, splitSize } from "../editor/rich/parse";
 import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, WIKI_PICTURE } from "../editor/rich/reading";
 import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
-import { findFile, pictureUrl } from "./pictures";
+import { findFile, linkedFile, pictureUrl } from "./pictures";
 import { QueryBlock } from "./QueryView";
-import { folderOf } from "../../lib/notebooks";
+import { folderOf, isMarkdown } from "../../lib/notebooks";
 import { scrollBehavior } from "../../lib/motion";
 import { webImageNote } from "../../lib/webImage";
 
@@ -87,7 +87,12 @@ export function PageView({ text, tabId, onLink, pictures, embed, nested, eager }
       return <a href={href} onClick={(e) => {
         e.preventDefault();
         if (!href) return;
-        if (/^https?:/i.test(href)) openUrl(href).catch(() => undefined);
+        if (/^https?:/i.test(href)) { openUrl(href).catch(() => undefined); return; }
+        // A Markdown link to a page of the notebook (a vault's `[Q1](Plans/Q1.md)`) opens it, found as pictures are: from this
+        // page's folder, then the root, then by its name. It goes to `onLink` as a path from this page's folder, which names it
+        // and nothing else.
+        const page = files?.length ? linkedFile(href, folder, files) : null;
+        if (page && isMarkdown(page) && files!.includes(page)) onLink(`./${relativePath(folder, page)}`, e.ctrlKey || e.metaKey);
       }}>{children}</a>;
     };
     return {
@@ -97,9 +102,9 @@ export function PageView({ text, tabId, onLink, pictures, embed, nested, eager }
         const { text: label, width, height } = splitSize(alt ?? "");
         let url: string | null;
         if (raw?.startsWith(WIKI_PICTURE)) {
-          const found = findFile(decodeURIComponent(raw.slice(WIKI_PICTURE.length)), pictures?.files ?? []);
+          const found = findFile(decodeURIComponent(raw.slice(WIKI_PICTURE.length)), pictures?.files ?? [], pictures?.folder ?? "");
           url = found ? pictureUrl(found, pictures?.base, "") : null;
-        } else url = pictureUrl(raw, pictures?.base, pictures?.folder ?? "");
+        } else url = pictureUrl(raw, pictures?.base, pictures?.folder ?? "", pictures?.files);
         return url
           ? <img src={url} alt={label} loading={eager ? "eager" : "lazy"} width={width} height={height} />
           : <span className="muted" title={raw}>[{label || "image"}]{webImageNote(raw) ? ` ${webImageNote(raw)}` : ""}</span>;

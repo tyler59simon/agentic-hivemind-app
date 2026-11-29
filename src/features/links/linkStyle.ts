@@ -26,6 +26,7 @@ export function linkTo(style: LinkStyle | null, path: string, from: string, file
   const shown = style.format === "absolute" ? path
     : style.format === "relative" ? relativePath(folderOf(from), path)
     : files.some((f) => low(f) !== low(path) && nameOf(f) === nameOf(path)) ? path : fileName(path);
-  if (style.markdown) return attachmentLink(shown, fileName(path).replace(PAGE, ""));
+  // `[ ] | # ^` end or split a wiki link, so a name holding one is written as the Markdown link, which escapes them.
+  if (style.markdown || /[[\]|#^]/.test(shown)) return attachmentLink(shown, fileName(path).replace(PAGE, ""));
   return `${isPicture(path) ? "!" : ""}[[${shown.replace(PAGE, "")}]]`;
 }

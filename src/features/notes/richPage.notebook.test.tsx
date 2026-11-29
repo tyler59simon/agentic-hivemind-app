@@ -14,6 +14,7 @@ vi.mock("../../lib/notebooks", async (original) => ({ ...(await original<typeof 
 
 import type { RichContext } from "../editor/rich/context";
 import { attachBytes } from "../../documents/io";
+import { openPage } from "./actions";
 import { useRichPage, type RichPage } from "./richPage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -87,5 +88,25 @@ describe("the link to a pasted picture", () => {
     expect(await (await richFor({ ...page, linkStyle: { markdown: false, format: "shortest" } })).attach!(bytes, "shot.png")).toBe("![[shot.png]]");
     expect(await (await richFor({ ...page, linkStyle: { markdown: false, format: "absolute" } })).attach!(bytes, "shot.png")).toBe("![[assets/shot.png]]");
     expect(await (await richFor({ ...page, linkStyle: { markdown: true, format: "relative" } })).attach!(bytes, "shot.png")).toBe("![shot.png](../assets/shot.png)");
+  });
+});
+
+// NS-9A: pictures and Ctrl+click in Live read a Markdown link path as the reading view does: page folder, root, unique name.
+describe("Markdown link paths in Live", () => {
+  const page = { ref: { notebook: "nb-1", path: "Plans/A.md" }, files: ["Plans/A.md", "Plans/B.md", "Elsewhere/Q1.md", "assets/shot.png"] };
+
+  it("load a picture written with its path from the root or its bare name", async () => {
+    const rich = await richFor(page);
+    expect(rich.pictureUrl("assets/shot.png", false)).toBe("http://hmfile.localhost/g1/assets/shot.png");
+    expect(rich.pictureUrl("shot.png", false)).toBe("http://hmfile.localhost/g1/assets/shot.png");
+    expect(rich.pictureUrl("../assets/shot.png", true)).toBe("http://hmfile.localhost/g1/assets/shot.png");
+    expect(rich.pictureUrl("../../assets/shot.png", true)).toBeNull();
+  });
+
+  it("open a page by the same reading", async () => {
+    const rich = await richFor(page);
+    rich.openHref("Elsewhere/Q1.md", false);
+    rich.openHref("B.md", true);
+    expect(vi.mocked(openPage).mock.calls).toEqual([[{ notebook: "nb-1", path: "Elsewhere/Q1.md" }, { split: false }], [{ notebook: "nb-1", path: "Plans/B.md" }, { split: true }]]);
   });
 });

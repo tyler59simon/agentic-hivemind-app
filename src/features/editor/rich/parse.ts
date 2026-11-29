@@ -159,5 +159,5 @@ export function relativePath(folder: string, path: string): string {
 export function attachmentLink(path: string, name: string): string {
   // Parentheses too: Markdown ends a link's destination at the first `)` (Codex review of 398b956, P2).
   const url = path.split("/").map((p) => encodeURIComponent(p).replace(/\(/g, "%28").replace(/\)/g, "%29")).join("/");
-  return `${isPicture(path) ? "!" : ""}[${name.replace(/[[\]]/g, "")}](${url})`;
+  return `${isPicture(url) ? "!" : ""}[${name.replace(/[[\]]/g, "")}](${url})`;
 }

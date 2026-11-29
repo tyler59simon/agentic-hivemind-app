@@ -2,12 +2,14 @@
 // folder and served by `hmfile` under the page's grant. Anything else does not load and the alt text shows instead: a web
 // picture (REG-30, `src/lib/webImage.ts`), a `file:` URL, a Windows path, or a path that climbs out of the grant's folder.
 
+import { fromFolder } from "../../lib/notebooks";
+
 /** The URL to load `src` from, or null when it must not load. `base` is the grant's URL prefix (ending in `/`), and
  *  `folder` the page's folder relative to the grant's root ("" for its top level). */
-export function pictureUrl(src: string | undefined, base: string | undefined, folder: string): string | null {
+export function pictureUrl(src: string | undefined, base: string | undefined, folder: string, files?: string[]): string | null {
   if (!src) return null;
   if (!base) return null;
-  const path = relativeTarget(src, folder);
+  const path = files ? linkedFile(src, folder, files) : relativeTarget(src, folder);
   return path === null ? null : base + path.split("/").map(encodeURIComponent).join("/");
 }
 
@@ -34,9 +36,30 @@ export function relativeTarget(src: string, folder: string): string | null {
 
 const low = (s: string) => s.toLowerCase();
 
-/** The file `![[name]]` names: the path itself, or else the file of that name in the shallowest folder. */
-export function findFile(name: string, files: string[]): string | null {
-  const want = low(name.replace(/\\/g, "/").replace(/^\/+/, ""));
+/** The file a Markdown link or picture path names, in the order Obsidian reads one: from the page's folder, then (when no
+ *  such file is listed) from the notebook's root, then the only file whose name or path end is that. Without a match, or
+ *  with no file list, it is the page-relative path. Nothing outside the root, as `relativeTarget`. */
+export function linkedFile(src: string, folder: string, files: string[]): string | null {
+  const near = relativeTarget(src, folder);
+  if (!files.length) return near;
+  const listed = (path: string | null) => (path === null ? undefined : files.find((f) => low(f) === low(path)));
+  const root = folder ? relativeTarget(src, "") : near;
+  const found = listed(near) ?? listed(root);
+  if (found) return found;
+  const want = root === null ? null : low(root);
+  const hits = want === null ? [] : files.filter((f) => low(f) === want || low(f).endsWith(`/${want}`));
+  return hits.length === 1 ? hits[0] : near;
+}
+
+/** The file `![[name]]` names: the path itself, or else the file of that name in the shallowest folder. A name with `.` or `..`
+ *  parts is read from `folder`, the page's folder, and names nothing that climbs above the root. */
+export function findFile(name: string, files: string[], folder = ""): string | null {
+  const plain = name.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (/(^|\/)\.\.?(\/|$)/.test(plain)) {
+    const path = fromFolder(plain, folder);
+    return path === null ? null : files.find((f) => low(f) === low(path)) ?? null;
+  }
+  const want = low(plain);
   const exact = files.find((f) => low(f) === want);
   if (exact) return exact;
   const hits = files.filter((f) => low(f).endsWith(`/${want}`));

@@ -1,7 +1,7 @@
 // Where a `[[Page]]` link in a notebook page points, Obsidian style: an exact path, then the same folder, then anywhere
 // in the notebook (the shortest path wins). `resolveLink` (NS-4A) widens this to other notebooks and to memory notes.
 import type { FileRef } from "../../documents/keys";
-import { fileName, folderOf } from "../../lib/notebooks";
+import { fileName, folderOf, fromFolder } from "../../lib/notebooks";
 
 export type Resolved = { ref: FileRef } | { missing: string } | { ambiguous: FileRef[] };
 
@@ -34,6 +34,16 @@ export function resolvePage(target: string, from: FileRef, pages: string[]): Res
   const same = (path: string, want: string) => low(path) === low(want) || low(withoutExt(path)) === low(want);
   if (!clean) return { missing: join(here, "Untitled.md") };
   const explicit = /\.hmdoc$/i.test(clean);
+
+  // `./Page` and `../Dir/Page` (a vault's relative links) are read from this page's folder and name nothing else; one that
+  // climbs above the root names nothing, and a page made for it goes inside the root.
+  if (/(^|\/)\.\.?(\/|$)/.test(clean)) {
+    const path = fromFolder(clean, here);
+    const [hit] = path === null ? [] : withoutRichTwins(pages.filter((p) => same(p, path)), pages, explicit);
+    if (hit) return ref(hit);
+    const rel = path ?? clean.split("/").filter((p) => p && p !== "." && p !== "..").join("/");
+    return { missing: /\.[a-z0-9]{1,8}$/i.test(rel) ? rel : `${rel || "Untitled"}.md` };
+  }
 
   let hits: string[];
   if (clean.includes("/")) {

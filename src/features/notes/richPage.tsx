@@ -14,7 +14,7 @@ import { linkTo, type LinkStyle } from "../links/linkStyle";
 import { resolvePage } from "../links/resolve";
 import { openPage } from "./actions";
 import { PageView } from "./PageView";
-import { findFile, pictureUrl, relativeTarget } from "./pictures";
+import { findFile, linkedFile, pictureUrl } from "./pictures";
 
 let embeds = 0;
 
@@ -42,8 +42,8 @@ export function useRichPage(page: RichPage): RichContext {
     const checked = () => { if (!takesLink()) throw new Error("this page cannot take a link now"); };
     return {
       pictureUrl: (src, wiki) => {
-        if (!wiki) return pictureUrl(src, base, folder);
-        const found = loose ? null : findFile(src, files);
+        if (!wiki) return pictureUrl(src, base, folder, loose ? undefined : files);
+        const found = loose ? null : findFile(src, files, folder);
         // The file the notebook lists is a literal name: `100% complete.png` must not be read as an escape (R1-18).
         return found ? pictureUrl(found.split("/").map(encodeURIComponent).join("/"), base, "") : null;
       },
@@ -66,7 +66,7 @@ export function useRichPage(page: RichPage): RichContext {
       openPage: follow,
       openHref: (href, split) => {
         if (/^https?:/i.test(href) || /^mailto:/i.test(href)) { openUrl(href).catch(() => undefined); return; }
-        const path = loose ? null : relativeTarget(href, folder);
+        const path = loose ? null : linkedFile(href, folder, files);
         if (!path) { toast(`Hivemind does not open ${href} from here.`, "warn"); return; }
         if (isMarkdown(path)) { openPage({ notebook: ref.notebook, path }, { split }); return; }
         revealFile(ref.notebook, path, true).catch((e) => toast(classify(e).message, "error"));
