@@ -16,6 +16,7 @@ import { DirectDialog } from "../plans/DirectDialog";
 import { mergeTags } from "../projects/wizard";
 import { noteQuery } from "../viewer/NoteView";
 import { MarkdownEditor } from "./MarkdownEditor";
+import { registerNewNote, trackDraftWrite } from "./newNoteFlush";
 import { currentStore, noteDraftKey } from "./noteSessions";
 import { ProblemBanner } from "./NoteEditor";
 import { TagPicker } from "./PropertiesForm";
@@ -70,9 +71,16 @@ export function NewNote({ tab }: { tab: Tab }) {
   }, [f, domain, started, tab]);
   // Leaving the page within the debounce would drop the last edits: write them on unmount, unless the note was saved.
   const saved = useRef(false);
-  const flush = useRef(() => {});
-  flush.current = () => { if (started && !saved.current) putDraft({ key: draftKey(tab), domain, mine: fRef.current, savedAt: new Date().toISOString() }).catch(() => {}); };
-  useEffect(() => () => flush.current(), []);
+  const flush = useRef<() => Promise<string | null>>(async () => null);
+  flush.current = async () => {
+    if (!started || saved.current) return null;
+    try { await putDraft({ key: draftKey(tab), domain, mine: fRef.current, savedAt: new Date().toISOString() }); return null; } catch (e) { return `${f.title || "New note"}: ${String(e)}`; }
+  };
+  // A quit or a close waits for the write (newNoteFlush.ts), also the one this unmount starts.
+  useEffect(() => {
+    const forget = registerNewNote(tab.id, () => flush.current());
+    return () => { forget(); trackDraftWrite(flush.current()); };
+  }, [tab.id]);
 
   const changeType = (type: NoteType) => {
     // Swap the starting template only if the body is still untouched.

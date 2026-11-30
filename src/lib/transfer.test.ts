@@ -163,6 +163,28 @@ describe("moving a tab out", () => {
     expect(ws().panes[0].tabs).toHaveLength(3);
   });
 
+  // A07: a new note holding only a domain, a type or tags counts as clean, and the target would lose them.
+  it("refuses a new note, whether it looks clean or not", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "w", kind: "new-note" as const }], active: "w" }], focused: "p0", dirty: {} });
+    const sent = await t.sendTabs(["w"], "doc-1");
+    expect(sent).toEqual({ ok: false, error: "Save this note first: new notes cannot move yet." });
+    expect(toasts()).toEqual(["Save this note first: new notes cannot move yet."]);
+    expect(cmds()).not.toContain("transfer_put");
+    expect(ws().panes[0].tabs).toHaveLength(1);
+  });
+
+  it("waits while a tab is moving", async () => {
+    let released = false;
+    t.useMoving.getState().set(["a"], true);
+    const waited = t.whenNothingMoves().then(() => { released = true; });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(released).toBe(false);
+    t.useMoving.getState().set(["a"], false);
+    await waited;
+    expect(released).toBe(true);
+    await t.whenNothingMoves();
+  });
+
   it("refuses a tab that is already moving", async () => {
     t.useMoving.getState().set(["a"], true);
     expect((await t.sendTabs(["a"], "doc-1", { quiet: true })).ok).toBe(false);
@@ -194,10 +216,11 @@ describe("moving a tab out", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("folds the clean tabs of a window back to the main window, without a toast on a failure", async () => {
+  it("folds the clean tabs of a window back to the main window, and says why when it cannot", async () => {
     fake.onPut = confirm(false, "gone");
     expect((await t.foldBack()).ok).toBe(false);
-    expect(toasts()).toEqual([]);
+    expect(toasts()).toEqual(["gone"]);
+    expect(ws().panes[0].tabs).toHaveLength(3);
     fake.onPut = confirm();
     expect((await t.foldBack(["a", "b"])).ok).toBe(true);
     expect(ws().panes[0].tabs.map((x) => x.id)).toEqual(["n"]);
@@ -232,6 +255,25 @@ describe("receiving a tab", () => {
     await t.receiveTransfer("tx-9");
     expect(fake.calls.filter((c) => c.cmd === "transfer_take")).toHaveLength(1);
     expect(ws().panes[0].tabs.filter((x) => x.id === "tab-x")).toHaveLength(1);
+  });
+
+  // A09: the main window may be on Home or Settings when a pop-out asks for a page it holds.
+  it("shows the Notes workspace when a tab is asked for from another page, and leaves the page alone when it has no such tab", async () => {
+    const { useApp } = await import("../store");
+    useApp.setState({ route: { page: "home" }, back: [] });
+    t.focusTab(["file:nb:Nowhere.md"]);
+    expect(useApp.getState().route).toEqual({ page: "home" });
+    t.focusTab(["file:nb:B.md"]);
+    expect(ws().panes[0].active).toBe("b");
+    expect(useApp.getState().route.page).toBe("notes");
+    useApp.setState({ route: { page: "home" }, back: [] });
+  });
+
+  it("listens for both events before it resolves, and stops both", async () => {
+    const stop = await t.listenTransfers();
+    expect(fake.listeners.map((l) => l.event).sort()).toEqual(["focus-tab", "tab-transfer"]);
+    stop();
+    expect(fake.listeners).toEqual([]);
   });
 
   it("starts with the moves that were waiting, and then follows tab-transfer and focus-tab", async () => {

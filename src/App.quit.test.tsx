@@ -17,6 +17,8 @@ let answers: Record<string, Record<string, unknown>> = {};
 const asked: string[] = [];
 let closeHandler: ((e: { preventDefault: () => void }) => Promise<void>) | null = null;
 const destroyed = vi.fn();
+// A draft write the test holds open: quitting must wait for it.
+const drafts: { gate: Promise<void> | null } = { gate: null };
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, handler: (e?: unknown) => unknown) => { handlers.set(name, handler); return () => {}; }),
   emitTo: vi.fn(async (label: string, event: string, body: { request: string }) => {
@@ -33,6 +35,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
     invoked.push(cmd);
     if (cmd === "pdf_agent_running") return pdfRunning;
+    if (cmd === "draft_put") { await drafts.gate; return null; }
     if (cmd === "windows_list") return [{ label: "main", title: "Hivemind", main: true, focused: true }, ...popouts.map((p) => ({ ...p, main: false, focused: false }))];
     return cmd === "term_list" || cmd === "agent_sessions" ? [] : null;
   }),
@@ -40,6 +43,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 const { useCloseGuard, useQuitRequest } = await import("./App");
 const { useWorkspace } = await import("./workspace/store");
+const sessions = await import("./features/editor/noteSessions");
 
 function Host() {
   return <>{useQuitRequest()}</>;
@@ -206,5 +210,58 @@ describe("tray Quit", () => {
       expect(asked).toEqual([]);
       await stop();
     });
+  });
+});
+
+// A Memory note edited less than a second before a quit is still in its draft debounce (DOCOS-1G review, A02).
+describe("a note edited a moment ago", () => {
+  const fields = (title: string) => ({ title, body: "", type: "knowledge" as const, tags: [], context: "", review_by: "", files: [] });
+  const edit = () => {
+    const stop = sessions.acquire("store", "d:1");
+    const key = sessions.sessionKey("store", "d:1");
+    sessions.patchSession(key, { st: { base: fields("Old"), rev: "r1", mine: fields("Old"), version: 1 } });
+    sessions.editSession(key, { title: "New" });
+    return stop;
+  };
+  const hold = () => { let open!: () => void; drafts.gate = new Promise<void>((r) => { open = r; }); return () => { drafts.gate = null; open(); }; };
+  const mount = async (ui: React.ReactElement) => {
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => { root.render(ui); });
+    return async () => { await act(async () => root.unmount()); el.remove(); };
+  };
+  beforeEach(() => { invoked.length = 0; destroyed.mockClear(); clean(); popouts = []; answers = {}; });
+
+  it("tray Quit does not exit before the note's draft is written", async () => {
+    const stopEdit = edit();
+    const release = hold();
+    const stop = await mount(<Host />);
+    await act(async () => { await handlers.get("quit-requested")!(); });
+    await idle();
+    await idle();
+    expect(invoked).toContain("draft_put"); // the flush wrote it now, not after the debounce
+    expect(invoked).not.toContain("app_quit");
+    await act(async () => { release(); });
+    await idle();
+    expect(invoked).toContain("app_quit");
+    await stop();
+    stopEdit();
+  });
+
+  it("closing the window does not destroy it before the note's draft is written", async () => {
+    const stopEdit = edit();
+    const release = hold();
+    const stop = await mount(<CloseHost />);
+    const event = { preventDefault: vi.fn() };
+    await act(async () => { await closeHandler!(event); });
+    await idle();
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(destroyed).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    await idle();
+    expect(destroyed).toHaveBeenCalled();
+    await stop();
+    stopEdit();
   });
 });

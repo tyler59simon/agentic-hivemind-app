@@ -71,12 +71,33 @@ function writeDraft(store: string, ref: string, st: EditState): Promise<void> {
   return deleteDraft(key);
 }
 
+// Writes that have started and not finished, and the notes whose last write failed (with why): a quit or a window close
+// waits for the first and reports the second.
+const writing = new Set<Promise<void>>();
+const unkept = new Map<string, string>();
+
 /** Write the session's draft now. */
 function persist(key: string) {
   clearTimeout(timers.get(key));
   timers.delete(key);
   const s = getSession(key);
-  if (s?.st) writeDraft(s.store, s.ref, s.st).catch(() => {});
+  if (!s?.st) return;
+  const name = s.st.mine.title || s.ref;
+  const run: Promise<void> = writeDraft(s.store, s.ref, s.st).then(() => { unkept.delete(key); }, (e) => { unkept.set(key, `${name}: ${String(e)}`); });
+  writing.add(run);
+  void run.finally(() => writing.delete(run));
+}
+
+/** Whether a note edit waits for its draft to be written, or a write is running. */
+export const noteDraftsPending = (): boolean => timers.size > 0 || writing.size > 0;
+
+/** Write every note draft that is waiting and wait for every write to finish, as `flushAllDrafts` does for pages. Returns a
+ *  line for each note whose draft could not be kept. */
+export async function flushNoteDrafts(): Promise<string[]> {
+  // A note whose last write failed is written again: the disk may be fine now.
+  for (const key of new Set([...timers.keys(), ...unkept.keys()])) persist(key);
+  while (writing.size) await Promise.all([...writing]);
+  return [...unkept.values()];
 }
 
 /** The edits changed: keep a draft a little after typing stops. */

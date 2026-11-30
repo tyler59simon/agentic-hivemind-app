@@ -19,16 +19,27 @@ const fake = vi.hoisted(() => ({
   sent: [] as { label: string; event: string; payload: unknown }[],
   /** The main window confirms a move at once. */
   mainConfirms: true,
+  /** What the main window answers: false refuses the move. */
+  mainOk: true,
+  /** Calls and listeners in the order they happened. */
+  order: [] as string[],
+  /** Runs inside window_boot, before it answers (a move put while Rust takes its snapshot). */
+  onBoot: null as null | (() => unknown),
+  /** A draft write the test holds open, and one that fails. */
+  gate: null as Promise<void> | null,
+  failDraft: false,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args?: unknown, options?: { headers?: Record<string, string> }) => {
     fake.calls.push({ cmd, args, headers: options?.headers });
-    if (cmd === "window_boot") return fake.boot;
+    fake.order.push(`invoke:${cmd}`);
+    if (cmd === "draft_put") { await fake.gate; if (fake.failDraft) throw new Error("The disk is full"); return null; }
+    if (cmd === "window_boot") { await fake.onBoot?.(); return fake.boot; }
     if (cmd === "windows_list") return [{ label: "main", title: "Hivemind", main: true, focused: false }, { label: "doc-1", title: "Plan - Hivemind", main: false, focused: true }];
     if (cmd === "transfer_take") return fake.taken;
     if (cmd === "transfer_put") {
       fake.taken = args as Uint8Array;
-      if (fake.mainConfirms) queueMicrotask(() => fake.listeners.filter((l) => l.event === "transfer-done").forEach((l) => void l.handler({ payload: { id: "tx-9", ok: true } })));
+      if (fake.mainConfirms) queueMicrotask(() => fake.listeners.filter((l) => l.event === "transfer-done").forEach((l) => void l.handler({ payload: { id: "tx-9", ok: fake.mainOk, error: fake.mainOk ? undefined : "Main refused" } })));
       return "tx-9";
     }
     return null;
@@ -37,6 +48,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (event: string, handler: (e: { payload: unknown }) => unknown, options?: { target?: { label?: string } }) => {
     const entry = { event, handler, target: options?.target };
+    fake.order.push(`listen:${event}`);
     fake.listeners.push(entry);
     return () => { fake.listeners.splice(fake.listeners.indexOf(entry), 1); };
   }),
@@ -65,6 +77,9 @@ const { bridgeGeneration } = await import("../lib/lm");
 const { connectedStore } = await import("../documents/store");
 const { useConnection } = await import("../lib/connection");
 const { useOtherWindows } = await import("../lib/windows");
+const sessions = await import("../features/editor/noteSessions");
+const { useMoving } = await import("../lib/transfer");
+const { useToasts } = await import("../ui/toast");
 
 const page = (id: string, path: string) => ({ id, kind: "file" as const, file: { notebook: "nb", path }, mode: "live" as const });
 let root: Root | null = null;
@@ -81,9 +96,11 @@ const button = (name: string) => [...document.querySelectorAll("button")].find((
 beforeEach(() => {
   (window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__ = {};
   window.location.hash = "#window=doc-1";
-  Object.assign(fake, { calls: [], listeners: [], boot: { label: "doc-1", linked, pending: [] }, taken: null, titles: [], destroyed: 0, closing: null, sent: [], mainConfirms: true });
+  Object.assign(fake, { calls: [], listeners: [], boot: { label: "doc-1", linked, pending: [] }, taken: null, titles: [], destroyed: 0, closing: null, sent: [], mainConfirms: true, mainOk: true, order: [], onBoot: null, gate: null, failDraft: false });
   useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
   useOtherWindows.setState({ docs: {} });
+  useToasts.setState({ items: [] });
+  useMoving.setState({ ids: {} });
 });
 afterEach(async () => { await act(async () => root?.unmount()); root = null; document.body.innerHTML = ""; window.location.hash = ""; });
 
@@ -187,5 +204,155 @@ describe("a pop-out window", () => {
     await act(async () => { useWorkspace.getState().takeTab("a"); });
     await settle();
     expect(fake.destroyed).toBeGreaterThan(0);
+  });
+
+  // A08: a move put while Rust takes its snapshot is heard by the listener, which is in place before the boot asks.
+  it("listens for moves before it asks what is waiting, and takes a move named by both once", async () => {
+    fake.boot = { label: "doc-1", linked, pending: ["tx-30"] };
+    fake.taken = pack({ kind: "tabs", tabs: [page("tab-1", "Plan.md")] });
+    fake.onBoot = async () => { await fake.listeners.find((l) => l.event === "tab-transfer")!.handler({ payload: { id: "tx-30" } }); };
+    await mount();
+    expect(fake.order.indexOf("listen:tab-transfer")).toBeGreaterThanOrEqual(0);
+    expect(fake.order.indexOf("listen:tab-transfer")).toBeLessThan(fake.order.indexOf("invoke:window_boot"));
+    expect(fake.order.indexOf("listen:focus-tab")).toBeLessThan(fake.order.indexOf("invoke:window_boot"));
+    expect(fake.calls.filter((c) => c.cmd === "transfer_take")).toHaveLength(1);
+    expect(document.body.textContent).toContain("page Plan.md");
+  });
+
+  // A01
+  it("stays open and says why when the main window does not take the tabs", async () => {
+    await mount();
+    await act(async () => { useWorkspace.getState().insertTabs([page("a", "Plan.md")]); });
+    fake.mainOk = false;
+    await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+    await settle();
+    expect(fake.destroyed).toBe(0);
+    expect(useWorkspace.getState().panes[0].tabs.map((t) => t.id)).toEqual(["a"]);
+    expect(useToasts.getState().items.map((t) => t.text)).toEqual(["Main refused"]);
+    // The window can be closed again, and goes once the main window takes the tab.
+    fake.mainOk = true;
+    await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+    await settle();
+    expect(fake.calls.filter((c) => c.cmd === "transfer_put")).toHaveLength(2);
+    expect(fake.destroyed).toBeGreaterThan(0);
+  });
+
+  it("waits for a move under way before it folds", async () => {
+    await mount();
+    await act(async () => { useWorkspace.getState().insertTabs([page("a", "Plan.md"), page("b", "B.md")]); });
+    useMoving.getState().set(["a"], true);
+    await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+    await settle();
+    expect(fake.calls.map((c) => c.cmd)).not.toContain("transfer_put");
+    await act(async () => { useMoving.getState().set(["a"], false); });
+    await settle();
+    expect(fake.calls.find((c) => c.cmd === "transfer_put")).toBeDefined();
+    expect(fake.destroyed).toBeGreaterThan(0);
+  });
+
+  it("does not send a tab back that shares its page with one that has edits, and does not send new notes", async () => {
+    await mount();
+    const note = (id: string) => ({ id, kind: "note" as const, ref: "d:1", title: "Plan" });
+    await act(async () => { useWorkspace.getState().insertTabs([note("n1"), note("n2"), page("b", "B.md"), { id: "w", kind: "new-note" }]); useWorkspace.getState().setDirty("n1", true); });
+    await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+    await act(async () => { button("Close").click(); });
+    await settle();
+    const { unpack } = await import("../lib/transfer");
+    const put = fake.calls.find((c) => c.cmd === "transfer_put")!;
+    expect(unpack<{ tabs: { id: string }[] }>(put.args as Uint8Array).tabs.map((t) => t.id)).toEqual(["b"]);
+    expect(fake.destroyed).toBeGreaterThan(0);
+  });
+
+  // A02, A03, A11, A14
+  describe("with a draft still to be written", () => {
+    const fields = (title: string) => ({ title, body: "", type: "knowledge" as const, tags: [], context: "", review_by: "", files: [] });
+    const edit = () => {
+      const stop = sessions.acquire("store", "d:1");
+      const key = sessions.sessionKey("store", "d:1");
+      sessions.patchSession(key, { st: { base: fields("Old"), rev: "r1", mine: fields("Old"), version: 1 } });
+      sessions.editSession(key, { title: "New" });
+      return stop;
+    };
+    const hold = () => { let open!: () => void; fake.gate = new Promise<void>((r) => { open = r; }); return () => { fake.gate = null; open(); }; };
+
+    it("answers the main window flush request only once the draft is written", async () => {
+      await mount();
+      const stop = edit();
+      const release = hold();
+      const flush = fake.listeners.find((l) => l.event === "window-flush")!;
+      await act(async () => { void flush.handler({ payload: { request: "r2", from: "main" } }); });
+      await settle();
+      expect(fake.calls.map((c) => c.cmd)).toContain("draft_put");
+      expect(fake.sent.filter((s) => s.event === "window-reply")).toEqual([]);
+      await act(async () => { release(); });
+      await settle();
+      expect(fake.sent.find((s) => s.event === "window-reply")!.payload).toMatchObject({ request: "r2", reply: [] });
+      stop();
+    });
+
+    it("closing does not destroy the window before the draft is written", async () => {
+      await mount();
+      await act(async () => { useWorkspace.getState().insertTabs([page("a", "Plan.md")]); });
+      const stop = edit();
+      const release = hold();
+      await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+      await settle();
+      expect(fake.destroyed).toBe(0);
+      expect(fake.calls.map((c) => c.cmd)).not.toContain("transfer_put");
+      await act(async () => { release(); });
+      await settle();
+      expect(fake.destroyed).toBeGreaterThan(0);
+      stop();
+    });
+
+    it("an emptied window waits for the draft before it closes itself", async () => {
+      await mount();
+      await act(async () => { useWorkspace.getState().insertTabs([page("a", "Plan.md")]); });
+      const stop = edit();
+      const release = hold();
+      await act(async () => { useWorkspace.getState().takeTab("a"); });
+      await settle();
+      expect(fake.destroyed).toBe(0);
+      await act(async () => { release(); });
+      await settle();
+      expect(fake.destroyed).toBeGreaterThan(0);
+      stop();
+    });
+
+    it("an emptied window stays open and says so when a draft cannot be kept", async () => {
+      await mount();
+      await act(async () => { useWorkspace.getState().insertTabs([page("a", "Plan.md")]); });
+      const stop = edit();
+      fake.failDraft = true;
+      await act(async () => { useWorkspace.getState().takeTab("a"); });
+      await settle();
+      expect(fake.destroyed).toBe(0);
+      expect(useToasts.getState().items[0].text).toContain("This window stays open");
+      stop();
+    });
+
+    it("can be closed again after the user cancels the draft-loss question", async () => {
+      await mount();
+      await act(async () => { useWorkspace.getState().insertTabs([page("a", "Plan.md")]); });
+      const stop = edit();
+      fake.failDraft = true;
+      await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+      await settle();
+      expect(document.body.textContent).toContain("Some unsaved edits cannot be kept");
+      await act(async () => { button("Cancel").click(); });
+      await settle();
+      expect(fake.destroyed).toBe(0);
+      // A second close asks again: the first one does not stay in progress.
+      await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+      await settle();
+      expect(document.body.textContent).toContain("Some unsaved edits cannot be kept");
+      // And once the disk works it goes.
+      fake.failDraft = false;
+      await act(async () => { button("Cancel").click(); });
+      await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+      await settle();
+      expect(fake.destroyed).toBeGreaterThan(0);
+      stop();
+    });
   });
 });

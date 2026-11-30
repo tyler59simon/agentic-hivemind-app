@@ -46,7 +46,10 @@ import { startDocumentSync } from "./documents/sync";
 import { onIndexProgress } from "./features/search/indexState";
 import type { IndexProgress } from "./lib/noteindex";
 import { draftsPending, flushAllDrafts, onDraftLost, setLmStore } from "./documents/store";
+import { flushWindowDrafts } from "./documents/flush";
 import { useKeepDrafts as useKeepDraftsWith } from "./documents/useKeepDrafts";
+import { newNoteDraftsPending } from "./features/editor/newNoteFlush";
+import { noteDraftsPending } from "./features/editor/noteSessions";
 import { appendPopoutTabs, flushPopouts, probePopouts, silentNote, type Popouts } from "./popout/quit";
 import { listenHereUntil, startWindowMirror } from "./lib/windows";
 import { startTransferListeners } from "./lib/transfer";
@@ -110,7 +113,7 @@ async function running(): Promise<string[]> {
 
 /** Before any quit: write every pending notebook page draft, the pop-outs' too, and wait for it; then add the pop-outs' tabs to
  *  this window's saved layout. Edits that cannot be kept are named, and the user decides (Codex review of 32fd236, D5). */
-const flushEverywhere = async () => [...(await flushAllDrafts()), ...(await flushPopouts())];
+const flushEverywhere = async () => [...(await flushWindowDrafts()), ...(await flushPopouts())];
 const useKeepDrafts = () => useKeepDraftsWith(flushEverywhere, appendPopoutTabs);
 
 /** Closing the window hides it to the tray while anything runs, or when that is on (the quick-capture hotkey keeps working);
@@ -142,7 +145,7 @@ export function useCloseGuard() {
       }
       // No unsaved tab, but a closed page's draft may still be on its way, or have failed: write or report it first
       // (Codex re-review of b82e9ab, N3). Open pop-outs write theirs and join the saved layout.
-      if (draftsPending() || pop.windows > 0) { e.preventDefault(); void keepDrafts(() => { void getCurrentWindow().destroy(); }); }
+      if (draftsPending() || noteDraftsPending() || newNoteDraftsPending() || pop.windows > 0) { e.preventDefault(); void keepDrafts(() => { void getCurrentWindow().destroy(); }); }
     });
     return () => { stop.then((unlisten) => unlisten()); };
   }, []);

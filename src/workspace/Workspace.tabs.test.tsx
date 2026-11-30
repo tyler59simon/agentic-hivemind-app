@@ -204,6 +204,16 @@ describe("the tab menu (DOCOS-1G)", () => {
     expect(document.querySelector("[role=menu]")!.textContent).toContain("unsaved edits");
   });
 
+  it("disables the moves for a new note, which cannot move yet", async () => {
+    await mount();
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "w", kind: "new-note" as const }], active: "w" }], focused: "p0", dirty: {} });
+    await act(async () => {});
+    await act(async () => { tabs()[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    await settle();
+    expect([...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")].every((b) => b.disabled)).toBe(true);
+    expect(document.querySelector("[role=menu]")!.textContent).toContain("new notes cannot move yet");
+  });
+
   it("shows a tab that is moving as a placeholder and does not close it", async () => {
     await mount();
     const { useMoving } = await import("../lib/transfer");

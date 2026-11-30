@@ -1,11 +1,12 @@
 // A pop-out window (DOCOS-1G): the workspace of tabs moved out of the main window, and nothing else. It starts with no tabs
 // (they arrive through `tab-transfer`), never connects to Living Memory itself (the main window's connection arrives through
 // `window_boot` and `bridge-connected`), and folds its tabs back into the main window when it closes.
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
 import { onDraftLost, flushAllDrafts, setLmStore } from "../documents/store";
+import { flushWindowDrafts } from "../documents/flush";
 import { startDocumentSync } from "../documents/sync";
 import { useDocumentEvents } from "../documents/useDocumentEvents";
 import { useKeepDrafts } from "../documents/useKeepDrafts";
@@ -13,8 +14,8 @@ import { PdfDialogHost } from "../features/pdf/PdfDialog";
 import { PrintHost } from "../features/notes/printPage";
 import { useConnection } from "../lib/connection";
 import { setBridgeGeneration } from "../lib/lm";
-import { foldBack, startTransferListeners } from "../lib/transfer";
-import { startWindowMirror, windowBoot, windowLabel, type Linked } from "../lib/windows";
+import { foldBack, listenTransfers, receiveTransfer, whenNothingMoves, withTwins } from "../lib/transfer";
+import { startWindowMirror, windowBoot, windowLabel, type Boot, type Linked } from "../lib/windows";
 import { useWindowTitle } from "../shell/title";
 import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { Confirm } from "../ui/Modal";
@@ -54,11 +55,20 @@ function useCloseToMain() {
   const closing = useRef(false);
   const leave = () => {
     closing.current = true;
-    const ws = useWorkspace.getState();
-    const clean = ws.panes.flatMap((p) => p.tabs).filter((t) => !ws.dirty[t.id]).map((t) => t.id);
+    const stay = () => { closing.current = false; };
     void keepDrafts(() => {
-      void (clean.length ? foldBack(clean) : Promise.resolve()).catch(() => undefined).then(() => getCurrentWindow().destroy()).catch(() => undefined);
-    });
+      void (async () => {
+        // A move under way finishes first: it decides which tabs are still here.
+        await whenNothingMoves();
+        // Tabs that cannot be sent back (new notes, and any tab sharing a page with one that has edits) go with the window.
+        const all = useWorkspace.getState().panes.flatMap((p) => p.tabs);
+        const ws = useWorkspace.getState();
+        const clean = all.filter((t) => t.kind !== "new-note" && withTwins(all, [t.id]).every((x) => !ws.dirty[x.id] && x.kind !== "new-note")).map((t) => t.id);
+        // A failed fold says why (a toast) and the window stays open: its tabs are not lost.
+        if (clean.length && !(await foldBack(clean)).ok) { stay(); return; }
+        await getCurrentWindow().destroy();
+      })().catch(stay);
+    }, stay);
   };
   const leaveRef = useRef(leave);
   leaveRef.current = leave;
@@ -87,19 +97,49 @@ function useCloseToMain() {
   );
 }
 
-/** A pop-out with nothing left in it has no reason to stay open. */
+/** A pop-out with nothing left in it has no reason to stay open, once the drafts of what was closed in it are written. When one
+ *  cannot be kept the window stays, and says so. */
 function useCloseWhenEmpty() {
   const open = useWorkspace(hasTabs);
   const had = useRef(false);
   useEffect(() => {
     if (open) { had.current = true; return; }
-    if (had.current) void getCurrentWindow().destroy().catch(() => undefined);
+    if (!had.current) return;
+    let live = true;
+    void flushWindowDrafts().catch((e) => [String(e)]).then((failed) => {
+      if (!live) return;
+      if (failed.length) toast(`This window stays open: unsaved edits could not be kept as a draft (${failed.join("; ")})`, "error");
+      else void getCurrentWindow().destroy().catch(() => undefined);
+    });
+    return () => { live = false; };
   }, [open]);
 }
 
+/** Start up: listen for moves first, and only then ask Rust what is waiting, so a move put in between is neither missed nor taken
+ *  twice (`receiveTransfer` takes each id once). */
+function useBoot(): { boot: Boot | null; error: unknown } {
+  const [state, setState] = useState<{ boot: Boot | null; error: unknown }>({ boot: null, error: null });
+  useEffect(() => {
+    let stopped = false;
+    let stop: (() => void) | undefined;
+    void (async () => {
+      try {
+        stop = await listenTransfers();
+        if (stopped) { stop(); return; }
+        const boot = await windowBoot();
+        if (stopped) return;
+        boot.pending.forEach((id) => void receiveTransfer(id));
+        setState({ boot, error: null });
+      } catch (error) { if (!stopped) setState({ boot: null, error }); }
+    })();
+    return () => { stopped = true; stop?.(); };
+  }, []);
+  return state;
+}
+
 export default function PopoutApp() {
-  const boot = useQuery({ queryKey: ["window-boot"], queryFn: windowBoot, staleTime: Infinity, retry: false });
-  const linked = useLink(boot.data?.linked);
+  const { boot, error } = useBoot();
+  const linked = useLink(boot?.linked);
   const active = useWorkspace(activeTab);
   const unsaved = useWorkspace((s) => !!active && !!s.dirty[active.id]);
   useWindowTitle(active ? [tabLabel(active)] : [], unsaved);
@@ -110,15 +150,12 @@ export default function PopoutApp() {
   useEffect(() => startWindowMirror(), []);
   useEffect(() => answerProbes(), []);
   useEffect(() => onDraftLost((line) => toast(`Unsaved edits could not be kept as a draft: ${line}`, "error")), []);
-  // The moves waiting when this window started, then the ones sent to it.
-  const pending = boot.data?.pending;
-  useEffect(() => (pending ? startTransferListeners(pending) : undefined), [pending]);
   return (
     <>
       <ErrorBoundary label="This window" onError={() => void flushAllDrafts()} hint="Your unsaved edits are kept as drafts. Closing this window sends its tabs back to the main window."
         retry={{ label: "Reload window", run: () => window.location.reload() }}>
         {linked ? <div className="popout"><div className="notes-area narrow"><Workspace chrome="popout" /></div></div>
-          : <main className="center muted"><p>{boot.error ? `Could not start ${windowLabel()}: ${String(boot.error)}` : "Waiting for Hivemind…"}</p></main>}
+          : <main className="center muted"><p>{error ? `Could not start ${windowLabel()}: ${String(error)}` : "Waiting for Hivemind…"}</p></main>}
         <PrintHost />
       </ErrorBoundary>
       <Toasts />

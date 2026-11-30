@@ -12,9 +12,9 @@ import { draftKeyOf, docKey } from "../documents/keys";
 import { connectedStore } from "../documents/store";
 import { noteDraftKey } from "../features/editor/noteSessions";
 import { toast } from "../ui/toast";
-import { useWorkspace, type Tab } from "../workspace/store";
+import { showTab, useWorkspace, type Tab } from "../workspace/store";
 import { forgetDrafts } from "./drafts";
-import { docKeysOfTab, listenHere, listenHereUntil, windowFocus, windowLabel, windowName, windowOpen, windowsList, MAIN_WINDOW, type Point } from "./windows";
+import { docKeysOfTab, listenHere, windowFocus, windowLabel, windowName, windowOpen, windowsList, MAIN_WINDOW, type Point } from "./windows";
 
 // The envelope: "HMTX", u32 version, u32 JSON length, the JSON, then each blob as a u32 length and its bytes (little endian).
 // The JSON names a blob as {"$blob": i}. Stage A sends JSON only; later stages put session bytes in blobs.
@@ -134,6 +134,8 @@ async function closeWindow(label: string) {
 export function refusal(tabs: Tab[], dirty: Record<string, boolean>): string | null {
   if (!tabs.length) return "That tab is already gone.";
   if (tabs.some((t) => isMoving(t.id))) return "That tab is already moving.";
+  // A new note can hold a domain, a type or tags and no text, which counts as clean: Stage B carries it.
+  if (tabs.some((t) => t.kind === "new-note")) return "Save this note first: new notes cannot move yet.";
   if (tabs.some((t) => dirty[t.id])) return "Save this tab first: tabs with unsaved edits cannot move yet.";
   return null;
 }
@@ -186,9 +188,18 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
   }
 }
 
-/** Move the tabs `ids` (every tab of this window by default) to the main window: a pop-out closing. */
+/** Move the tabs `ids` (every tab of this window by default) to the main window: a pop-out closing. A failure is told with
+ *  a toast, and the caller keeps the window open. */
 export const foldBack = (ids?: string[]): Promise<Sent> =>
-  sendTabs(ids ?? useWorkspace.getState().panes.flatMap((p) => p.tabs.map((t) => t.id)), MAIN_WINDOW, { quiet: true });
+  sendTabs(ids ?? useWorkspace.getState().panes.flatMap((p) => p.tabs.map((t) => t.id)), MAIN_WINDOW);
+
+/** Resolves once no tab of this window is moving. */
+export function whenNothingMoves(): Promise<void> {
+  if (!Object.keys(useMoving.getState().ids).length) return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = useMoving.subscribe((s) => { if (!Object.keys(s.ids).length) { stop(); resolve(); } });
+  });
+}
 
 const received = new Set<string>();
 
@@ -212,19 +223,29 @@ export function focusTab(keys: string[]): void {
   const ws = useWorkspace.getState();
   for (const pane of ws.panes) {
     const tab = pane.tabs.find((t) => docKeysOfTab(t).some((k) => keys.includes(k)));
-    if (tab) { ws.activate(pane.id, tab.id); return; }
+    if (tab) { ws.activate(pane.id, tab.id); showTab(); return; } // the main window may be on another page
   }
+}
+
+/** Listen for the moves sent to this window and the tab another window asks for; resolves once both listeners are in place,
+ *  with the stop function. A new window registers these before it asks Rust what is waiting, so a move put in between is
+ *  heard (`receiveTransfer` takes each id once). */
+export async function listenTransfers(): Promise<() => void> {
+  const stops = await Promise.all([
+    listenHere<{ id: string }>("tab-transfer", (e) => void receiveTransfer(e.payload.id)),
+    listenHere<{ keys: string[] }>("focus-tab", (e) => focusTab(e.payload.keys ?? [])),
+  ]);
+  return () => stops.forEach((stop) => stop());
 }
 
 /** Take the moves sent to this window (`pending`: the ones that were waiting when it started) and show the tab another window
  *  asked for. Returns the stop function. */
 export function startTransferListeners(pending: string[] = []): () => void {
   pending.forEach((id) => void receiveTransfer(id));
-  const stops = [
-    listenHereUntil<{ id: string }>("tab-transfer", (e) => void receiveTransfer(e.payload.id)),
-    listenHereUntil<{ keys: string[] }>("focus-tab", (e) => focusTab(e.payload.keys ?? [])),
-  ];
-  return () => stops.forEach((stop) => stop());
+  let stopped = false;
+  let stop: (() => void) | undefined;
+  listenTransfers().then((un) => { if (stopped) un(); else stop = un; }).catch(() => undefined);
+  return () => { stopped = true; stop?.(); };
 }
 
 /** A window other than this one, for a menu: "Move to" names it by its title. */

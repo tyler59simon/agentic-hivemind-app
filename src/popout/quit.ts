@@ -2,7 +2,7 @@
 // to write their drafts, and which tabs to reopen next time. A pop-out answers in `PopoutApp`.
 import { answerWindows, askWindows, windowName, type WindowAnswer } from "../lib/windows";
 import { unsavedBinaryFiles, unsavedUntitled, useWorkspace, type Tab } from "../workspace/store";
-import { flushAllDrafts } from "../documents/store";
+import { flushWindowDrafts } from "../documents/flush";
 
 /** What a pop-out says to `window-quit-probe`. */
 export interface Probe { untitled: boolean; binary: boolean; dirty: boolean; tabs: Tab[] }
@@ -23,7 +23,7 @@ export function probeSelf(): Probe {
 export function answerProbes(): () => void {
   const stops = [
     answerWindows<Probe>("window-quit-probe", probeSelf),
-    answerWindows<string[]>("window-flush", flushAllDrafts),
+    answerWindows<string[]>("window-flush", flushWindowDrafts),
   ];
   return () => stops.forEach((stop) => stop());
 }
