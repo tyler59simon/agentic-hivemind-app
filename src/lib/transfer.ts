@@ -17,6 +17,7 @@ import { captureRun, forgetForms, oweNewNote, snapshotNewNote } from "../feature
 import { currentStore, dropNoteSession, flushNote, getSession, markArrived, noteDraftKey, noteDraftUnkept, noteSaveRun, oweNoteDraft, sessionKey } from "../features/editor/noteSessions";
 import { setUntitledText, untitledText } from "../features/notes/untitled";
 import { toast } from "../ui/toast";
+import { paneAtPoint } from "../workspace/dropSpot";
 import { showTab, useWorkspace, type Tab } from "../workspace/store";
 import { adoptDocxSession, docxKey, exportDocxSession, releaseDocx, useDocxStore, waitDocxSave, type DocxMoved } from "../features/docx/store";
 import { adoptPdfSession, exportPdfSession, pdfKey, releasePdf, usePdfStore, waitPdfSave, type PdfMoved } from "../features/pdf/store";
@@ -130,10 +131,11 @@ export type Carried =
   | { kind: "docx"; session: DocxMoved }                       // a Word document with unsaved edits (Stage C)
   | { kind: "pdf"; session: PdfMoved };                        // a PDF with unsaved edits, undo history included (Stage C)
 
-/** What a move carries. `sessions` and `dirty` are optional, so a move of clean tabs has neither. A window that finds a newer
+/** What a move carries. `sessions` and `dirty` are optional, so a move of clean tabs has neither. `drop` is where a drag let go,
+ *  in physical pixels from the top-left of the target's page: the target puts the tabs in the pane under it. A window that finds a newer
  *  `sessionsVersion` refuses the move. Stage C added the "docx" and "pdf" kinds without raising it: a window that does not know
  *  them refuses the entry (and its envelope version, 2, was new in Stage C too). */
-export interface TabsMove { kind: "tabs"; tabs: Tab[]; sessions?: Carried[]; dirty?: string[]; sessionsVersion?: number }
+export interface TabsMove { kind: "tabs"; tabs: Tab[]; sessions?: Carried[]; dirty?: string[]; sessionsVersion?: number; drop?: Point }
 export const SESSIONS_VERSION = 1;
 
 const KINDS: readonly string[] = ["note", "new-note", "file", "new-file", "compare", "find"];
@@ -325,7 +327,8 @@ function tooLargeToMove(sessions: Carried[]): string | null {
   return names.length ? `Save ${names.join(", ")} first: it is too large to move unsaved.` : null;
 }
 
-/** Move the tabs `tabIds` (with their twins) to the window `to`, or to a new window (`"new"`, at `opts.at` on the screen).
+/** Move the tabs `tabIds` (with their twins) to the window `to`, or to a new window (`"new"`, its top-left at `opts.at` on the
+ *  screen). For an existing window `opts.at` is the drop point in that window (physical pixels from the top-left of its page).
  *  The tabs show a "Moving" placeholder meanwhile, close here when the target has them, and stay here with a toast when it
  *  does not. */
 export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point; focus?: boolean; quiet?: boolean } = {}): Promise<Sent> {
@@ -356,7 +359,7 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
     const sessions = await snapshotTabs(tabs);
     // The envelope is made before a window is opened for it and dropped as soon as Rust has it: a PDF of 64 MB is in this
     // window's store, in the envelope, in Rust and in the target, and only the store's copy is kept here.
-    let bytes: Uint8Array | null = pack({ kind: "tabs", tabs, sessions, dirty: wasDirty, sessionsVersion: SESSIONS_VERSION } satisfies TabsMove);
+    let bytes: Uint8Array | null = pack({ kind: "tabs", tabs, sessions, dirty: wasDirty, sessionsVersion: SESSIONS_VERSION, ...(to !== "new" && opts.at ? { drop: opts.at } : {}) } satisfies TabsMove);
     const large = tooLargeToMove(sessions);
     if (large && bytes.length > TRANSFER_CAP) throw new Error(large);
     // Listening first: the target may confirm before `transfer_put` has returned.
@@ -441,7 +444,11 @@ async function takeMove(id: string): Promise<void> {
     if (x.kind === "note" && x.unwritten) oweNoteDraft(x.draft);
     if (x.kind === "new-note" && x.unwritten) oweNewNote(x.tab, x.draft);
   }
-  useWorkspace.getState().insertTabs(tabs);
+  // A drag that let go over a pane puts the tabs there, else they go to the pane in front.
+  const drop = (move as Partial<TabsMove>).drop;
+  const ratio = window.devicePixelRatio || 1;
+  const pane = drop && Number.isFinite(drop.x) && Number.isFinite(drop.y) ? paneAtPoint(drop.x / ratio, drop.y / ratio) : undefined;
+  useWorkspace.getState().insertTabs(tabs, pane);
   // A Word or PDF session goes in right after its tab and before anything awaits: the document sync lets go of a session no
   // tab shows, and a tab that opens finds the session and does not read the file.
   for (const x of sessions) {

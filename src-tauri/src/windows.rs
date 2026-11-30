@@ -198,7 +198,7 @@ pub fn clamp_origin(at: (i32, i32), size: (u32, u32), area: (i32, i32, u32, u32)
 }
 
 /// A point in physical screen pixels.
-#[derive(Deserialize, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -258,6 +258,16 @@ fn area_at(app: &AppHandle, at: (f64, f64)) -> Option<(i32, i32, u32, u32)> {
     Some((area.position.x, area.position.y, area.size.width, area.size.height))
 }
 
+/// Put `window` with its top-left at `want` (physical screen pixels), kept inside the monitor there.
+fn place_window(app: &AppHandle, window: &tauri::WebviewWindow, want: (i32, i32)) {
+    if let Some(area) = area_at(app, (want.0 as f64, want.1 as f64))
+        && let Ok(size) = window.outer_size()
+    {
+        let (x, y) = clamp_origin(want, (size.width, size.height), area);
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
 /// Open a pop-out, hidden until its zoom is set (as `capture::show_capture` does). `at` is where its top-left should land,
 /// in physical screen pixels; it is kept inside the monitor there. Without it the window cascades from the main window.
 /// Returns its label.
@@ -282,12 +292,8 @@ pub async fn window_open(app: AppHandle, state: State<'_, AppState>, at: Option<
             Some((origin.x + step, origin.y + step))
         }),
     };
-    if let Some(want) = place
-        && let Some(area) = area_at(&app, (want.0 as f64, want.1 as f64))
-        && let Ok(size) = window.outer_size()
-    {
-        let (x, y) = clamp_origin(want, (size.width, size.height), area);
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    if let Some(want) = place {
+        place_window(&app, &window, want);
     }
     let _ = window.show();
     let _ = window.set_focus();
@@ -305,6 +311,123 @@ pub fn windows_list(app: AppHandle) -> Vec<WindowInfo> {
         .collect();
     all.sort_by_key(|w| (!w.main, w.label.trim_start_matches(PREFIX).parse::<u32>().unwrap_or(0)));
     all
+}
+
+/// Move the pop-out `label` so its top-left is at `at` (physical screen pixels), kept inside the monitor there. The main window
+/// is never moved this way.
+#[tauri::command]
+pub fn window_move(app: AppHandle, label: String, at: Point) -> Result<(), String> {
+    if !is_popout(&label) {
+        return Err(format!("{label} is not a pop-out window"));
+    }
+    let window = app.get_webview_window(&label).ok_or_else(|| format!("The window {label} is closed"))?;
+    place_window(&app, &window, (at.x as i32, at.y as i32));
+    Ok(())
+}
+
+/// An app window as the hit test sees it, in physical screen pixels.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub label: String,
+    /// The whole window, title bar and borders included: x, y, width, height.
+    pub outer: (i32, i32, u32, u32),
+    /// The top-left of the client area, which the page's own coordinates count from.
+    pub client: (i32, i32),
+    /// Visible and not minimized.
+    pub shown: bool,
+    /// The native handle (0 where there is none to compare).
+    pub hwnd: isize,
+}
+
+/// The window under the cursor and where in it, in physical pixels from the top-left of its client area (negative over the
+/// title bar).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Inside {
+    pub label: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+fn inside(f: &Frame, cursor: (f64, f64)) -> Inside {
+    Inside { label: f.label.clone(), x: cursor.0 - f.client.0 as f64, y: cursor.1 - f.client.1 as f64 }
+}
+
+/// The first window of `frames` (front to back) whose outer rectangle holds `cursor`. Windows that are hidden or minimized, and
+/// any that is not an app window (the capture window), never count.
+pub fn hit_rect(cursor: (f64, f64), frames: &[Frame]) -> Option<Inside> {
+    let holds = |f: &Frame| {
+        let (x, y, w, h) = f.outer;
+        cursor.0 >= x as f64 && cursor.0 < x as f64 + w as f64 && cursor.1 >= y as f64 && cursor.1 < y as f64 + h as f64
+    };
+    frames.iter().find(|f| f.shown && is_app_window(&f.label) && holds(f)).map(|f| inside(f, cursor))
+}
+
+/// Every app window, in the order they are likely stacked: the focused one, then pop-outs newest first, then the main window.
+/// Tauri has no stacking order, so this is the guess the rectangle test uses.
+fn app_frames(app: &AppHandle) -> Vec<Frame> {
+    let mut all: Vec<(bool, Frame)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| is_app_window(label))
+        .filter_map(|(label, w)| {
+            let outer_at = w.outer_position().ok()?;
+            let outer_size = w.outer_size().ok()?;
+            let client = w.inner_position().ok()?;
+            #[cfg(windows)]
+            let hwnd = w.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+            #[cfg(not(windows))]
+            let hwnd = 0;
+            let shown = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
+            let frame = Frame { label, outer: (outer_at.x, outer_at.y, outer_size.width, outer_size.height), client: (client.x, client.y), shown, hwnd };
+            Some((w.is_focused().unwrap_or(false), frame))
+        })
+        .collect();
+    let number = |l: &str| l.trim_start_matches(PREFIX).parse::<u32>().unwrap_or(0);
+    all.sort_by_key(|(focused, f)| (!*focused, f.label == MAIN, std::cmp::Reverse(number(&f.label))));
+    all.into_iter().map(|(_, f)| f).collect()
+}
+
+/// The top-level window under a screen point, as Windows reports it (`WindowFromPoint`, then its root), or None when it finds
+/// nothing.
+#[cfg(windows)]
+fn root_at(x: i32, y: i32) -> Option<isize> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    // SAFETY: both calls only read window state and accept any point and any handle.
+    unsafe {
+        let hit = WindowFromPoint(POINT { x, y });
+        if hit.is_null() {
+            return None;
+        }
+        let root = GetAncestor(hit, GA_ROOT);
+        (!root.is_null()).then_some(root as isize)
+    }
+}
+
+/// Where the pointer is at the end of a tab drag: the cursor on the screen, and the app window under it with the position in
+/// it. `window` is None over no app window (another program's window over ours counts as none).
+#[derive(Serialize)]
+pub struct Hit {
+    pub screen: Point,
+    pub window: Option<Inside>,
+}
+
+/// The OS cursor and the app window under it. A pointer captured by a webview reports nothing reliable outside its own window, so
+/// the end of a drag asks here. On Windows the system says which window is on top; elsewhere (and when it finds nothing) the
+/// window rectangles decide.
+#[tauri::command]
+pub fn window_hit(app: AppHandle) -> Result<Hit, String> {
+    let cursor = app.cursor_position().map_err(|e| e.to_string())?;
+    let at = (cursor.x, cursor.y);
+    let frames = app_frames(&app);
+    #[cfg(windows)]
+    let window = match root_at(at.0 as i32, at.1 as i32) {
+        Some(root) => frames.iter().find(|f| f.shown && f.hwnd == root).map(|f| inside(f, at)),
+        None => hit_rect(at, &frames),
+    };
+    #[cfg(not(windows))]
+    let window = hit_rect(at, &frames);
+    Ok(Hit { screen: Point { x: at.0, y: at.1 }, window })
 }
 
 /// Bring a window forward.
@@ -523,5 +646,52 @@ mod tests {
         assert_eq!(clamp_origin((-2000, 10), (800, 600), (-1920, 0, 1920, 1080)), (-1920, 10));
         // Larger than the area: its top-left.
         assert_eq!(clamp_origin((50, 50), (3000, 2000), area), (0, 0));
+    }
+
+    fn frame(label: &str, outer: (i32, i32, u32, u32), client: (i32, i32)) -> Frame {
+        Frame { label: label.into(), outer, client, shown: true, hwnd: 0 }
+    }
+
+    #[test]
+    fn the_first_window_in_front_holds_the_cursor() {
+        // Two windows overlap at (150, 150); the one listed first is in front.
+        let front = frame("doc-1", (100, 100, 200, 200), (108, 131));
+        let back = frame("main", (0, 0, 400, 400), (8, 31));
+        assert_eq!(hit_rect((150.0, 150.0), &[front.clone(), back.clone()]).unwrap().label, "doc-1");
+        assert_eq!(hit_rect((150.0, 150.0), &[back.clone(), front.clone()]).unwrap().label, "main");
+        // Only the back window holds this point; none holds that one.
+        assert_eq!(hit_rect((10.0, 10.0), &[front.clone(), back.clone()]).unwrap().label, "main");
+        assert!(hit_rect((500.0, 500.0), &[front, back]).is_none());
+    }
+
+    #[test]
+    fn a_hit_is_in_client_pixels_of_the_window() {
+        let frames = [frame("doc-2", (100, 100, 200, 200), (108, 131))];
+        assert_eq!(hit_rect((150.5, 200.0), &frames), Some(Inside { label: "doc-2".into(), x: 42.5, y: 69.0 }));
+        // Over the title bar the position is negative.
+        assert_eq!(hit_rect((150.0, 110.0), &frames).unwrap().y, -21.0);
+    }
+
+    #[test]
+    fn the_rectangle_edges_count_on_the_left_and_top_only() {
+        let frames = [frame("main", (0, 0, 100, 50), (0, 0))];
+        assert!(hit_rect((0.0, 0.0), &frames).is_some());
+        assert!(hit_rect((99.9, 49.9), &frames).is_some());
+        assert!(hit_rect((100.0, 10.0), &frames).is_none());
+        assert!(hit_rect((10.0, 50.0), &frames).is_none());
+    }
+
+    #[test]
+    fn hidden_and_minimized_windows_are_not_hit() {
+        let mut gone = frame("doc-1", (0, 0, 400, 400), (0, 0));
+        gone.shown = false;
+        let behind = frame("main", (0, 0, 400, 400), (0, 0));
+        assert_eq!(hit_rect((50.0, 50.0), &[gone, behind]).unwrap().label, "main", "the window in front is hidden, so the one behind answers");
+    }
+
+    #[test]
+    fn the_capture_window_is_never_hit() {
+        let frames = [frame("capture", (0, 0, 400, 400), (0, 0)), frame("doc-", (0, 0, 400, 400), (0, 0))];
+        assert!(hit_rect((50.0, 50.0), &frames).is_none());
     }
 }

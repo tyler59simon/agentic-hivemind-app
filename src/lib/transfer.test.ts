@@ -308,3 +308,60 @@ describe("the windows a tab can move to", () => {
     } finally { window.location.hash = ""; }
   });
 });
+
+// Stage D: a drag that lets go over another window sends the point, and that window puts the tabs in the pane under it.
+describe("a drop point", () => {
+  const sentMove = () => t.unpack<{ drop?: { x: number; y: number } }>(fake.calls.find((c) => c.cmd === "transfer_put")!.args as Uint8Array);
+
+  it("travels with a move to an existing window, and not with one to a new window", async () => {
+    fake.onPut = confirm();
+    await t.sendTabs(["a"], "doc-1", { at: { x: 412, y: 118 } });
+    expect(sentMove().drop).toEqual({ x: 412, y: 118 });
+    fake.calls.length = 0;
+    await t.sendTabs(["b"], "new", { at: { x: 2400, y: 640 } });
+    expect(sentMove().drop).toBeUndefined();
+    fake.calls.length = 0;
+    await t.sendTabs(["n"], "doc-1");
+    expect(sentMove().drop).toBeUndefined();
+  });
+
+  describe("on arrival", () => {
+    const panes = () => useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("a", "A.md")], active: "a" }, { id: "p1", tabs: [page("b", "B.md")], active: "b" }], focused: "p0" });
+    const section = (id: string) => { const el = document.createElement("section"); el.dataset.wsPane = id; const inner = document.createElement("div"); el.append(inner); return inner; };
+    const land = (drop?: { x: number; y: number }) => { fake.taken = t.pack({ kind: "tabs", tabs: [page("tab-in", "In.md")], ...(drop ? { drop } : {}) }); return t.receiveTransfer(`tx-${Math.random()}`); };
+    const paneOf = () => ws().panes.find((p) => p.tabs.some((x) => x.id === "tab-in"))?.id;
+    let asked: number[][] = [];
+    beforeEach(() => {
+      asked = [];
+      Object.defineProperty(window, "devicePixelRatio", { value: 2, configurable: true });
+      document.elementFromPoint = (x: number, y: number) => { asked.push([x, y]); return under; };
+      panes();
+    });
+    let under: Element | null = null;
+
+    it("puts the tabs in the pane under the point, which it turns from physical to CSS pixels", async () => {
+      under = section("p1");
+      await land({ x: 600, y: 300 });
+      expect(asked).toEqual([[300, 150]]);
+      expect(paneOf()).toBe("p1");
+      expect(ws().focused).toBe("p1");
+    });
+
+    it("uses the pane in front when the point is over no pane, or there is no point", async () => {
+      under = document.createElement("div");
+      await land({ x: 10, y: 10 });
+      expect(paneOf()).toBe("p0");
+      useWorkspace.getState().takeTab("tab-in");
+      asked = [];
+      await land();
+      expect(asked).toEqual([]);
+      expect(paneOf()).toBe("p0");
+    });
+
+    it("ignores a point that is not numbers", async () => {
+      under = section("p1");
+      await land({ x: "no", y: null } as never);
+      expect(paneOf()).toBe("p0");
+    });
+  });
+});

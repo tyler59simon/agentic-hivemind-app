@@ -43,6 +43,10 @@ interface WorkspaceState {
   openTab: (tab: Omit<Tab, "id">, opts?: { split?: boolean }) => void;
   /** Add tabs that came from another window, with the ids they had, to `paneId` (else the focused pane); the last one shows. */
   insertTabs: (tabs: Tab[], paneId?: string) => void;
+  /** Move a tab to `paneId` at `index` (its place among that pane's tabs as they are now, so 0 is first and the tab count is last;
+   *  held to that range). Within a pane it reorders. The moved tab shows and the pane takes the focus; a pane the move empties
+   *  goes, as when its last tab closes. An unknown tab or pane changes nothing, and no pane is ever added. */
+  moveTabTo: (tabId: string, paneId: string, index: number) => void;
   /** Remove a tab quietly: it moved to another window, so nothing is asked and nothing is discarded. */
   takeTab: (tabId: string) => void;
   activate: (paneId: string, tabId: string) => void;
@@ -158,6 +162,30 @@ export const useWorkspace = create<WorkspaceState>()(persist((set, get) => {
       const added = tabs.map((t) => (used.has(t.id) ? { ...t, id: newId("tab") } : t));
       withPane(pane.id, (p) => ({ ...p, tabs: [...p.tabs, ...added], active: added[added.length - 1].id }));
       set({ focused: pane.id });
+    },
+
+    moveTabTo: (tabId, paneId, index) => {
+      const s = get();
+      const from = s.panes.find((p) => p.tabs.some((t) => t.id === tabId));
+      const to = s.panes.find((p) => p.id === paneId);
+      const tab = from?.tabs.find((t) => t.id === tabId);
+      if (!from || !to || !tab) return;
+      const want = Math.min(to.tabs.length, Math.max(0, Number.isFinite(index) ? Math.trunc(index) : to.tabs.length));
+      const rest = from.tabs.filter((t) => t.id !== tabId);
+      if (from === to) {
+        // The slot was counted with the tab in place, so a slot after it shifts down by one once it is lifted out.
+        const slot = want > from.tabs.indexOf(tab) ? want - 1 : want;
+        set({ focused: to.id, panes: s.panes.map((p) => (p.id === to.id ? { ...p, tabs: [...rest.slice(0, slot), tab, ...rest.slice(slot)], active: tab.id } : p)) });
+        return;
+      }
+      const at = from.tabs.indexOf(tab);
+      const active = from.active === tabId ? (rest[Math.min(at, rest.length - 1)]?.id ?? null) : from.active;
+      const panes = s.panes.flatMap((p) => {
+        if (p.id === to.id) return [{ ...p, tabs: [...p.tabs.slice(0, want), tab, ...p.tabs.slice(want)], active: tab.id }];
+        if (p.id !== from.id) return [p];
+        return rest.length ? [{ ...p, tabs: rest, active }] : []; // an emptied pane goes away
+      });
+      set({ panes, focused: to.id });
     },
 
     takeTab: (tabId) => {

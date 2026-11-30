@@ -2198,7 +2198,7 @@ pub fn run() {
             export::page_inline_image, pdf::pdf_meta, pdf::pdf_bytes, pdf::pdf_range, pdf::pdf_save, pdf::pdf_create, pdf::pdf_pick_merge,
             import::import_pick, import::import_docx, import::import_attach, import::import_close,
             doc_export::pdf_export, doc_export::pdf_agent_export, doc_export::pdf_agent_build, doc_export::pdf_agent_running, doc_export::pdf_agent_cancel, doc_export::pdf_export_cancel,
-            windows::window_open, windows::windows_list, windows::window_focus, windows::window_boot, windows::window_docs_set, windows::window_docs_all,
+            windows::window_open, windows::window_move, windows::window_hit, windows::windows_list, windows::window_focus, windows::window_boot, windows::window_docs_set, windows::window_docs_all,
             windows::transfer_put, windows::transfer_take, windows::transfer_cancel, windows::transfer_done
         ])
         .build(context)

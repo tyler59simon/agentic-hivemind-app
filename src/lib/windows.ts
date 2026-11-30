@@ -41,8 +41,13 @@ export interface WindowInfo { label: string; title: string; main: boolean; focus
 export interface Linked { version: ConnectInfo["version"]; root: string; generation: number }
 export interface Boot { label: string; linked: Linked | null; pending: string[] }
 export interface Point { x: number; y: number }
+/** Where the cursor is, from the OS (`window_hit`): on the screen, and in the app window under it with the position from the top-left of
+ *  that window's page, all in physical pixels. `window` is null over no app window. */
+export interface Hit { screen: Point; window: (Point & { label: string }) | null }
 
 export const windowOpen = (at?: Point) => invoke<string>("window_open", { at: at ?? null });
+export const windowMove = (label: string, at: Point) => invoke<void>("window_move", { label, at });
+export const windowHit = () => invoke<Hit>("window_hit");
 export const windowsList = () => invoke<WindowInfo[]>("windows_list");
 export const windowFocus = (label: string) => invoke<void>("window_focus", { label });
 export const windowBoot = () => invoke<Boot>("window_boot");

@@ -1,6 +1,6 @@
 # DOCOS-1G: pop-out windows and tab moves
 
-Read [phase-1a-workspace.md](phase-1a-workspace.md) first. A tab can leave the main window and live in a pop-out: a second window with its own tab strip and up to three panes. This document holds the decisions, the contract between the windows, and what each stage ships. Stages A, B and C are built; D is described so the pieces extend without a rewrite.
+Read [phase-1a-workspace.md](phase-1a-workspace.md) first. A tab can leave the main window and live in a pop-out: a second window with its own tab strip and up to three panes. This document holds the decisions, the contract between the windows, and what each stage ships. Stages A to D are built.
 
 ## 1. Decisions (the user, 2026-11-30)
 
@@ -36,6 +36,7 @@ So the rules are: a listener only the main window needs (`quit-requested`, `file
 | `Popouts` (in `AppState`) | The last label number (labels are never reused), the document keys each window holds, the stash, and the connection main made (`Linked`). |
 | `window_open(at)` | Builds `index.html#window=doc-N` hidden, like `capture.rs`, applies the zoom, places it (at `at`, else cascaded from main; clamped into the monitor under it by `clamp_origin`), then shows it. Returns the label. |
 | `windows_list`, `window_focus` | Every app window with its title; show, unminimize and focus one. |
+| `window_hit`, `window_move` | Stage D (2.9): the OS cursor and the app window under it; move a pop-out to a point. |
 | `window_boot` | For a new window: its label, the main window's connection (null before main connected) and the transfer ids already waiting for it. A pop-out never calls `connect`. |
 | `window_docs_set`, `window_docs_all` | A window publishes the document keys its tabs hold; Rust broadcasts `window-docs { label, keys }`; `window_docs_all` gives a new window the full table. |
 | `transfer_put`, `transfer_take`, `transfer_cancel`, `transfer_done` | The stash (2.4). |
@@ -123,6 +124,37 @@ Order in the target (`takeMove` in `transfer.ts`): `insertTabs`, then every Word
 
 **Size.** The Rust stash holds at most 256 MB in total (`STASH_CAP` in windows.rs), checked in `put` against what is already waiting. This was not changed: a larger stash only moves the problem into the other windows' memory. A move that carries a Word or PDF session and is over `TRANSFER_CAP` (the same 256 MB, checked in the source before anything is sent), or that Rust refuses with "too large to move", fails with "Save <name> first: it is too large to move unsaved." and the session stays.
 
+### 2.9 Dragging a tab (Stage D)
+
+A tab pill is dragged with pointer events (HTML5 drag and drop is swallowed by Tauri's file-drop handling in WebView2, as the terminal tabs found). `startTabDrag` (`workspace/tabDrag.ts`) runs on `pointerdown` with the left button, never on the close mark or a tab that is moving.
+
+```mermaid
+flowchart TD
+  P[pointerdown on the tab: setPointerCapture] --> M{moved DRAG_PX?}
+  M -- no --> C[pointerup: a click]
+  M -- yes --> G[ghost at the pointer, mark at the slot]
+  G -- Escape, pointercancel, lostpointercapture --> X[cancelled, nothing moves]
+  G -- pointerup --> H[window_hit: ask Rust where the cursor is]
+  H -- this window --> L[moveTabTo: reorder or another pane]
+  H -- another window --> S[sendTabs with the drop point]
+  H -- no window, last tab of a pop-out --> W[window_move to the cursor]
+  H -- no window, otherwise --> N[sendTabs to new at the cursor]
+```
+
+- **Capture.** The tab (`.tab-main`, not the pill around it: the click after a press goes to the element that holds the pointer) takes pointer capture, so `pointermove` and `pointerup` keep arriving when the cursor leaves the webview. Their coordinates are trusted only inside this window. At `pointerup` the window asks Rust where the cursor is.
+- **Threshold and click.** Under `DRAG_PX` (6 CSS pixels) a press is a click and nothing shows. After a drag the click that follows is swallowed (`dragClickSwallowed`, cleared on the next task). Escape cancels at once (the ghost goes, the `keydown` is stopped); the button is still down, so the drag ends at its `pointerup`, which drops nothing and also swallows its click. `pointercancel` and `lostpointercapture` end the drag the same way. A second pointer is ignored.
+- **Feedback.** A ghost with the tab's name follows the pointer (`.tab-ghost`), the dragged pill is dimmed, a bar marks the slot in a strip (`drop-before` on the tab it lands before, `drop-end` after the last one), and a dashed outline marks another pane's body (`drop-body`). Nothing is drawn for another window.
+- **Where it lands in this window.** `dropSpot.ts`: the pane under the point (`data-ws-pane`) and, over its strip (`data-ws-strip`), the slot before the first pill (`data-tab-id`) whose middle is right of the point, else last. Over the body of another pane the tab goes last; over its own pane's body nothing happens. `moveTabTo(tabId, paneId, index)` counts the slot with the tab still in place, holds it to the pane's tabs, shows the tab, focuses the pane and removes a pane the move empties (as `closeTab` does). It never adds a pane, so `MAX_PANES` holds; there is no drop target that makes a new pane.
+- **`window_hit`** returns `{ screen, window }`: the OS cursor in physical screen pixels (`app.cursor_position()`), and the app window under it as `{ label, x, y }` with the position from the top-left of that window's page (negative over its title bar), or null over none. On Windows `WindowFromPoint` and `GetAncestor(GA_ROOT)` are compared with each shown app window's `hwnd()`; a window of another program on top means no window. On other systems, and on Windows when `WindowFromPoint` finds nothing, `hit_rect` decides: the first window of the list whose outer rectangle holds the cursor, the list being the focused window, then pop-outs newest first, then main (Tauri has no stacking order). Hidden and minimized windows and the capture window never count. It returns the cursor too (and not null for no window) because the outside case needs the screen point.
+- **`window_move(label, at)`** moves a pop-out so its top-left is at `at`, with the same monitor clamp as `window_open` (`place_window`). The main window is refused.
+- **Own window.** The slot is read again from the `pointerup` coordinates. If Rust says another window is on top at that point, the tab goes there instead, although the pointer still reports a spot here.
+- **Another window.** `sendTabs([id], label, { at: { x, y } })`. For an existing window `at` is the drop point in physical pixels from the top-left of its page; for `"new"` it is the screen point where the new window's top-left goes. The envelope carries it as `drop` (only for an existing window; no version change, an older window ignores it). `takeMove` divides by `devicePixelRatio` (as `notes/drops.ts` does for file drops), asks `document.elementFromPoint` for the pane (`paneAtPoint`) and passes it to `insertTabs`; with no pane under the point (another page showing, the title bar) the tabs go to the focused pane.
+- **Outside every window.** `sendTabs([id], "new", { at: screen })`. When the tab and its twins are every tab of a pop-out, `window_move` moves that pop-out instead; the main window always opens a new window.
+- **No answer from Rust.** The pointer's own report is trusted inside this window and nothing happens outside it.
+- **Keyboard.** The tab menu items stay the way to move a tab without a pointer (WCAG 2.5.7).
+
+**Pointer capture in WebView2 (not verified in the app).** Nothing in the code or in this document says WebView2 withholds captured `pointermove` and `pointerup` outside the window; the splitters (`ui/Splitter.tsx`) already capture the pointer. The design does not depend on the coordinates of those events outside the window, only on the `pointerup` arriving. If a build shows the drag hanging (ghost stuck, no drop) when the button is let go outside the window, check that first.
+
 ## 3. Stages
 
 ### Stage A (built): infrastructure and clean tabs
@@ -137,14 +169,31 @@ Section 2.7. `documents/store.ts` has `snapshotForTransfer(key)` and `afterTrans
 
 Section 2.8. `docx/store.ts` has `exportDocxSession`, `adoptDocxSession` and `waitDocxSave`; `pdf/store.ts` has `exportPdfSession`, `adoptPdfSession` and `waitPdfSave`; `lib/base64.ts` has the exact base64 codec; `transfer.ts` has the `docx` and `pdf` kinds, the `$str` table and the size check; `refusal(tabs)` no longer takes the dirty map. The pop-out close dialog for unsaved Word and PDF edits is gone; quit keeps its warning.
 
-### Stage D: pointer drag
+### Stage D (built): pointer drag
 
-`windows::window_hit` (cursor position, then `WindowFromPoint` and `GetAncestor` on Windows) says which app window is under the pointer. The tab pill drags with pointer capture; the same window reorders, another window receives a transfer with the drop point, and no window calls `window_open({ at })`. `window_open` already takes `at`, and the envelope's JSON can carry the drop point.
+Section 2.9. `windows::window_hit` and `window_move` in Rust, `workspace/tabDrag.ts` and `workspace/dropSpot.ts` in the frontend, `moveTabTo` in the workspace store, and a `drop` point in the move envelope.
 
 ## 4. Tests
 
 - Rust (`windows.rs`): label rules, label allocation, per-window keys, stash (taken once, wrong label refused, expiry, size cap, withdraw, done, a closed target), monitor clamp; `assets.rs`: `doc-N` served, `doc-` and `capture` refused.
 - Vitest: `lib/windows.test.ts`, `lib/transfer.test.ts` (envelope round trip, move, timeout, receive), `documents/sync.windows.test.ts`, `popout/PopoutApp.test.tsx`, `workspace/store.persist.test.ts` (storage isolation), `workspace/store.test.ts` (hand-off, `insertTabs`, `takeTab`), `workspace/Workspace.tabs.test.tsx` (menu, Shift+F10), `App.quit.test.tsx` (pop-out replies, a window that does not answer), `lib/drafts.test.ts` (`forgetDrafts`), `features/notes/actions.guard.test.ts`, `shell/useBudget.popout.test.tsx`.
 - Stage B: `lib/transfer.sessions.test.ts` (envelope with sessions; a dirty page moves, the target restores the same text and the source writes and deletes nothing afterwards; a stale cache entry is replaced; a page over 12 MB moves through the envelope and is not reopened by the source; a compare tab; a held page; a refused and a timed-out move leave the session intact; a Word tab stays; a Memory note is flushed and awaited, arrives without a banner, and is refused during a merge; a new note and a never-saved file arrive with their ids), `features/editor/NewNote.move.test.tsx` (domain, type and tags survive a freeze with no text typed), `popout/PopoutApp.test.tsx` (a dirty page and a new file fold back with their state; only a dirty Word tab asks and stays).
+- Stage D: Rust `windows.rs` (`hit_rect`: the first window in front wins, client coordinates, edges, hidden and minimized windows excluded, the capture window never hit); `workspace/store.moveTab.test.ts` (`moveTabTo`: reorder with the shifted slot, a slot beside the tab, another pane, the source's active tab, slot clamping, an emptied pane removed, no pane added, unknown ids); `workspace/Workspace.drag.test.tsx` (capture taken, click under the threshold, drag from the threshold, ghost and marks, reorder, another pane, click swallowed, Escape, `pointercancel` and `lostpointercapture`, one pointer, another window with the point, a new window, a pop-out's last tab moves the window, no answer from Rust); `lib/transfer.test.ts` (the `drop` point travels only to an existing window; the target picks the pane under it after converting to CSS pixels; no pane or a bad point uses the focused pane).
 - Stage C: `lib/transfer.binary.test.ts` (the `$str` table; a PDF with bytes, merged sources, `past`, `future` and `stale` kept and its image data URL in the envelope once; a `tooLarge` and an encrypted PDF sending no bytes; a loading session refused; a failed move leaving the session intact; the source releasing only after confirmation; the stash refusal turned into "Save <name> first"; two tabs of one PDF with one session; a Word session with `media` and `newMedia` rebuilt as identical text and `stale` kept; base64 that does not rebuild kept as text; a move during a save waiting for it), `popout/PopoutApp.test.tsx` (a dirty Word tab folds back with its session and nothing asks), `lib/transfer.test.ts` (a Word tab still opening is refused), `workspace/Workspace.tabs.test.tsx` (the menu is enabled for a dirty Word tab). Not covered by a test: the source-side check for an envelope over 256 MB (it needs a 257 MB envelope); the refusal from Rust is tested instead.
 - By hand (the dev app, `scripts/drive_ui.py --window doc-N`): Open in new window, the tab leaves main, opening the same page from main raises the pop-out, main's saved layout excludes it, tray Quit with an unsaved Word tab in a pop-out warns. Stage C: annotate and rotate a PDF and edit a Word tab, move both, check the unsaved dot, undo in the PDF, and save in the target.
+
+
+### Manual checklist for Stage D
+
+For a person with a real mouse; the tests cannot move the OS cursor.
+
+1. **Reorder.** Open three tabs in one pane. Drag the first over the right half of the last: a bar shows after the last tab and the tab moves there. Drag it back: the bar follows the pointer between tabs.
+2. **Click and drag.** Press and release on a tab without moving: it is picked. Press, move 2 pixels and release: still a click. After a real drag the tab under the pointer is not picked.
+3. **Escape.** Start a drag, press Escape: the ghost goes at once. Let go: nothing moved and the tab was not picked.
+4. **Panes.** With two panes, drag a tab onto the other pane's body (dashed outline) and onto its strip between two tabs. An emptied pane goes away. With three panes the count never grows.
+5. **Another window.** Open a pop-out (tab menu, Open in new window). Drag a tab from main onto the pop-out's body: it arrives in the pane under the pointer and the pop-out comes forward. Drag one from the pop-out onto main's second pane. Overlap the pop-out and main and let go over the overlap: the window on top wins.
+6. **Outside.** Drag a tab out of the window onto the desktop (or another monitor): a new window opens with its top-left at the cursor, kept inside the monitor. With one tab in a pop-out, drag it onto the desktop: the same pop-out moves there and stays open. With one tab in main: a pop-out opens and main is left with no tab.
+7. **Over another program.** Let go while a window of another program covers the spot: a new window opens (it counts as no Hivemind window).
+8. **Leaving the window.** Press on a tab, move out of the window and let go outside it: the drop happens and nothing hangs. If it hangs, WebView2 is not delivering the captured `pointerup`; report it.
+9. **Scale.** On a monitor with 150% scaling, and with the UI zoom changed, drop onto another window's second pane: the pane under the pointer takes it.
+10. **Unsaved tabs.** Drag a tab with unsaved text, a Word tab and a PDF tab with edits to another window: each keeps its unsaved dot and text, as with the menu.

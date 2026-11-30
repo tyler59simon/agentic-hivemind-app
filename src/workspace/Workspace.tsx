@@ -31,6 +31,7 @@ import { destinations, isMoving, refusal, sendTabs, useMoving, type Destination 
 import { Splitter } from "../ui/Splitter";
 import { MAX_PANES, paneSize, railShown, tabLabel, useWorkspace, type Pane, type Tab } from "./store";
 import { modalOpen } from "../ui/layers";
+import { dragClickSwallowed, startTabDrag, useTabDrag } from "./tabDrag";
 
 /** What a tab shows. */
 export const TAB_VIEWS: Record<Tab["kind"], (tab: Tab) => ReactNode> = {
@@ -85,15 +86,17 @@ export function useCloseTab() {
 
 /** One tab: a pill holding the tab itself (the part that is named, focused and opened) and the close mark beside it, not inside
  *  it (a tab holds no controls). The pill carries the look and the tooltip. */
-function TabPill({ tab, active, onPick, onClose }: { tab: Tab; active: boolean; onPick: () => void; onClose: () => void }) {
+function TabPill({ tab, paneId, active, dropBefore, onPick, onClose }: { tab: Tab; paneId: string; active: boolean; dropBefore: boolean; onPick: () => void; onClose: () => void }) {
   const dirty = useWorkspace((s) => !!s.dirty[tab.id]);
+  const dragging = useTabDrag((s) => s.drag?.id === tab.id);
   const [menu, setMenu] = useState<{ x: number; y: number; from: HTMLElement } | null>(null);
   return (
     <>
-    <div className={`note-tab-pill ${active ? "on" : ""}`} title={tabLabel(tab)} onAuxClick={(e) => { if (e.button === 1) onClose(); }}
+    <div className={`note-tab-pill ${active ? "on" : ""} ${dragging ? "dragging" : ""} ${dropBefore ? "drop-before" : ""}`} data-tab-id={tab.id} title={tabLabel(tab)}
+      onPointerDown={(e) => startTabDrag(e, tab, paneId)} onAuxClick={(e) => { if (e.button === 1) onClose(); }}
       onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, from: e.currentTarget.querySelector<HTMLElement>("[role=tab]")! }); }}>
       <div role="tab" aria-selected={active} tabIndex={active ? 0 : -1} className="tab-main"
-        onClick={onPick} onKeyDown={(e) => { const from = e.currentTarget; tabKey(e, { open: onPick, close: onClose, menu: (at) => setMenu({ ...at, from }) }); }}>
+        onClick={() => { if (!dragClickSwallowed()) onPick(); }} onKeyDown={(e) => { const from = e.currentTarget; tabKey(e, { open: onPick, close: onClose, menu: (at) => setMenu({ ...at, from }) }); }}>
         {tab.kind === "file" && isRichDoc(tab.file?.path ?? "") && <LayoutPanelTop size="1em" aria-hidden className="tab-icon" />}
         <span className="tab-label">{tabLabel(tab)}</span>
         {dirty && <><span className="dot" aria-hidden>●</span><span className="visually-hidden">, unsaved</span></>}
@@ -174,6 +177,8 @@ function PaneView({ pane, name, grow, focused, last, onClose, popout }: {
   const active = pane.tabs.find((t) => t.id === pane.active) ?? pane.tabs[0];
   const moving = useMoving((s) => !!active && !!s.ids[active.id]);
   const strip = useRef<HTMLDivElement>(null);
+  // Where a dragged tab would land in this pane: a slot among its tabs, or null for its body (undefined: not here).
+  const over = useTabDrag((s) => (s.drag?.spot?.paneId === pane.id ? s.drag.spot.index : undefined));
   // The whole document area is white paper when the tab says so (App.css); views that draw dark or light colours redraw.
   const white = useWhitePaper(active);
   const shownWhite = useRef(white);
@@ -241,10 +246,10 @@ function PaneView({ pane, name, grow, focused, last, onClose, popout }: {
   }, [active?.id, pane.tabs.length]);
   return (
     // The keyboard makes a pane the current one too (Tab into it), so Ctrl+W and Ctrl+S act on the pane with the focus.
-    <section className={`pane ${focused ? "focused" : ""}`} id={`pane-${pane.id}`} aria-label={name} style={{ flexGrow: grow }} onMouseDown={() => !focused && focus(pane.id)} onFocus={() => !focused && focus(pane.id)}>
-      <div className="note-tabs" ref={strip} onWheel={(e) => { if (e.deltaY) e.currentTarget.scrollLeft += e.deltaY; }}>
-        <div className="tab-list" role="tablist" aria-label="Open notes and pages">
-          {pane.tabs.map((t) => <TabPill key={t.id} tab={t} active={t.id === active?.id} onPick={() => activate(pane.id, t.id)} onClose={() => onClose(pane.id, t.id)} />)}
+    <section className={`pane ${focused ? "focused" : ""} ${over === null ? "drop-body" : ""}`} id={`pane-${pane.id}`} data-ws-pane={pane.id} aria-label={name} style={{ flexGrow: grow }} onMouseDown={() => !focused && focus(pane.id)} onFocus={() => !focused && focus(pane.id)}>
+      <div className="note-tabs" ref={strip} data-ws-strip="" onWheel={(e) => { if (e.deltaY) e.currentTarget.scrollLeft += e.deltaY; }}>
+        <div className={`tab-list ${over === pane.tabs.length ? "drop-end" : ""}`} role="tablist" aria-label="Open notes and pages">
+          {pane.tabs.map((t, i) => <TabPill key={t.id} tab={t} paneId={pane.id} dropBefore={over === i} active={t.id === active?.id} onPick={() => activate(pane.id, t.id)} onClose={() => onClose(pane.id, t.id)} />)}
         </div>
         <NewButton onBefore={() => focus(pane.id)} popout={popout} />
         <span className="fill" />
@@ -316,6 +321,12 @@ function useRowRem(row: RefObject<HTMLElement | null>): number {
   return rem;
 }
 
+/** The dragged tab's name, following the pointer. */
+function TabGhost() {
+  const drag = useTabDrag((s) => s.drag);
+  return drag && <div className="tab-ghost" aria-hidden style={{ left: drag.x + 8, top: drag.y + 8 }}>{drag.label}</div>;
+}
+
 /** The registry shortcuts this component handles. */
 const KEYS = ["tab.close", "file.save", "tab.next", "tab.prev", "view.split", "view.mode"] as const;
 
@@ -383,6 +394,7 @@ export function Workspace({ chrome = "main" }: { chrome?: "main" | "popout" } = 
         </Fragment>
       ))}
       {close.dialog}
+      <TabGhost />
     </div>
   );
 }
