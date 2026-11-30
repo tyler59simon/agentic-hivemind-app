@@ -21,6 +21,7 @@ mod opens;
 mod folders;
 mod git;
 mod history;
+mod import;
 mod instance;
 mod jobs;
 mod learning;
@@ -108,6 +109,8 @@ struct AppState {
     bigfiles: bigfile::Viewers,
     /// Replaces in files that Undo all can still take back (NS-6B).
     replace_undos: replace::Undos,
+    /// OneNote exports picked for an import (DOCOS-1F).
+    imports: import::Sessions,
 }
 
 #[derive(Serialize)]
@@ -2097,6 +2100,7 @@ pub fn run() {
                 },
                 bigfiles: bigfile::Viewers::default(),
                 replace_undos: replace::Undos::default(),
+                imports: import::Sessions::default(),
             });
             lmdoc::clear_staging(&app.state::<AppState>().lm_staging);
             studio::rewatch(app.handle());
@@ -2182,6 +2186,7 @@ pub fn run() {
             notes_index::commands::index_tags, notes_index::commands::index_graph, notes_index::commands::index_tasks, notes_index::commands::index_query, notes_index::commands::index_status, notes_index::commands::index_rebuild, notes_index::commands::index_related,
             docx::commands::docx_read, docx::commands::docx_raw, docx::commands::docx_save, docx::commands::docx_create, docx::commands::binary_restore,
             export::page_inline_image, pdf::pdf_meta, pdf::pdf_bytes, pdf::pdf_range, pdf::pdf_save, pdf::pdf_create, pdf::pdf_pick_merge,
+            import::import_pick, import::import_docx, import::import_attach, import::import_close,
             doc_export::pdf_export, doc_export::pdf_agent_export, doc_export::pdf_agent_build, doc_export::pdf_agent_running, doc_export::pdf_agent_cancel, doc_export::pdf_export_cancel
         ])
         .build(context)

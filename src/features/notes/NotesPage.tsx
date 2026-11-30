@@ -23,6 +23,7 @@ import { WikiPane } from "../wiki/WikiPane";
 import { Workspace } from "../../workspace/Workspace";
 import { newPageHere, openPage } from "./actions";
 import { NewFromTemplate } from "./DailyViews";
+import { ImportDialog } from "../import/ImportDialog";
 import { NotebookSettings } from "./NotebookSettings";
 import { MemoryTree, useMemoryTree } from "./MemoryTree";
 import { NotebookTree } from "./NotebookTree";
@@ -103,6 +104,7 @@ export function NotesPage() {
       {settings && <NotebookSettings notebook={settings} onClose={() => setSettings(null)} />}
       <RewriteDialog />
       <NewFromTemplate />
+      <ImportDialog />
     </>
   );
 

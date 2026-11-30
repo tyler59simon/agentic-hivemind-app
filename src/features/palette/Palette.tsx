@@ -20,6 +20,7 @@ import { currentNotebook, firstNotebook, newPageHere, openPage } from "../notes/
 import { openToday } from "../notes/dailyActions";
 import { usePrintIntent } from "../notes/printPage";
 import { useTemplateIntent } from "../notes/DailyViews";
+import { useImportIntent } from "../import/ImportDialog";
 import { useAddNotebook } from "../notes/NotesPage";
 import { refreshStore } from "../../lib/refresh";
 import { usePdfCapable } from "../../lib/pdfExport";
@@ -168,6 +169,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "graph", label: "Open the graph", detail: format("graph.open"), section: "notes" as Page, run: page({ page: "notes", view: "graph" }) },
       { key: "today", label: "Today", detail: "open today's daily page", section: "notes" as Page, run: () => { close(); void onNotebook((notebook) => openToday(client, notebook)); } },
       { key: "new-from-template", label: "New page from template…", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useTemplateIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
+      { key: "import-onenote", label: "Import from OneNote…", detail: "OneNote section exports (.mht or .docx) as Markdown pages", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useImportIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
       { key: "add-notebook", label: "Add a notebook…", section: "notes" as Page, run: () => { close(); void addNotebook(); } },
       { key: "people", label: "People", detail: "stakeholders and the tasks they own", section: "notes" as Page, run: page({ page: "notes", view: "people" }) },
       { key: "skills", label: "Skills", detail: "procedures your agents load by name", section: "notes" as Page, run: page({ page: "notes", view: "skills" }) },

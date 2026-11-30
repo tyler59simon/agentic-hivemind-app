@@ -13,6 +13,7 @@ import { dropOnBoard } from "../canvas/treeDrop";
 import { convertToRich, movePath, newCanvas, newDocx, newDrawio, newMermaid, newPage, newPdf, newRichPage, newSection, newSvg, openPage, renamed, trashPath } from "./actions";
 import { openToday } from "./dailyActions";
 import { useTemplateIntent } from "./DailyViews";
+import { useImportIntent } from "../import/ImportDialog";
 import { runExport } from "./richActions";
 import { ancestors, buildTree, dropTarget, loadOpen, nodeLabel, saveOpen, treeMove, visibleRows, type Node } from "./tree";
 import { MoveDialog } from "./MoveDialog";
@@ -251,6 +252,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
               {<li><button role="menuitem" onClick={() => { close(); createSvg(null); }}>New SVG</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createDocx(null); }}>New Word document</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createPdf(null); }}>New PDF document</button></li>}
+              <li><button role="menuitem" onClick={() => { close(); useImportIntent.getState().open(notebook.id); }}>Import from OneNote…</button></li>
               <li><button role="menuitem" onClick={() => { close(); onSettings(); }}>Notebook settings…</button></li>
               <li><button role="menuitem" onClick={() => { close(); revealFile(notebook.id, null).catch(fail); }}>Show in {fileManager()}</button></li>
               {<li><button role="menuitem" onClick={() => { close(); openFindInFiles({ notebook: notebook.id }); }}>Find in files…</button></li>}
@@ -329,6 +331,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
                 {n.kind === "dir" && item("New page from template…", () => useTemplateIntent.getState().open(notebook.id, folderFor(n)))}
                 {n.kind === "page" && isMarkdown(n.path) && item("Convert to rich page", () => convertToRich(client, { notebook: notebook.id, path: n.path }).catch(fail))}
                 {n.kind === "page" && isRichDoc(n.path) && item("Export to Markdown…", () => runExport(client, { notebook: notebook.id, path: n.path }, setDialog))}
+                {n.kind === "dir" && item("Import from OneNote here…", () => useImportIntent.getState().open(notebook.id, n.path))}
                 {n.kind === "dir" && item("New section here", () => { toggle(n.path, true); setNaming({ folder: n.path, value: "" }); })}
                 {n.kind === "dir" && item("Find in files…", () => openFindInFiles({ notebook: notebook.id, sub: n.path }))}
                 {item("Rename", () => setRenaming({ path: n.path, value: label(n) }))}

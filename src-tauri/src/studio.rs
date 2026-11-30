@@ -767,7 +767,7 @@ pub async fn file_attach_dropped(state: State<'_, AppState>, token: String, inde
 
 /// Save a picture as a new file in a folder notebook's attachments folder (`attach::folder_for`), never replacing a file. A
 /// loose file takes none.
-async fn attach_picture(state: &AppState, notebook: String, page: String, name: String, bytes: Vec<u8>) -> Result<String, String> {
+pub(crate) async fn attach_picture(state: &AppState, notebook: String, page: String, name: String, bytes: Vec<u8>) -> Result<String, String> {
     let name = crate::attach::clean_name(&name)?;
     let (root, protected) = root_of(state, &notebook)?;
     visible(&page)?;

@@ -33,4 +33,17 @@ cargo: ENEX streaming on a generated file, Notion id stripping and link fixing, 
 
 ## 5. Shipped
 
-(Filled in when the phase lands.)
+### OneNote (DOCOS-1F, 2026-11-30)
+
+- **Entry points:** **Import from OneNote…** in the palette, the notebook menu and a folder's context menu (`src/features/import/ImportDialog.tsx`). Steps: format and files, then notebook, folder and a page preview, then progress, then the report with **Save report as page** and **Undo import**.
+- **Rust (`src-tauri/src/import/`):**
+  - `import_pick` opens the native dialog and reads the files, at most 2 GB in all.
+  - `mht.rs` splits the MIME parts (folded headers, nested multipart, quoted-printable, base64) and decodes HTML by its charset, else by a `chardetng` guess.
+  - Pictures stay in a session until `import_attach` saves one through the paste attach path, so the 25 MB picture cap applies, not 50 MB. `import_docx` returns a picked `.docx`; `import_close` frees the session.
+- **Webview:**
+  - `onenote.ts` splits a section at `page-break-before:always` (or mammoth's page break marker) and titles each page from its first heading or line.
+  - It also matches `img` and uncommented VML `v:imagedata` sources to parts by `cid:`, by location, or by a unique file name.
+  - `docx.ts` runs `mammoth` (lazy chunk) with `br[type='page'] => hr.hm-page-break`.
+  - `run.ts` writes one folder per section and one `.md` page per OneNote page with `htmlToMarkdown` (the NS-9A paste pipeline), never overwriting.
+- **Undo import:** trashes, newest first, every file whose SHA-256 still matches what the import wrote, and lists the files it kept. Folders stay. The receipt lives only in the open report.
+- **Not checked against a real export:** no OneNote export was available. Page splitting and picture matching follow Office HTML conventions, and a section with no page break becomes one page with a warning.

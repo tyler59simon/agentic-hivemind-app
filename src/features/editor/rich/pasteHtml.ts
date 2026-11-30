@@ -100,12 +100,12 @@ function shape(root: Element) {
   }
 }
 
-/** Replace each picture that carries its bytes with a token, and list them. */
-function takeImages(root: Element): PastedImage[] {
+/** Replace each picture that carries its bytes (a `src` matching `pictures`) with a token, and list them. */
+function takeImages(root: Element, pictures: RegExp): PastedImage[] {
   const images: PastedImage[] = [];
   for (const img of root.querySelectorAll("img")) {
     const src = img.getAttribute("src") ?? "";
-    if (!/^data:/i.test(src)) continue;
+    if (!pictures.test(src)) continue;
     const token = `HIVEMINDIMAGE${images.length}X`;
     images.push({ token, src, alt: (img.getAttribute("alt") ?? "").trim() });
     img.replaceWith(root.ownerDocument.createTextNode(token));
@@ -113,14 +113,15 @@ function takeImages(root: Element): PastedImage[] {
   return images;
 }
 
-/** Clipboard HTML as Markdown, and the pictures in it that came as data URLs (their tokens stand in the Markdown). */
-export async function htmlToMarkdown(html: string): Promise<{ markdown: string; images: PastedImage[] }> {
+/** Clipboard HTML as Markdown, and the pictures in it that came as data URLs (their tokens stand in the Markdown).
+ *  `pictures` says which `src` values are such pictures; an importer passes its own (DOCOS-1F). */
+export async function htmlToMarkdown(html: string, opts: { pictures?: RegExp } = {}): Promise<{ markdown: string; images: PastedImage[] }> {
   const { purify, Turndown, gfm } = await loadLibs();
   const doc = new DOMParser().parseFromString(html, "text/html");
   normaliseOffice(doc.body);
   const clean = purify.sanitize(doc.body.innerHTML, { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ["href", "src", "alt", "start"], RETURN_DOM: true }) as HTMLElement;
   shape(clean);
-  const images = takeImages(clean);
+  const images = takeImages(clean, opts.pictures ?? /^data:/i);
   const service = new Turndown({ headingStyle: "atx", bulletListMarker: "-", codeBlockStyle: "fenced", emDelimiter: "_", strongDelimiter: "**", hr: "---" });
   service.use([gfm.tables, gfm.strikethrough]);
   // One space after the marker, where turndown writes three.
