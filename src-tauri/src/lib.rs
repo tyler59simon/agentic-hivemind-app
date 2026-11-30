@@ -507,7 +507,7 @@ fn skill_history(state: State<'_, AppState>, name: Option<String>) -> Vec<skills
     rows
 }
 
-/// Propose archiving skills that are stale or whose sessions are mostly rejected.
+/// Propose archiving skills that are stale or whose sessions mostly crashed.
 #[tauri::command]
 fn skills_upkeep(state: State<'_, AppState>) -> Vec<skills::Proposal> {
     state.skills.upkeep(agent::now_ms())
@@ -920,7 +920,7 @@ fn rebuild_budget(own: Option<f64>, agent_cap: f64) -> f64 {
     ((run_budget(own, agent_cap) * 100.0 + 1e-9).floor() / 100.0).max(0.0)
 }
 
-/// Automations finish on session reports; failed and approved sessions the user started fire event automations. Work that starts sessions runs on its own thread so the conductor never waits on a worktree.
+/// Automations finish on session reports; failed sessions the user started fire event automations. Work that starts sessions runs on its own thread so the conductor never waits on a worktree.
 fn orchestration_reports(app: AppHandle) -> conductor::Handler {
     Box::new(move |report| {
         let Some(state) = app.try_state::<AppState>() else { return };

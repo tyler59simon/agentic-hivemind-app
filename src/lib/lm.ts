@@ -266,21 +266,8 @@ export const ORIGIN = "hivemind:local";
 export const capture = (domain: string, payload: CapturePayload, opts: { redact?: boolean } = {}) =>
   run<WriteResult>(["capture", "--domain", domain, ...(opts.redact ? ["--redact"] : [])], JSON.stringify({ origin: ORIGIN, ...payload }));
 
-// ---- Proposals: drafts agents (and Hivemind's reviewer) staged for the user to accept or reject. One command, `proposals`,
-// covers staged notes (8 hex digit IDs) and page edits (12); the length of the ID tells them apart. ----
-export interface MemoryProposal { kind?: "note"; id: string; status: string; created: string; domain: string; type: NoteType; title: string; note_ref?: string; reason?: string }
-export interface MemoryProposalDetail {
-  id: string; status: string; created: string; domain: string; warnings?: string[];
-  note: { title: string; body: string; type?: NoteType; tags?: string[]; context?: string };
-}
-export const proposalsList = () => run<{ ok: boolean; proposals: MemoryProposal[] }>(view(["proposals", "list", "--kind", "note"]));
-export const proposalShow = (id: string) => run<{ kind: "note"; proposal: MemoryProposalDetail }>(view(["proposals", "show", id])).then((r) => r.proposal);
-/** Save the draft as staged, into the domain it was proposed for. */
-export const proposalAccept = (id: string) => run<WriteResult>(["proposals", "accept", id]);
-/** Save a draft that has no concern tag the store knows (Living Memory refuses those), with the one the user picked: `capture` takes the whole note beside the ID. */
-export const proposalAcceptWith = (id: string, note: { title: string; body: string; type?: NoteType }, concern: string) =>
-  run<WriteResult>(["capture", "--from-proposal", id, "--type", note.type ?? "knowledge", "--concern", concern, note.title, note.body]);
-export const proposalReject = (id: string, reason?: string) => run<{ ok: boolean }>(["proposals", "reject", id, ...(reason ? ["--reason", reason] : [])]);
+// ---- Proposals: one Living Memory command, `proposals`, covers staged notes (8 hex digit IDs) and page edits (12). Hivemind
+// shows only page edits (the doc* wrappers below); staged notes left with the Inbox (INBOX-2). ----
 
 // Every write to an existing note below takes `revision`: the revision of the note as the UI shows it. A note changed since
 // fails with `stale` (exit 6); the caller reads it again and lets the user repeat the action (`lib/stale.ts`).

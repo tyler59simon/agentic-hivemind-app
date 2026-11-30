@@ -20,7 +20,7 @@ export interface Skill {
   name: string; description: string; version: number; archived: boolean; createdAt: number; updatedAt: number;
   notes: string[]; sessions: string[];
   body: string; versions: number[]; copies: SkillCopy[];
-  uses: number; lastUsed: number | null; approved: number; rejected: number; reliability: number | null;
+  uses: number; lastUsed: number | null; passed: number; failed: number; reliability: number | null;
   stale: boolean; flagged: boolean;
   link: Link | null;
 }

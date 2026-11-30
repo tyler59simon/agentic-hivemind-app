@@ -561,8 +561,14 @@ pub fn on_review_state(state: ReviewState) -> (Option<Trigger>, Option<skills::O
     }
 }
 
+/// A session that succeeded, or a chat the user ended, passes; a crash fails; a cancelled run is not counted (INBOX-D1).
 pub fn on_finished(status: Status) -> (Option<Trigger>, Option<skills::Outcome>) {
-    (Some(Trigger::Finished), (status == Status::Failed).then_some(skills::Outcome::Failed))
+    let outcome = match status {
+        Status::Succeeded | Status::Ended => Some(skills::Outcome::Finished),
+        Status::Failed => Some(skills::Outcome::Failed),
+        _ => None,
+    };
+    (Some(Trigger::Finished), outcome)
 }
 
 /// Credentials taken out of a reviewer's input before it leaves the machine: private keys, tokens of a known shape,
@@ -794,6 +800,14 @@ mod tests {
         assert_eq!(wanted(&s, Trigger::Manual, 0), Some(true));
         s.interface = Interface::Terminal;
         assert_eq!(wanted(&s, Trigger::Approved, 0), None, "a terminal session has no log to read");
+    }
+
+    #[test]
+    fn a_session_end_is_a_skill_pass_or_fail() {
+        assert_eq!(on_finished(Status::Succeeded).1, Some(skills::Outcome::Finished));
+        assert_eq!(on_finished(Status::Ended).1, Some(skills::Outcome::Finished), "a chat the user ended");
+        assert_eq!(on_finished(Status::Failed).1, Some(skills::Outcome::Failed));
+        assert_eq!(on_finished(Status::Cancelled).1, None);
     }
 
     #[test]

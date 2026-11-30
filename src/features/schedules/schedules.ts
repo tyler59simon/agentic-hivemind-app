@@ -55,7 +55,7 @@ export const ACTION_LABELS: Record<ActionKind, string> = {
 export const ACTION_HELP: Record<ActionKind, string> = {
   role: "An unattended chat session with the role's own permissions. {event} and {commits} in the instructions are filled in.",
   memory_maintenance: "Runs Living Memory's own maintenance, with its own budget and rules.",
-  skill_upkeep: "Proposes archiving skills unused for 30 days or mostly rejected. Nothing is archived until you approve.",
+  skill_upkeep: "Proposes archiving skills unused for 30 days or whose sessions mostly crashed. Nothing is archived until you approve.",
   commit_capture: "The reviewer reads the new commits and drafts notes for Review. Counts against the learning budget.",
   architecture_check: "Runs the Architecture Suite's diff, check and verify on a system and notifies you when its output has drifted. Regenerating stays your decision.",
   executive_briefing: "Writes a briefing from Living Memory and your executive records, about the project picked below or all active projects, and keeps it on Home. Counts against the learning budget.",

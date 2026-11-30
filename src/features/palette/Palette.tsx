@@ -170,7 +170,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "new-from-template", label: "New page from template…", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useTemplateIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
       { key: "add-notebook", label: "Add a notebook…", section: "notes" as Page, run: () => { close(); void addNotebook(); } },
       { key: "people", label: "People", detail: "stakeholders and the tasks they own", section: "notes" as Page, run: page({ page: "notes", view: "people" }) },
-      { key: "skills", label: "Skills", detail: "procedures learned from approved work", section: "notes" as Page, run: page({ page: "notes", view: "skills" }) },
+      { key: "skills", label: "Skills", detail: "procedures your agents load by name", section: "notes" as Page, run: page({ page: "notes", view: "skills" }) },
       ...(pdfOn ? [{ key: "export-pdf-memory", label: "Export memory as PDF…", detail: "a project report, decision log, runbooks, picked notes or the wiki", run: () => { close(); openPdfDialog(); } }] : []),
       ...(wikiOn ? [{ key: "wiki", label: "Wiki", detail: "the picked project's memory as a wiki", section: "notes" as Page, run: page({ page: "notes", view: "wiki" }) }] : []),
       ...(projectsOn ? [

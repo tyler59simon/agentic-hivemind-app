@@ -1,10 +1,11 @@
 // Pure helpers for the Skills page and the Learned review group: words for states, reliability, and ledger rows.
 import type { CopyState, LedgerEntry, PauseKind, ResolveAction, ReviewRun, Skill, SkillProposal } from "../../lib/skills";
 
-/** "4 of 5 approved (80%)", or why there is no figure yet. A correlation from review outcomes, not proof. */
-export function reliabilityText(s: Pick<Skill, "approved" | "rejected" | "reliability">): string {
-  if (s.reliability == null) return "No judged sessions yet";
-  return `${s.approved} of ${s.approved + s.rejected} approved (${Math.round(s.reliability * 100)}%)`;
+/** "4 of 5 sessions passed (80%)", or why there is no figure yet. A pass is a session that finished without crashing
+ *  (before INBOX-2, an approved one): a correlation, not proof. */
+export function reliabilityText(s: Pick<Skill, "passed" | "failed" | "reliability">): string {
+  if (s.reliability == null) return "No finished sessions yet";
+  return `${s.passed} of ${s.passed + s.failed} sessions passed (${Math.round(s.reliability * 100)}%)`;
 }
 
 /** The one state the list shows for a skill, most urgent first. */

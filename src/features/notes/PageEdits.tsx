@@ -8,6 +8,7 @@ import { classify } from "../../lib/errors";
 import { allProposalsQuery, type DocProposalRow } from "../../lib/lm";
 import { notebooksQuery, type Notebook } from "../../lib/notebooks";
 import { replaceIfStill, useApp } from "../../store";
+import { useListKeys } from "../../ui/listKeys";
 import { age, ProposalDetail, proposalWhere } from "./ProposalInbox";
 import { notebookForFolder } from "./reach";
 
@@ -44,6 +45,7 @@ export function PageEdits() {
   // After a decision the list moves to the next edit, of the same notebook first.
   const settled = () => replaceIfStill(route, { page: "notes", view: "edits", ...(from ? { notebook: from } : {}) });
   const where = (row: DocProposalRow) => proposalWhere(row, notebooks.data ?? []);
+  const keys = useListKeys<HTMLElement>(all.map((r) => r.id), selected?.id, pick);
 
   return (
     <div className="skills-pane">
@@ -55,12 +57,12 @@ export function PageEdits() {
         : !all.length ? <p className="muted">No page edits are waiting.</p>
         : (
           <div className="review">
-            <nav className="review-list" aria-label="Page edits">
+            <nav className="review-list" aria-label="Page edits" ref={keys.ref} onKeyDown={keys.onKeyDown}>
               {groups.map((g) => (
                 <div key={g.key} role="group" aria-label={g.title}>
                   <h2 className="review-group">{g.title}</h2>
                   {g.rows.map((r) => (
-                    <button key={r.id} className={`review-item ${selected?.id === r.id ? "on" : ""}`} aria-current={selected?.id === r.id} onClick={() => pick(r.id)}>
+                    <button key={r.id} data-key={r.id} className={`review-item ${selected?.id === r.id ? "on" : ""}`} aria-current={selected?.id === r.id} onClick={() => pick(r.id)}>
                       <NotebookPen size="1.3em" aria-hidden />
                       <span className="grow">{r.path}<br /><span className="muted small">{g.key === "other" ? where(r).short : age(r.created)}{r.orphaned ? " · folder gone" : ""}</span></span>
                     </button>

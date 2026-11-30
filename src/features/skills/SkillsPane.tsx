@@ -8,6 +8,7 @@ import { learningQuery, skillAction, skillHistory, skillLink, skillProposalsQuer
 import { openSession, openSettings, replaceIfStill, useApp } from "../../store";
 import { Markdown } from "../../ui/Markdown";
 import { Confirm } from "../../ui/Modal";
+import { useListKeys } from "../../ui/listKeys";
 import { ArrowLink, Row, Section } from "../../ui/Page";
 import { toast } from "../../ui/toast";
 import { noteQuery } from "../viewer/NoteView";
@@ -133,6 +134,12 @@ export function SkillsPane() {
   const waitingList = proposals.data ?? [];
   const proposal = waitingList.find((p) => p.id === pickedProposal);
   const selected = proposal ? undefined : list.find((s) => s.name === picked) ?? list[0];
+  // Up and Down move through the proposals and the skills; Recent reviews open a session, so they are left out.
+  const keys = useListKeys<HTMLElement>(
+    [...waitingList.map((p) => `p:${p.id}`), ...list.map((s) => `s:${s.name}`)],
+    proposal ? `p:${proposal.id}` : selected ? `s:${selected.name}` : undefined,
+    (key) => go({ page: "notes", view: "skills", ...(key.startsWith("p:") ? { proposal: key.slice(2) } : { skill: key.slice(2) }) }, { replace: true }),
+  );
   const upkeep = () => skillsUpkeep().then((made) => {
     toast(made.length ? `${made.length} archive proposal${made.length === 1 ? "" : "s"} added under Waiting for you` : "No skill is stale or flagged");
     client.invalidateQueries({ queryKey: ["skills"] });
@@ -143,7 +150,7 @@ export function SkillsPane() {
       <div className="section-head">
         <h1>Skills</h1>
         <span className="fill" />
-        <button onClick={upkeep} title="Propose archiving skills unused for 30 days, or whose sessions are mostly rejected">Check for stale skills</button>
+        <button onClick={upkeep} title="Propose archiving skills unused for 30 days, or whose sessions mostly crashed">Check for stale skills</button>
       </div>
       <p className="muted small">
         Procedures published to Claude Code and Codex. A skill made from a runbook note stays in sync with it.{" "}
@@ -153,12 +160,12 @@ export function SkillsPane() {
         {status && <> <ArrowLink onClick={() => openSettings("learning")}>Learning settings</ArrowLink></>}
       </p>
       <div className="review">
-        <nav className="review-list" aria-label="Skills">
+        <nav className="review-list" aria-label="Skills" ref={keys.ref} onKeyDown={keys.onKeyDown}>
           {waitingList.length > 0 && (
             <div role="group" aria-label="Waiting for you">
               <h2 className="review-group">Waiting for you</h2>
               {waitingList.map((p) => (
-                <button key={p.id} className={`review-item ${proposal?.id === p.id ? "on" : ""}`} aria-current={proposal?.id === p.id}
+                <button key={p.id} data-key={`p:${p.id}`} className={`review-item ${proposal?.id === p.id ? "on" : ""}`} aria-current={proposal?.id === p.id}
                   onClick={() => go({ page: "notes", view: "skills", proposal: p.id }, { replace: true })}>
                   <Sparkles size="1.3em" aria-hidden />
                   <span className="grow">{proposalTitle(p)}<br /><span className="muted small">proposal</span></span>
@@ -174,7 +181,7 @@ export function SkillsPane() {
           {list.map((s) => {
             const state = skillState(s);
             return (
-              <button key={s.name} className={`review-item ${selected?.name === s.name ? "on" : ""}`} aria-current={selected?.name === s.name}
+              <button key={s.name} data-key={`s:${s.name}`} className={`review-item ${selected?.name === s.name ? "on" : ""}`} aria-current={selected?.name === s.name}
                 onClick={() => go({ page: "notes", view: "skills", skill: s.name }, { replace: true })}>
                 {s.link?.paused && !s.archived ? <RefreshCwOff size="1.3em" aria-hidden /> : <Sparkles size="1.3em" aria-hidden />}
                 <span className="grow">{s.name}<br /><span className={`small ${state.tone === "failed" ? "error" : "muted"}`}>{s.link?.paused && !s.archived ? "Sync paused: choose a text" : state.label}</span></span>

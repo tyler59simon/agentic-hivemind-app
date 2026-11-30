@@ -1,7 +1,7 @@
 // Home's pure part: which open items belong to a project, how they fall into the sections of the open list, and how far back the
 // "since you were last here" section reads. The page passes in what its queries returned.
 import type { Milestone } from "../../lib/executive";
-import type { NoteRow, Project } from "../../lib/lm";
+import type { NoteRow, Project, System } from "../../lib/lm";
 import type { Notebook } from "../../lib/notebooks";
 import { itemsTagged, looseRefs } from "../executive/portfolio";
 import { insideRepos } from "../projects/scope";
@@ -102,17 +102,18 @@ export function rememberVisit(scope: string, now = Date.now()) {
   try { localStorage.setItem(`${VISIT_KEY}.${scope}`, String(now)); } catch { /* not remembered */ }
 }
 
-/** A row of "Needs you" for a group of things that wait for the user; the page opens where they are decided. */
-export interface WaitingRow { key: "arch-proposals" | "arch-behind" | "pages" | "syncs"; text: string }
+/** A row of "Needs you" for something that waits for the user, and where it is decided. */
+export interface WaitingRow { key: string; text: string; open: { system: string } | { pages: true } | { skill: string } }
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** One row for each group that has something. Capture batches get a row each and skill proposals a row under agent needs, both
- *  built by the page. */
-export function waitingNeeds(c: { archProposals?: number; archBehind?: number; pages?: number; syncs?: number }): WaitingRow[] {
+/** A row for each system with a proposed update or a snapshot behind, and for each paused skill sync, so each opens the one
+ *  it is about (INBOX-U1); one row for all page edits, which Notes > Agent edits lists. Capture batches get a row each and
+ *  skill proposals a row under agent needs, both built by the page. */
+export function waitingNeeds(c: { archProposals?: Pick<System, "slug" | "name">[]; archBehind?: Pick<System, "slug" | "name">[]; pages?: number; syncs?: string[] }): WaitingRow[] {
   const out: WaitingRow[] = [];
-  if (c.archProposals) out.push({ key: "arch-proposals", text: `${plural(c.archProposals, "architecture update")} proposed` });
-  if (c.archBehind) out.push({ key: "arch-behind", text: `${plural(c.archBehind, "architecture snapshot")} behind` });
-  if (c.pages) out.push({ key: "pages", text: `${plural(c.pages, "page edit")} proposed by agents` });
-  if (c.syncs) out.push({ key: "syncs", text: `${plural(c.syncs, "skill sync", "skill syncs")} paused` });
+  for (const s of c.archProposals ?? []) out.push({ key: `arch-proposals:${s.slug}`, text: `${s.name}: architecture update proposed`, open: { system: s.slug } });
+  for (const s of c.archBehind ?? []) out.push({ key: `arch-behind:${s.slug}`, text: `${s.name}: architecture snapshot behind`, open: { system: s.slug } });
+  if (c.pages) out.push({ key: "pages", text: `${plural(c.pages, "page edit")} proposed by agents`, open: { pages: true } });
+  for (const name of c.syncs ?? []) out.push({ key: `sync:${name}`, text: `${name}: skill sync paused`, open: { skill: name } });
   return out;
 }

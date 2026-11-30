@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { QueryClient } from "@tanstack/react-query";
 import {
-  decodeBase, docAccept, docAcceptEdited, docProposal, docProposals, docFolderUnset, docReadFile, docReject, domains, proposalAccept, proposalAcceptWith, proposalReject, proposalShow,
-  proposalsList, setBridgeGeneration, setTransport, type DocProposal, type DocProposalRow, type DomainInfo, type Invoke,
+  decodeBase, docAccept, docAcceptEdited, docProposal, docProposals, docFolderUnset, docReadFile, docReject, domains,
+  setBridgeGeneration, setTransport, type DocProposal, type DocProposalRow, type DomainInfo, type Invoke,
 } from "../../lib/lm";
 import { folderPolicyEnabled, useConnection } from "../../lib/connection";
 import type { Notebook } from "../../lib/notebooks";
@@ -98,37 +98,20 @@ describe("proposals", () => {
 });
 
 describe("one proposals command (CON-25)", () => {
-  it("every proposal wrapper runs `proposals`, a note's with its kind and a page edit's with --include-private", async () => {
+  it("every page edit wrapper runs `proposals` with --include-private", async () => {
     const seen = answer(() => ({ proposals: [], proposal: {} }));
-    await proposalsList();
-    await proposalShow("abcd1234");
-    await proposalAccept("abcd1234");
-    await proposalAcceptWith("abcd1234", { title: "T", body: "B", type: "decision" }, "architecture");
-    await proposalReject("abcd1234", "known");
-    await proposalReject("abcd1235");
     await docProposals();
     await docProposals("demo", "plans");
     await docProposal("0123456789ab");
     await docAccept("0123456789ab");
     await docReject("0123456789ab");
     expect(seen).toEqual([
-      ["proposals", "list", "--kind", "note", "--actor", "viewer"],
-      ["proposals", "show", "abcd1234", "--actor", "viewer"],
-      ["proposals", "accept", "abcd1234"],
-      ["capture", "--from-proposal", "abcd1234", "--type", "decision", "--concern", "architecture", "T", "B"],
-      ["proposals", "reject", "abcd1234", "--reason", "known"],
-      ["proposals", "reject", "abcd1235"],
       ["proposals", "list", "--kind", "page", "--include-private", "--actor", "viewer"],
       ["proposals", "list", "--kind", "page", "--domain", "demo", "--notebook=plans", "--include-private", "--actor", "viewer"],
       ["proposals", "show", "0123456789ab", "--include-private", "--actor", "viewer"],
       ["proposals", "accept", "0123456789ab", "--include-private"],
       ["proposals", "reject", "0123456789ab", "--include-private"],
     ]);
-  });
-
-  it("a note's show reply is unwrapped from {kind, proposal}", async () => {
-    answer(() => ({ ok: true, kind: "note", proposal: { id: "abcd1234", status: "pending", note: { title: "T", body: "B" } } }));
-    expect((await proposalShow("abcd1234")).note.title).toBe("T");
   });
 
   it("proposals writes carry the bridge generation, like doc writes", async () => {

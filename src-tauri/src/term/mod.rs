@@ -273,12 +273,10 @@ impl Manager {
             }
             return Ok(view);
         };
-        self.launch(&mut terms, &info, mode, found?, thread, existing, &saved, (cols, rows), output, replay, None)
+        self.launch(&mut terms, &info, mode, found?, thread, existing, &saved, (cols, rows), output, replay)
     }
 
-    /// Start the program of a session whose terminal map is locked by the caller (`terms`). `feedback` is set only by
-    /// `resume_with`, which holds the session's reservation: the final argument then points the CLI at that file, and the
-    /// reservation is not a reason to refuse.
+    /// Start the program of a session whose terminal map is locked by the caller (`terms`).
     #[allow(clippy::too_many_arguments)] // each argument is one independent part of one start
     fn launch(
         &self,
@@ -292,7 +290,6 @@ impl Manager {
         (cols, rows): (u16, u16),
         output: Output,
         replay: bool,
-        feedback: Option<&Path>,
     ) -> Result<TermInfo, String> {
         let inner = &self.inner;
         let session_id = info.id.as_str();
@@ -306,7 +303,7 @@ impl Manager {
             Engine::Claude => std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| signal::prepare_claude(&own_dir, &exe)).ok(),
             Engine::Codex => None,
         };
-        cli.args.extend(start_args(info, mode, signals.as_deref(), &own_dir.join("context"), thread.as_deref(), feedback));
+        cli.args.extend(start_args(info, mode, signals.as_deref(), &own_dir.join("context"), thread.as_deref()));
         if replay {
             send_saved(&scrollback_path, &output);
         }
@@ -324,11 +321,7 @@ impl Manager {
                 info.cli_title = None;
             }
         };
-        if feedback.is_some() {
-            inner.agents.amend(session_id, set_running)?;
-        } else {
-            inner.agents.amend_unreserved(session_id, RESERVED, set_running)?;
-        }
+        inner.agents.amend_unreserved(session_id, RESERVED, set_running)?;
         let run = Run {
             id: session_id.to_string(),
             session_id: Some(session_id.to_string()),
@@ -850,9 +843,8 @@ impl Inner {
     }
 }
 
-/// A session terminal's arguments after the launch prefix: attention, then the session's own (section 5.4), then, for a
-/// resume that carries review feedback, the prompt that points the CLI at that file.
-fn start_args(info: &SessionInfo, mode: StartMode, signals: Option<&Path>, context: &Path, thread: Option<&str>, feedback: Option<&Path>) -> Vec<String> {
+/// A session terminal's arguments after the launch prefix: attention, then the session's own (section 5.4).
+fn start_args(info: &SessionInfo, mode: StartMode, signals: Option<&Path>, context: &Path, thread: Option<&str>) -> Vec<String> {
     let engine = Engine::of(&info.adapter);
     let mut args = launch::signal_args(engine, signals);
     args.extend(launch::session_args(
@@ -868,9 +860,6 @@ fn start_args(info: &SessionInfo, mode: StartMode, signals: Option<&Path>, conte
         info.no_task,
         thread,
     ));
-    if let Some(file) = feedback {
-        args.push(launch::review_prompt(file));
-    }
     args
 }
 
@@ -1825,33 +1814,25 @@ mod tests {
     }
 
     #[test]
-    fn a_resume_with_feedback_ends_with_the_pointer_prompt() {
+    fn a_resume_names_the_conversation_to_resume() {
         let rig = Rig::new("resume-args");
         let id = rig.session(Some(rig.plain_tree()));
-        let file = Path::new("C:/data/terminals/x/context/review-2.md");
-        let pointer = format!("Read the file {}. It holds review feedback on your changes.", file.display());
         let context = Path::new("C:/data/terminals/x/context");
         let claude = SessionInfo { id: id.clone(), ..Rig::info(&id, None) };
-        let args = start_args(&claude, StartMode::Resume, Some(Path::new("C:/data/signals.json")), context, None, Some(file));
-        assert_eq!(args.last(), Some(&pointer));
+        let args = start_args(&claude, StartMode::Resume, Some(Path::new("C:/data/signals.json")), context, None);
         assert_eq!(&args[..2], ["--settings", "C:/data/signals.json"]);
         let at = args.iter().position(|a| a == "--resume").unwrap();
         assert_eq!(args[at + 1], id);
         // An imported conversation resumes by its own id.
-        let args = start_args(&claude, StartMode::Resume, None, context, Some("conv-1"), Some(file));
+        let args = start_args(&claude, StartMode::Resume, None, context, Some("conv-1"));
         assert_eq!(args[args.iter().position(|a| a == "--resume").unwrap() + 1], "conv-1");
-        assert_eq!(args.last(), Some(&pointer));
-        // Without feedback nothing is added.
-        assert_ne!(start_args(&claude, StartMode::Resume, None, context, None, None).last(), Some(&pointer));
 
         let codex = SessionInfo { adapter: "codex".into(), ..claude.clone() };
-        let args = start_args(&codex, StartMode::Resume, None, context, Some("thread-9"), Some(file));
+        let args = start_args(&codex, StartMode::Resume, None, context, Some("thread-9"));
         let at = args.iter().position(|a| a == "resume").unwrap();
         assert_eq!(args[at + 1], "thread-9");
-        assert_eq!(args.last(), Some(&pointer));
-        let args = start_args(&codex, StartMode::Resume, None, context, None, Some(file));
+        let args = start_args(&codex, StartMode::Resume, None, context, None);
         assert_eq!(args[args.iter().position(|a| a == "resume").unwrap() + 1], "--last");
-        assert_eq!(args.last(), Some(&pointer));
         assert!(args.contains(&"--no-alt-screen".to_string()));
         rig.clean();
     }

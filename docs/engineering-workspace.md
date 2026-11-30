@@ -51,9 +51,9 @@ When a chat work session ends in a way worth learning from, Hivemind asks a sepa
 
 A skill is a `SKILL.md` procedure Claude Code and Codex load by name. Hivemind keeps every version in its library and publishes the current one to `~/.claude/skills/<name>` and `~/.codex/skills/<name>`, each with a `.hivemind-skill.json` marker (name, version, SHA-256). `HIVEMIND_SKILL_DIRS` replaces those two folders, for tests.
 
-- A skill comes from a session whose edits the user approved, or from a runbook note (Make a skill). Every proposal needs When to use, When not to use and Steps sections, and the user's approval. Settings can let reviewed patches to a skill with at least 3 approved uses apply without asking (off by default).
+- A skill comes from a runbook note (Make a skill), or from a session approved before the Inbox was removed (INBOX-2). Every proposal needs When to use, When not to use and Steps sections, and the user's approval. Settings can let reviewed patches to a skill with at least 3 passed sessions apply without asking (off by default).
 - Hivemind never writes a folder without its marker, so it cannot overwrite a skill it did not make. A published copy edited by hand is shown as edited; the user keeps the edit as a new version or restores a version.
-- Uses are read from session logs (Claude's Skill tool, and Codex reading a `SKILL.md`). Reliability is the share of sessions that used the skill and were approved. It is a correlation, not proof that the skill helped.
+- Uses are read from session logs (Claude's Skill tool, and Codex reading a `SKILL.md`). Reliability is the share of sessions that used the skill and passed: since INBOX-2 (decided by the user on 2026-11-29) a session passes when it finishes without crashing, and before that it passed when the user approved it. It is a correlation, not proof that the skill helped.
 - Upkeep proposes archiving skills unused for 30 days, or with reliability under 50% over 4 or more uses. Archiving unpublishes and keeps every version.
 - `skills/ledger.jsonl` records who changed what, and every change can be undone by restoring a version.
 

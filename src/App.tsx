@@ -234,11 +234,10 @@ function useLiveRefresh(enabled: boolean) {
         invalidateWiki(client); // projects.json and bindings decide the wiki's projects and folders (both editions)
       }),
       listen("agent-sessions-changed", () => client.invalidateQueries({ queryKey: ["agent", "sessions"] })),
-      // A post-session review finished: its drafts are in the proposal inbox and the skill proposals.
+      // A post-session review finished: its run and any skill proposal changed.
       listen("learning-changed", () => {
         client.invalidateQueries({ queryKey: ["learning"] });
         client.invalidateQueries({ queryKey: ["skills"] });
-        client.invalidateQueries({ queryKey: ["proposals"] });
       }),
       // Skill sync changed a skill or its note (a watcher, a connect, or a focus pass).
       listen("skills-changed", () => client.invalidateQueries({ queryKey: ["skills"] })),

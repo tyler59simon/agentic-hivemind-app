@@ -6,8 +6,8 @@ const run = (o = {}) => ({ session: "s", title: "T", at: 0, trigger: "approved" 
 
 describe("skill helpers", () => {
   it("states reliability as a count, or says there is none", () => {
-    expect(reliabilityText({ approved: 4, rejected: 1, reliability: 0.8 })).toBe("4 of 5 approved (80%)");
-    expect(reliabilityText({ approved: 0, rejected: 0, reliability: null })).toBe("No judged sessions yet");
+    expect(reliabilityText({ passed: 4, failed: 1, reliability: 0.8 })).toBe("4 of 5 sessions passed (80%)");
+    expect(reliabilityText({ passed: 0, failed: 0, reliability: null })).toBe("No finished sessions yet");
   });
 
   it("picks the most urgent state", () => {

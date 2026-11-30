@@ -24,7 +24,7 @@ pub const STALE_DAYS: u64 = 30;
 /// Reliability under this share, across at least FLAG_USES decided sessions, flags a skill.
 pub const FLAG_RELIABILITY: f64 = 0.5;
 pub const FLAG_USES: usize = 4;
-/// A reviewer patch applies without asking (when the setting is on) only to skills with this many approved uses.
+/// A reviewer patch applies without asking (when the setting is on) only to skills with this many passed sessions.
 pub const AUTO_PATCH_USES: usize = 3;
 const DESCRIPTION_MAX: usize = 1024;
 const BODY_MAX: usize = 40_000;
@@ -219,7 +219,9 @@ struct Use {
     engine: String,
 }
 
-/// How a session's work was judged, for reliability.
+/// How a session ended, for reliability. Since INBOX-2 (no approvals) the user decided on 2026-11-29 that a session that
+/// finished without crashing passes and a crash fails. Approved, ChangesRequested and Dismissed are older rows that still load:
+/// Approved counts as a pass, the other two as fails.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -227,6 +229,13 @@ pub enum Outcome {
     ChangesRequested,
     Dismissed,
     Failed,
+    Finished,
+}
+
+impl Outcome {
+    fn passed(self) -> bool {
+        matches!(self, Outcome::Approved | Outcome::Finished)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -285,10 +294,11 @@ pub struct SkillView {
     pub copies: Vec<Copy>,
     pub uses: usize,
     pub last_used: Option<u64>,
-    pub approved: usize,
-    /// Changes requested, discarded or failed.
-    pub rejected: usize,
-    /// approved / (approved + rejected); None before any decided session. A correlation, not proof.
+    /// Sessions that finished without crashing (or, before INBOX-2, were approved).
+    pub passed: usize,
+    /// Sessions that crashed (or, before INBOX-2, were sent back or dismissed).
+    pub failed: usize,
+    /// passed / (passed + failed); None before any ended session. A correlation, not proof.
     pub reliability: Option<f64>,
     pub stale: bool,
     pub flagged: bool,
@@ -949,9 +959,9 @@ impl Skills {
             let mine: Vec<&Use> = uses.iter().filter(|u| u.skill == meta.name).collect();
             let last_used = mine.iter().map(|u| u.at).max();
             let judged: Vec<Outcome> = mine.iter().filter_map(|u| outcomes.get(&u.session).copied()).collect();
-            let approved = judged.iter().filter(|o| **o == Outcome::Approved).count();
-            let rejected = judged.len() - approved;
-            let reliability = (!judged.is_empty()).then(|| approved as f64 / judged.len() as f64);
+            let passed = judged.iter().filter(|o| o.passed()).count();
+            let failed = judged.len() - passed;
+            let reliability = (!judged.is_empty()).then(|| passed as f64 / judged.len() as f64);
             let since = last_used.unwrap_or(meta.updated_at);
             let stale = !meta.archived && now.saturating_sub(since) > STALE_DAYS * DAY_MS;
             let flagged = !meta.archived && judged.len() >= FLAG_USES && reliability.is_some_and(|r| r < FLAG_RELIABILITY);
@@ -961,8 +971,8 @@ impl Skills {
                 copies: self.copies(&meta),
                 uses: mine.len(),
                 last_used,
-                approved,
-                rejected,
+                passed,
+                failed,
                 reliability,
                 stale,
                 flagged,
@@ -975,7 +985,7 @@ impl Skills {
     pub fn upkeep(&self, now: u64) -> Vec<Proposal> {
         self.list(now).into_iter().filter(|s| s.stale || s.flagged).filter_map(|s| {
             let reason = if s.flagged {
-                format!("Sessions that used it were approved {} of {} times.", s.approved, s.approved + s.rejected)
+                format!("Sessions that used it passed {} of {} times.", s.passed, s.passed + s.failed)
             } else {
                 format!("Not used in the last {STALE_DAYS} days.")
             };
@@ -983,9 +993,9 @@ impl Skills {
         }).collect()
     }
 
-    /// Whether a reviewer patch to this skill may apply without asking: enough approved uses and no edited copy.
+    /// Whether a reviewer patch to this skill may apply without asking: enough passed sessions and no edited copy.
     pub fn trusted(&self, name: &str, now: u64) -> bool {
-        self.list(now).iter().any(|s| s.meta.name == name && s.approved >= AUTO_PATCH_USES && !s.flagged && s.copies.iter().all(|c| c.state != "edited"))
+        self.list(now).iter().any(|s| s.meta.name == name && s.passed >= AUTO_PATCH_USES && !s.flagged && s.copies.iter().all(|c| c.state != "edited"))
     }
 }
 
@@ -1268,7 +1278,7 @@ mod tests {
         }
         skills.record_outcome("d", Outcome::Approved).unwrap();
         let view = &skills.list(now_ms())[0];
-        assert_eq!((view.uses, view.approved, view.rejected, view.reliability), (4, 2, 2, Some(0.5)));
+        assert_eq!((view.uses, view.passed, view.failed, view.reliability), (4, 2, 2, Some(0.5)));
         assert!(!view.flagged && !view.stale);
         skills.record_outcome("d", Outcome::ChangesRequested).unwrap();
         assert!(skills.list(now_ms())[0].flagged);
@@ -1278,6 +1288,25 @@ mod tests {
         assert_eq!((made.len(), made[0].kind, made[0].by.as_str()), (1, Kind::Archive, "upkeep"));
         assert!(skills.upkeep(later).is_empty(), "one proposal at a time");
         assert!(!skills.trusted("used", now_ms()));
+    }
+
+    // INBOX-D1: with no approvals, a session that finished cleanly is a pass, so a skill's score can rise and auto-patch can unlock.
+    #[test]
+    fn a_clean_finish_passes_and_counts_toward_auto_patch() {
+        let (_g, skills, _t) = store("finished");
+        let p = create(&skills, "used");
+        skills.decide(&p.id, true, None, "user", None).unwrap();
+        let known = skills.names();
+        for (session, outcome) in [("a", Outcome::Approved), ("b", Outcome::Finished), ("c", Outcome::Failed)] {
+            skills.record_uses(session, "claude", &known).unwrap();
+            skills.record_outcome(session, outcome).unwrap();
+        }
+        let view = &skills.list(now_ms())[0];
+        assert_eq!((view.passed, view.failed), (2, 1));
+        assert!(!skills.trusted("used", now_ms()));
+        skills.record_uses("d", "claude", &known).unwrap();
+        skills.record_outcome("d", Outcome::Finished).unwrap();
+        assert!(skills.trusted("used", now_ms()));
     }
 
     #[test]

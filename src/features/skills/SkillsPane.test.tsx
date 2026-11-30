@@ -27,7 +27,7 @@ async function mount() {
 
 const skill = (name: string, over: Record<string, unknown> = {}) => ({
   name, description: "d", version: 1, archived: false, createdAt: 1, updatedAt: 1, notes: [], sessions: [], body: "b", versions: [1], copies: [],
-  uses: 0, lastUsed: null, approved: 0, rejected: 0, reliability: null, stale: false, flagged: false, link: null, ...over,
+  uses: 0, lastUsed: null, passed: 0, failed: 0, reliability: null, stale: false, flagged: false, link: null, ...over,
 });
 const proposal = { id: "p1", kind: "create", name: "deploy", description: "Use when deploying", body: "## When to use", reason: "", baseVersion: null,
   session: null, sessionTitle: null, note: null, by: "reviewer", state: "pending", createdAt: 1, decidedAt: null, decision: null };
@@ -55,4 +55,18 @@ it("shows a paused skill's sync choices in its detail", async () => {
   expect(el.textContent).toContain("Sync paused: ingest");
   expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Keep the skill file")).toBe(true);
   expect(el.textContent).not.toContain("Inbox");
+});
+
+// INBOX-U2: Up and Down move through the proposals and then the skills, and focus follows.
+it("moves through proposals and skills with the arrow keys", async () => {
+  replies = { skills_list: [skill("ingest")], skill_proposals: [proposal] };
+  useApp.setState({ route: { page: "notes", view: "skills", proposal: "p1" } });
+  const el = await mount();
+  const nav = el.querySelector("nav.review-list")!;
+  expect((document.activeElement as HTMLElement).dataset.key).toBe("p:p1");
+  await act(async () => { nav.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  expect(useApp.getState().route).toEqual({ page: "notes", view: "skills", skill: "ingest" });
+  expect((document.activeElement as HTMLElement).dataset.key).toBe("s:ingest");
+  await act(async () => { nav.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  expect(useApp.getState().route).toEqual({ page: "notes", view: "skills", skill: "ingest" });
 });

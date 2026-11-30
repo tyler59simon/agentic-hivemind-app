@@ -96,25 +96,22 @@ export function NeedsReview({ project }: { project?: Project }) {
   const system = useMemo(() => (project ? systemsForProject(project, (registry.data?.systems ?? []).filter((s) => s.status !== "retired"))[0] : undefined), [project, registry.data]);
   // A capture batch with no project, or one for a project not picked, still waits; it is shown on the project it is for, or everywhere when it has none.
   const captures = waiting.captures;
-  const rows = waitingNeeds({ archProposals: waiting.proposals.length, archBehind: waiting.behind.length, pages: waiting.pages.length, syncs: waiting.syncs.length });
+  const rows = waitingNeeds({
+    archProposals: waiting.proposals.map((i) => i.system), archBehind: waiting.behind.map((i) => i.system),
+    pages: waiting.pages.length, syncs: waiting.syncs.map((s) => s.name),
+  });
   const automations = useQuery({ ...automationsQuery(), retry: false });
   const drift = useQuery({ ...driftQuery(system?.slug ?? ""), enabled: !!system, retry: false });
   const needs = agentNeeds({ skillDrafts: waiting.skills.length, runs: automations.data?.runs ?? [], drift: drift.data, behindShown: waiting.behind.length > 0, now: Date.now() });
   const open = (n: Need) => (n.target.page === "skills" ? openSkills()
     : n.target.page === "architecture" ? openSystem(n.target.system) : openSettings("schedules"));
-  // Architecture rows open the one system they are about, or the Architecture tab when there are several.
-  const openArchitecture = (key: WaitingRow["key"]) => {
-    const slugs = [...new Set((key === "arch-proposals" ? waiting.proposals : waiting.behind).map((i) => i.system.slug))];
-    if (slugs.length === 1) openSystem(slugs[0]);
-    else go({ page: "home", tab: "architecture" });
-  };
-  const openRow = (r: WaitingRow) => (r.key === "pages" ? openPageEdits() : r.key === "syncs" ? openSkills(waiting.syncs[0]?.name) : openArchitecture(r.key));
+  const openRow = ({ open }: WaitingRow) => ("system" in open ? openSystem(open.system) : "skill" in open ? openSkills(open.skill) : openPageEdits());
   return (
     <Section title="Needs you" count={rows.length + needs.length + captures.length} loading={waiting.loading}
       empty={!waiting.loading && !waiting.error && !rows.length && !needs.length && !captures.length ? "Nothing is waiting for you." : undefined}>
       {!!waiting.error && <p className="error small">Some waiting items could not be read: {classify(waiting.error).message}</p>}
       {rows.map((r) => (
-        <Row key={r.key} icon={r.key.startsWith("arch") ? <Layers size="1.3em" aria-hidden /> : <Clock size="1.3em" aria-hidden />} onClick={() => openRow(r)}>{r.text}</Row>
+        <Row key={r.key} icon={"system" in r.open ? <Layers size="1.3em" aria-hidden /> : <Clock size="1.3em" aria-hidden />} onClick={() => openRow(r)}>{r.text}</Row>
       ))}
       {captures.map((b) => (
         <Row key={b.id} icon={<Inbox size="1.3em" aria-hidden />} onClick={() => go({ page: "home", capture: b.id })} meta={b.items.filter((i) => i.state === "pending").length || undefined}>

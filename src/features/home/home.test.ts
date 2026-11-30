@@ -131,17 +131,22 @@ describe("since you were last here", () => {
 });
 
 describe("Needs you rows", () => {
-  it("has a row for each group with something", () => {
-    expect(waitingNeeds({ archProposals: 1, archBehind: 2, pages: 1, syncs: 3 })).toEqual([
-      { key: "arch-proposals", text: "1 architecture update proposed" },
-      { key: "arch-behind", text: "2 architecture snapshots behind" },
-      { key: "pages", text: "1 page edit proposed by agents" },
-      { key: "syncs", text: "3 skill syncs paused" },
+  // INBOX-U1: each system and each paused skill gets its own row, which opens that one.
+  it("has a row for each system and paused skill, and one for all page edits", () => {
+    const pay = { slug: "pay", name: "Payments" };
+    const auth = { slug: "auth", name: "Auth" };
+    expect(waitingNeeds({ archProposals: [pay, auth], archBehind: [pay], pages: 2, syncs: ["deploy", "triage"] })).toEqual([
+      { key: "arch-proposals:pay", text: "Payments: architecture update proposed", open: { system: "pay" } },
+      { key: "arch-proposals:auth", text: "Auth: architecture update proposed", open: { system: "auth" } },
+      { key: "arch-behind:pay", text: "Payments: architecture snapshot behind", open: { system: "pay" } },
+      { key: "pages", text: "2 page edits proposed by agents", open: { pages: true } },
+      { key: "sync:deploy", text: "deploy: skill sync paused", open: { skill: "deploy" } },
+      { key: "sync:triage", text: "triage: skill sync paused", open: { skill: "triage" } },
     ]);
   });
 
   it("has no row for an empty group", () => {
     expect(waitingNeeds({})).toEqual([]);
-    expect(waitingNeeds({ pages: 2, syncs: 0 }).map((r) => r.key)).toEqual(["pages"]);
+    expect(waitingNeeds({ pages: 2, syncs: [] }).map((r) => r.key)).toEqual(["pages"]);
   });
 });
