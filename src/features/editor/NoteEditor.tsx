@@ -15,7 +15,7 @@ import { noteQuery } from "../viewer/NoteView";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { MergeDialog } from "./MergeDialog";
 import {
-  acquire, currentStore, editSession, followNote, getSession, loadSession, patchSession, replaceEdit, resolveLegacy, savedNote, sessionKey,
+  acquire, currentStore, editSession, followNote, getSession, loadSession, patchSession, replaceEdit, resolveLegacy, savedNote, sessionKey, trackNoteSave,
   useNoteSessions, type Banner, type EditState,
 } from "./noteSessions";
 import { rewriteIncoming } from "./rewriteIncoming";
@@ -118,6 +118,7 @@ export function NoteEditor({ tab, live, head }: { tab: Tab; live: boolean; head:
     if (unknown.length) { setBanner({ kind: "error", problem: { kind: "unknown-tags", message: "", tags: unknown } }); return; }
     if (problems.length) { setBanner({ kind: "problems", problems }); return; }
     patchSession(key, { saving: true });
+    const saved = trackNoteSave(sess.store, ref); // a move to another window waits for it
     try {
       // Bound to the generation the note was read in: after Hivemind switches stores the save is refused, not sent to the new store.
       const r = await update(ref, { ...payload, expected_revision: s.rev }, { redact: opts.redact, at: sess.generation });
@@ -126,7 +127,7 @@ export function NoteEditor({ tab, live, head }: { tab: Tab; live: boolean; head:
       r.redacted?.length && toast(`Redacted ${r.redacted.length} secret${r.redacted.length === 1 ? "" : "s"}.`, "warn");
       const fresh = await client.fetchQuery({ ...noteQuery(ref), staleTime: 0 });
       // Keeps anything typed while the save was in flight, and deletes the draft only if the saved note covers it.
-      savedNote(sess.store, ref, s, fresh);
+      await savedNote(sess.store, ref, s, fresh);
       ["list", "links", "preview", "history", "activity"].forEach((k) => client.invalidateQueries({ queryKey: [k] }));
       toast('Saved.');
       if (payload.title) offerLinkRewrite(s.base.title, payload.title, sess.generation);
@@ -145,7 +146,7 @@ export function NoteEditor({ tab, live, head }: { tab: Tab; live: boolean; head:
           setBanner({ kind: "error", problem: classify(reloadError) });
         }
       } else setBanner({ kind: "error", problem });
-    } finally { patchSession(key, { saving: false }); }
+    } finally { patchSession(key, { saving: false }); saved(); }
   }, [key, ref, tax.data, types, client]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addTags = (tags: string[]) => setDialog(

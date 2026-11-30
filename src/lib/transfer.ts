@@ -13,8 +13,8 @@ import { Window } from "@tauri-apps/api/window";
 import { create } from "zustand";
 import { draftKeyOf, docKey } from "../documents/keys";
 import { afterTransferOut, connectedStore, keyOf, open, snapshotForTransfer } from "../documents/store";
-import { doneMoving, snapshotNewNote, startMoving } from "../features/editor/newNoteFlush";
-import { currentStore, dropNoteSession, flushNote, getSession, markArrived, noteDraftKey, sessionKey } from "../features/editor/noteSessions";
+import { captureRun, forgetForms, oweNewNote, snapshotNewNote } from "../features/editor/newNoteFlush";
+import { currentStore, dropNoteSession, flushNote, getSession, markArrived, noteDraftKey, noteDraftUnkept, noteSaveRun, oweNoteDraft, sessionKey } from "../features/editor/noteSessions";
 import { setUntitledText, untitledText } from "../features/notes/untitled";
 import { toast } from "../ui/toast";
 import { showTab, useWorkspace, type Tab } from "../workspace/store";
@@ -71,11 +71,12 @@ export function unpack<T = unknown>(bytes: Uint8Array): T {
 }
 
 /** The unsaved state of a moved tab, one entry per document or per tab. Drafts are carried whole, never read back from the disk,
- *  which may not hold them. */
+ *  which may not hold them. `unwritten`: the source could not write the draft, so the target writes it at its next flush until one
+ *  write succeeds. */
 export type Carried =
   | { kind: "file"; draft: FileDraft }                         // a page (also a file of a comparison): its draft record
-  | { kind: "note"; draft: NoteDraft }                         // a Memory note's draft
-  | { kind: "new-note"; tab: string; draft: NoteDraft }        // a new note: title, text, domain, type, tags
+  | { kind: "note"; draft: NoteDraft; unwritten?: boolean }                         // a Memory note's draft
+  | { kind: "new-note"; tab: string; draft: NoteDraft; unwritten?: boolean }        // a new note: title, text, domain, type, tags
   | { kind: "untitled"; tab: string; text: string };           // a text file that was never saved
 
 /** What a move carries. `sessions` and `dirty` came with Stage B and are optional, so a move of clean tabs is unchanged and the
@@ -174,7 +175,7 @@ export function refusal(tabs: Tab[], dirty: Record<string, boolean>): string | n
 const pagesOf = (t: Tab) => (t.kind === "compare" && t.compare ? [t.compare.left, t.compare.right] : t.kind === "file" && t.file && !isBinaryTab(t) ? [t.file] : []);
 
 /** The unsaved state of `tabs`, read once their editors are gone. A page held by a move or a note being merged throws. */
-async function snapshotTabs(tabs: Tab[], dirty: Record<string, boolean>): Promise<Carried[]> {
+async function snapshotTabs(tabs: Tab[]): Promise<Carried[]> {
   const out: Carried[] = [];
   const seen = new Set<string>();
   const store = currentStore();
@@ -183,12 +184,12 @@ async function snapshotTabs(tabs: Tab[], dirty: Record<string, boolean>): Promis
       const text = untitledText(t.id);
       if (text) out.push({ kind: "untitled", tab: t.id, text });
     } else if (t.kind === "new-note") {
-      const draft = await snapshotNewNote(t.id);
-      if (draft) out.push({ kind: "new-note", tab: t.id, draft });
-    } else if (t.kind === "note" && t.ref && store !== undefined && !seen.has(t.ref) && (dirty[t.id] || getSession(sessionKey(store, t.ref)))) {
+      const form = await snapshotNewNote(t.id);
+      if (form) out.push({ kind: "new-note", tab: t.id, draft: form.draft, ...(form.unwritten ? { unwritten: true } : {}) });
+    } else if (t.kind === "note" && t.ref && store !== undefined && !seen.has(t.ref)) {
       seen.add(t.ref);
       const draft = await flushNote(store, t.ref);
-      if (draft) out.push({ kind: "note", draft });
+      if (draft) out.push({ kind: "note", draft, ...(noteDraftUnkept(store, t.ref) ? { unwritten: true } : {}) });
     }
     for (const file of pagesOf(t)) {
       const key = keyOf(file);
@@ -211,6 +212,22 @@ function dropSessions(tabs: Tab[]) {
   }
 }
 
+/** How long a move waits for a save or a capture that was under way when it started. */
+export const SAVE_WAIT_MS = 15_000;
+
+/** Wait for the saves of Memory notes and the captures of new notes among `tabs`: one that ends after the hand-off would delete the
+ *  draft the other window opens from, and a capture would turn the tab into a note only here. Throws when one does not end. */
+async function settleSaves(tabs: Tab[]) {
+  const store = currentStore();
+  const runs = tabs.map((t) => (t.kind === "new-note" ? captureRun(t.id) : t.kind === "note" && t.ref && store !== undefined ? noteSaveRun(store, t.ref) : undefined)).filter((r): r is Promise<void> => !!r);
+  if (!runs.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), SAVE_WAIT_MS); });
+  const slow = await Promise.race([Promise.all(runs).then(() => false as const), late]);
+  clearTimeout(timer);
+  if (slow) throw new Error("A save is still running in this tab, so it stays here. Try again when it is done.");
+}
+
 /** Resolves after the frozen tabs' views have unmounted, so nothing is typed between the snapshot and the move. */
 const unmounted = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -221,14 +238,12 @@ export interface Sent { ok: boolean; error?: string; label?: string }
  *  does not. */
 export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point; focus?: boolean; quiet?: boolean } = {}): Promise<Sent> {
   const ws = useWorkspace.getState();
-  const tabs = withTwins(ws.panes.flatMap((p) => p.tabs), tabIds);
+  let tabs = withTwins(ws.panes.flatMap((p) => p.tabs), tabIds);
   const why = refusal(tabs, ws.dirty);
   const fail = (error: string): Sent => { if (!opts.quiet) toast(error, "error"); return { ok: false, error }; };
   if (why) return fail(why);
-  const ids = tabs.map((t) => t.id);
-  const wasDirty = ids.filter((id) => ws.dirty[id]);
+  let ids = tabs.map((t) => t.id);
   // Freeze first: the placeholder replaces the editors, and only then is the state read, so no keystroke lands in between.
-  startMoving(ids);
   useMoving.getState().set(ids, true);
   let label = to;
   let opened = false;
@@ -238,7 +253,15 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
   let stop = () => {};
   try {
     await unmounted();
-    const sessions = await snapshotTabs(tabs, ws.dirty);
+    await settleSaves(tabs);
+    // A save that just ended changed the tabs (a captured new note is a note tab now, a tab may have closed): read them again.
+    const now = useWorkspace.getState();
+    tabs = withTwins(now.panes.flatMap((p) => p.tabs), ids);
+    if (!tabs.length) throw new Error("That tab is already gone.");
+    const joined = tabs.map((t) => t.id).filter((id) => !ids.includes(id));
+    if (joined.length) { ids = [...ids, ...joined]; useMoving.getState().set(joined, true); await unmounted(); }
+    const wasDirty = tabs.map((t) => t.id).filter((id) => now.dirty[id]);
+    const sessions = await snapshotTabs(tabs);
     // Listening first: the target may confirm before `transfer_put` has returned.
     stop = await listenHere<Done>("transfer-done", (e) => { arrived.set(e.payload.id, e.payload); if (e.payload.id === want) wake(e.payload); });
     if (to === "new") { label = await windowOpen(opts.at); opened = true; }
@@ -260,6 +283,7 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
     const stale = (await Promise.all(tabs.map(draftKeysOfTab))).flat();
     dropSessions(tabs);
     forgetDrafts(stale);
+    forgetForms(ids);
     for (const t of tabs) useWorkspace.getState().takeTab(t.id);
     if (opts.focus !== false) void windowFocus(label).catch(() => undefined);
     return { ok: true, label };
@@ -268,7 +292,6 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
     return fail(e instanceof Error ? e.message : String(e));
   } finally {
     stop();
-    doneMoving(ids);
     useMoving.getState().set(ids, false);
   }
 }
@@ -302,6 +325,9 @@ export async function receiveTransfer(id: string): Promise<void> {
       if (x.kind === "untitled") { setUntitledText(x.tab, x.text); continue; }
       primeDraft(x.draft);
       if (x.kind === "note" && x.draft.ref) markArrived(x.draft.store ?? currentStore() ?? "", x.draft.ref);
+      // A draft the source could not write is this window's to write now: a flush at quit writes it, or says it cannot.
+      if (x.kind === "note" && x.unwritten) oweNoteDraft(x.draft);
+      if (x.kind === "new-note" && x.unwritten) oweNewNote(x.tab, x.draft);
     }
     useWorkspace.getState().insertTabs(tabs);
     const here = useWorkspace.getState();

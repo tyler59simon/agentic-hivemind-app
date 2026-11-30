@@ -221,7 +221,8 @@ describe("the tab menu (DOCOS-1G)", () => {
     await act(async () => {});
     await act(async () => { tabs()[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
     await settle();
-    expect([...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")].every((b) => !b.disabled)).toBe(true);
+    const all = [...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")];
+    expect(all.map((i) => [i.textContent, i.disabled])).toEqual([["Open in new window", false], ["Move to Plan - Hivemind", false]]);
   });
 
   it("shows a tab that is moving as a placeholder and does not close it", async () => {

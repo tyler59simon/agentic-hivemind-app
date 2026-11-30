@@ -104,6 +104,8 @@ Right-click a tab, or press Shift+F10 or the Menu key on it: **Open in new windo
 
 When the target confirms, the source does not close the tabs through the usual consequences of `closeTab`. `dropSessions` calls `afterTransferOut(key)` for each page (it forgets the session, timer and bookkeeping without writing or deleting a draft: `release` would write one, and for a page over 12 MB it would refuse and reopen the page) and `dropNoteSession` for each note. Then `forgetDrafts` clears the cache and `takeTab` removes the tabs. On a refusal, a timeout or an error none of that runs: the sessions are as they were and the tab is unfrozen. A new note's editor remounts from the state it handed over (also primed into this window's draft cache).
 
+Before the snapshot the move waits (up to 15 s, then it fails and unfreezes) for a Memory note save and a new note capture that were under way (`trackNoteSave`, `trackCapture`), then reads the tabs again: a captured new note is a note tab by then, and a tab that shows the same note joins the move. A new note editor leaves its whole form in memory (`rememberForm`) whenever it unmounts, so a tab switch with only a domain, type or tags chosen loses nothing; its debounced draft writes are tracked, and a draft written for a body that is back to the template is deleted. A Memory note or new note draft the source could not write travels with `unwritten`, and the target writes it at its next flush (`oweNoteDraft`, `oweNewNote`) and reports it until it succeeds. A page whose draft failed opens dirty and not kept, so the target `flushAllDrafts` writes it.
+
 A Word or PDF tab with unsaved edits is refused; Stage C moves those.
 
 ## 3. Stages

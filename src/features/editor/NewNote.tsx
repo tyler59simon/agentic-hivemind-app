@@ -16,7 +16,7 @@ import { DirectDialog } from "../plans/DirectDialog";
 import { mergeTags } from "../projects/wizard";
 import { noteQuery } from "../viewer/NoteView";
 import { MarkdownEditor } from "./MarkdownEditor";
-import { isNewNoteMoving, keepForMove, registerNewNote, trackDraftWrite } from "./newNoteFlush";
+import { forgetForms, formOf, registerNewNote, rememberForm, trackCapture, trackDraftWrite } from "./newNoteFlush";
 import { currentStore, noteDraftKey } from "./noteSessions";
 import { ProblemBanner } from "./NoteEditor";
 import { TagPicker } from "./PropertiesForm";
@@ -60,14 +60,27 @@ export function NewNote({ tab }: { tab: Tab }) {
     shownTemplate.current = blank;
     if (blank !== last && fRef.current.body === last) { setF((x) => ({ ...x, body: blank })); setVersion((v) => v + 1); }
   }, [blank]);
-  useEffect(() => { getDraft(draftKey(tab)).then((d) => { if (d) { touchedTags.current = !!d.tagsPicked; setF(d.mine); if (d.domain) setDomain(d.domain); setVersion((v) => v + 1); } }).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Reopened (a tab switch, a move that failed, a move from another window): the draft, else the form the editor last left.
+  const wrote = useRef(false);
+  useEffect(() => {
+    getDraft(draftKey(tab)).then((d) => {
+      const back = d ?? formOf(tab.id);
+      if (!back) return;
+      wrote.current = !!d;
+      touchedTags.current = !!back.tagsPicked;
+      setF(back.mine);
+      if (back.domain) setDomain(back.domain);
+      setVersion((v) => v + 1);
+    }).catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const started = f.title.trim() !== (tab.init?.title ?? "") || f.body !== blank;
   useEffect(() => { setDirty(tab.id, started); updateTab(tab.id, { title: f.title || "New note" }); }, [started, f.title, tab.id, setDirty, updateTab]);
   // Everything the editor holds that a reopened tab needs: the text, the domain, the type and the tags (also whether they were picked).
   const record = (): NoteDraft => ({ key: draftKey(tab), domain, mine: fRef.current, savedAt: new Date().toISOString(), tagsPicked: touchedTags.current || undefined });
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (started) putDraft(record()).catch(() => {});
+      // Tracked, so a flush (a move, a quit) waits for a write that is already under way.
+      if (started) { wrote.current = true; trackDraftWrite(putDraft(record()).catch(() => {})); }
     }, 1000);
     return () => clearTimeout(timer);
   }, [f, domain, started, tab]);
@@ -76,13 +89,19 @@ export function NewNote({ tab }: { tab: Tab }) {
   const flush = useRef<() => Promise<string | null>>(async () => null);
   flush.current = async () => {
     if (saved.current) return null;
-    // A tab on its way to another window hands over all it holds, also a note with a domain, a type or tags and no text.
-    const moving = isNewNoteMoving(tab.id);
-    if (!started && !moving) return null;
     const draft = record();
-    if (moving) keepForMove(tab.id, draft);
-    if (!started) return null;
-    try { await putDraft(draft); return null; } catch (e) { return `${f.title || "New note"}: ${String(e)}`; }
+    if (!started) {
+      // Nothing typed: no draft file, and one written for an earlier state (a body cleared back to the template) goes. The form is
+      // kept in memory for a tab that opens again or moves, also with only a domain, a type or tags chosen.
+      rememberForm(tab.id, draft, false);
+      if (wrote.current) { wrote.current = false; await deleteDraft(draft.key).catch(() => {}); }
+      return null;
+    }
+    wrote.current = true;
+    try { await putDraft(draft); rememberForm(tab.id, draft, false); return null; } catch (e) {
+      rememberForm(tab.id, draft, true);
+      return `${f.title || "New note"}: ${String(e)}`;
+    }
   };
   // A quit or a close waits for the write (newNoteFlush.ts), also the one this unmount starts.
   useEffect(() => {
@@ -103,6 +122,7 @@ export function NewNote({ tab }: { tab: Tab }) {
    *  open while the request runs) is kept as an unsaved draft of the new note, which its editor then opens with. */
   const finish = async (ref: string, title: string, mode: "live" | "reading", sent?: Fields, store?: string) => {
     saved.current = true;
+    forgetForms([tab.id]);
     deleteDraft(draftKey(tab)).catch(() => {});
     let later = false;
     if (sent && JSON.stringify(fRef.current) !== JSON.stringify(sent)) {
@@ -116,7 +136,7 @@ export function NewNote({ tab }: { tab: Tab }) {
       } catch { /* the draft is then merged against what was sent when it is saved */ }
       // Read the buffer once more now: there was typing while the note was fetched. The draft belongs to the store the note was saved in.
       if (store === undefined) toast("The text typed while saving could not be kept as a draft.", "warn");
-      else putDraft({ key: noteDraftKey(store, ref), ref, store, baseRevision, base, mine: fRef.current, savedAt: new Date().toISOString() }).catch(() => toast("The text typed while saving could not be kept as a draft.", "warn"));
+      else await putDraft({ key: noteDraftKey(store, ref), ref, store, baseRevision, base, mine: fRef.current, savedAt: new Date().toISOString() }).catch(() => toast("The text typed while saving could not be kept as a draft.", "warn"));
     }
     setDirty(tab.id, false);
     adoptLooseZoom(tab.id, docKey({ kind: "note", ref }));   // the zoom set while it was new stays with the note
@@ -131,6 +151,7 @@ export function NewNote({ tab }: { tab: Tab }) {
     if (unknown.length) return setBanner(<ProblemBanner problem={{ kind: "unknown-tags", message: "", tags: unknown }} onRedact={() => {}} onAddTags={addTags} />);
     if (problems.length) return setBanner(<div className="banner error"><ul>{problems.map((p) => <li key={p}>{p}</li>)}</ul></div>);
     setSaving(true);
+    const captured = trackCapture(tab.id); // a move to another window waits for it
     setDialog(null);
     closeSimilar();
     const sent = f;
@@ -158,7 +179,7 @@ export function NewNote({ tab }: { tab: Tab }) {
         if (replaced) await askSimilar(replaced.slice(0, replaced.lastIndexOf("@")), undefined, "The note this one replaces changed after you chose it. It is shown here as it is now; choose again.");
         else setBanner(<div className="banner error">{p.message}</div>);
       } else setBanner(<ProblemBanner problem={p} onRedact={() => save(extra, true)} onAddTags={addTags} />);
-    } finally { setSaving(false); }
+    } finally { setSaving(false); captured(); }
   };
 
   /** Ask what to do about the similar note `ref`. It is read first, so the dialog names it as it is now and a replacement

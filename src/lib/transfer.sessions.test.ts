@@ -19,6 +19,8 @@ const fake = vi.hoisted(() => ({
   disk: new Map<string, unknown>(),
   /** Holds `draft_put` open while set. */
   gate: null as Promise<void> | null,
+  /** Makes draft_put fail. */
+  failPut: false,
 }));
 const loadedFile = { text: "on disk", sha256: "s1", size: 7, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf", confidence: "valid" }, readOnly: null, binary: false };
 vi.mock("@tauri-apps/api/core", () => ({
@@ -29,7 +31,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "transfer_cancel") return true;
     if (cmd === "transfer_take") return fake.taken;
     if (cmd === "file_read") return loadedFile;
-    if (cmd === "draft_put") { await fake.gate; fake.disk.set(args!.key!, args!.value); return null; }
+    if (cmd === "draft_put") { await fake.gate; if (fake.failPut) throw new Error("The disk is full"); fake.disk.set(args!.key!, args!.value); return null; }
     if (cmd === "draft_delete") { fake.disk.delete(args!.key!); return null; }
     if (cmd === "draft_get") return fake.disk.get(args!.key!) ?? null;
     return null;
@@ -53,7 +55,7 @@ const store = await import("../documents/store");
 const { draftKeyOf } = await import("../documents/keys");
 const { startDocumentSync } = await import("../documents/sync");
 const sessions = await import("../features/editor/noteSessions");
-const { registerNewNote } = await import("../features/editor/newNoteFlush");
+const { flushNewNotes, registerNewNote, rememberForm, trackCapture } = await import("../features/editor/newNoteFlush");
 const { setUntitledText, untitledText } = await import("../features/notes/untitled");
 
 const ws = () => useWorkspace.getState();
@@ -70,7 +72,7 @@ const fields = (title: string) => ({ title, body: "", type: "knowledge" as const
 
 let stopSync = () => {};
 beforeEach(() => {
-  fake.listeners.length = 0; fake.calls.length = 0; fake.onPut = confirm(); fake.taken = null; fake.disk.clear(); fake.gate = null;
+  fake.listeners.length = 0; fake.calls.length = 0; fake.onPut = confirm(); fake.taken = null; fake.disk.clear(); fake.gate = null; fake.failPut = false;
   useToasts.setState({ items: [] });
   useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("a", "A.md"), page("b", "B.md")], active: "a" }], focused: "p0", dirty: {}, reveal: null });
   t.useMoving.setState({ ids: {} });
@@ -299,7 +301,7 @@ describe("a new note", () => {
     useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "w", kind: "new-note" as const, title: "New note", init: { domain: "d" } }], active: "w" }], focused: "p0", dirty: {} });
     // The editor's flusher, as NewNote registers it: it hands the whole state over while the tab is frozen.
     const state = { key: "new-w", domain: "e", mine: { ...fields("Plan"), type: "decision" as const, tags: ["subject/project"] }, savedAt: "t", tagsPicked: true };
-    const stop = registerNewNote("w", async () => { (await import("../features/editor/newNoteFlush")).keepForMove("w", state); return null; });
+    const stop = registerNewNote("w", async () => { rememberForm("w", state, false); return null; });
     expect(t.refusal(ws().panes[0].tabs, ws().dirty)).toBeNull();
     const result = await t.sendTabs(["w"], "doc-1");
     stop();
@@ -339,5 +341,127 @@ describe("a text file that was never saved", () => {
     expect(untitledText("u")).toBe("never saved");
     expect(ws().panes[0].tabs.map((x) => x.id)).toEqual(["u"]);
     expect(t.isMoving("u")).toBe(false);
+  });
+});
+
+// B04: a draft the source could not write is the target window's to write, until a write succeeds.
+describe("a draft the source could not write", () => {
+  const STORE = "C:/store";
+  const REFN = "d:1";
+
+  it("is written by the target flush of a Memory note, which reports it until it is", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "n", kind: "note" as const, ref: REFN, mode: "live" as const }], active: "n" }], focused: "p0", dirty: { n: true } });
+    sessions.acquire(STORE, REFN);
+    const key = sessions.sessionKey(STORE, REFN);
+    sessions.patchSession(key, { st: { base: fields("Old"), rev: "r1", mine: fields("Old"), version: 1 } });
+    sessions.editSession(key, { title: "New" });
+    fake.failPut = true;
+    expect((await t.sendTabs(["n"], "doc-1")).ok).toBe(true);
+    expect(sent().sessions).toMatchObject([{ kind: "note", unwritten: true, draft: { mine: { title: "New" } } }]);
+    expect(fake.disk.size).toBe(0);
+    await t.receiveTransfer(fake.id);
+    // Nothing loads the note here yet, as for a tab that is not in front: the flush at quit must still care.
+    expect(sessions.noteDraftsPending()).toBe(true);
+    expect(await sessions.flushNoteDrafts()).toEqual([expect.stringContaining("The disk is full")]);
+    fake.failPut = false;
+    expect(await sessions.flushNoteDrafts()).toEqual([]);
+    expect(fake.disk.get(sessions.noteDraftKey(STORE, REFN))).toMatchObject({ mine: { title: "New" } });
+    expect(sessions.noteDraftsPending()).toBe(false);
+    // Written once: a later flush writes nothing.
+    const puts = fake.calls.filter((c) => c.cmd === "draft_put").length;
+    await sessions.flushNoteDrafts();
+    expect(fake.calls.filter((c) => c.cmd === "draft_put")).toHaveLength(puts);
+  });
+
+  it("is written by the target flush of a new note with no editor open", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "w", kind: "new-note" as const }, page("b", "B.md")], active: "w" }], focused: "p0", dirty: {} });
+    const state = { key: "new-w", domain: "e", mine: { ...fields("Plan"), tags: ["subject/project"] }, savedAt: "t" };
+    const stop = registerNewNote("w", async () => { rememberForm("w", state, true); return "Plan: The disk is full"; });
+    expect((await t.sendTabs(["w"], "doc-1")).ok).toBe(true);
+    stop();
+    expect(sent().sessions).toMatchObject([{ kind: "new-note", tab: "w", unwritten: true }]);
+    await t.receiveTransfer(fake.id);
+    fake.failPut = true;
+    expect(await flushNewNotes()).toEqual([expect.stringContaining("The disk is full")]);
+    fake.failPut = false;
+    expect(await flushNewNotes()).toEqual([]);
+    expect(fake.disk.get("new-w")).toMatchObject({ domain: "e", mine: { title: "Plan" } });
+    drafts.forgetDrafts(["new-w"]);
+  });
+
+  it("is written by the target flush of a page too: the page opens dirty and is not marked kept", async () => {
+    await dirtyPage("typed text");
+    fake.failPut = true;
+    expect((await t.sendTabs(["a"], "doc-1")).ok).toBe(true);
+    expect(fake.disk.size).toBe(0);
+    await t.receiveTransfer(fake.id);
+    await vi.waitFor(() => expect(store.useDocuments.getState().docs[KEY]).toMatchObject({ status: "dirty", text: "typed text" }));
+    fake.failPut = false;
+    // The page opened dirty and not kept, so the target flush writes it. (A page whose write fails again keeps its error shown
+    // and is not retried until it is edited: that is how pages already behave.)
+    expect(await store.flushAllDrafts()).toEqual([]);
+    expect([...fake.disk.values()]).toMatchObject([{ mine: "typed text" }]);
+  });
+});
+
+// B05: a save or a capture under way when the move starts ends first.
+describe("a save under way when the move starts", () => {
+  const STORE = "C:/store";
+  const REFN = "d:1";
+  const note = (id: string, ref = REFN) => ({ id, kind: "note" as const, ref, mode: "live" as const });
+
+  it("is waited for, and the tabs are read again once it ended: a saved note moves clean", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [note("n")], active: "n" }], focused: "p0", dirty: { n: true } });
+    sessions.acquire(STORE, REFN);
+    const key = sessions.sessionKey(STORE, REFN);
+    sessions.patchSession(key, { st: { base: fields("Old"), rev: "r1", mine: fields("Old"), version: 1 } });
+    sessions.editSession(key, { title: "New" });
+    const saving = sessions.getSession(key)!.st!;
+    const end = sessions.trackNoteSave(STORE, REFN);
+    const moving = t.sendTabs(["n"], "doc-1");
+    await later();
+    expect(cmds()).not.toContain("transfer_put"); // waits for the save
+    expect(t.isMoving("n")).toBe(true);
+    // The save reaches Living Memory: the note is clean, its draft is gone.
+    await sessions.savedNote(STORE, REFN, saving, { id: "1", domain: "d", title: "New", type: "knowledge", status: "active", tags: [], revision: "r2", body: "" } as never);
+    ws().setDirty("n", false);
+    end();
+    expect((await moving).ok).toBe(true);
+    expect(sent().sessions).toEqual([]);
+    expect(sent().dirty).toEqual([]);
+    sessions.dropNoteSession(STORE, REFN);
+  });
+
+  it("is waited for at most SAVE_WAIT_MS, then the tab stays here, unfrozen", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [note("n")], active: "n" }], focused: "p0", dirty: { n: true } });
+    const end = sessions.trackNoteSave(STORE, REFN);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const moving = t.sendTabs(["n"], "doc-1");
+      await vi.advanceTimersByTimeAsync(t.SAVE_WAIT_MS + 100);
+      expect((await moving).ok).toBe(false);
+      expect(toasts()[0]).toContain("save is still running");
+      expect(cmds()).not.toContain("transfer_put");
+      expect(t.isMoving("n")).toBe(false);
+      expect(ws().panes[0].tabs.map((x) => x.id)).toEqual(["n"]);
+    } finally { vi.useRealTimers(); end(); }
+  });
+
+  it("moves a new note that was captured meanwhile as the note it is now, with the tabs that show that note", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "w", kind: "new-note" as const, title: "Plan" }, page("b", "B.md")], active: "w" }, { id: "p1", tabs: [note("x", "d:9")], active: "x" }], focused: "p0", dirty: { w: true } });
+    const end = trackCapture("w");
+    const moving = t.sendTabs(["w"], "doc-1");
+    await later();
+    expect(cmds()).not.toContain("transfer_put");
+    // The capture ends: the tab is a note tab here, and its draft is gone.
+    ws().updateTab("w", { kind: "note", ref: "d:9", mode: "live", title: "Plan" });
+    ws().setDirty("w", false);
+    end();
+    expect((await moving).ok).toBe(true);
+    const move = sent();
+    expect(move.tabs.map((x) => [x.id, x.kind])).toEqual([["w", "note"], ["x", "note"]]); // the twin joined
+    expect(move.sessions).toEqual([]);
+    expect(t.isMoving("x")).toBe(false);
+    expect(ws().panes.flatMap((p) => p.tabs.map((x) => x.id))).toEqual(["b"]);
   });
 });
