@@ -260,6 +260,10 @@ fn area_at(app: &AppHandle, at: (f64, f64)) -> Option<(i32, i32, u32, u32)> {
 
 /// Put `window` with its top-left at `want` (physical screen pixels), kept inside the monitor there.
 fn place_window(app: &AppHandle, window: &tauri::WebviewWindow, want: (i32, i32)) {
+    // A maximized window is restored when it is moved, so it is restored first: the clamp needs the size it will have there.
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
     if let Some(area) = area_at(app, (want.0 as f64, want.1 as f64))
         && let Ok(size) = window.outer_size()
     {
@@ -634,6 +638,14 @@ mod tests {
         assert_eq!(lost, vec![(waiting, "main".to_string()), (taken, "main".to_string())]);
         assert_eq!(s.held, 1, "a move it was sending stays");
         assert!(s.take(&other, "main", at(2)).is_ok());
+    }
+
+    #[test]
+    fn a_restored_window_is_clamped_by_its_own_size_not_the_maximized_one() {
+        let area = (0, 0, 1920, 1040);
+        // Maximized it fills the work area, so any request lands at the corner; restored (1000x720) it lands where asked.
+        assert_eq!(clamp_origin((600, 300), (1920, 1040), area), (0, 0));
+        assert_eq!(clamp_origin((600, 300), (1000, 720), area), (600, 300));
     }
 
     #[test]

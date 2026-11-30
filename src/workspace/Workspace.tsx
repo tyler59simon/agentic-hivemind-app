@@ -31,7 +31,7 @@ import { destinations, isMoving, refusal, sendTabs, useMoving, type Destination 
 import { Splitter } from "../ui/Splitter";
 import { MAX_PANES, paneSize, railShown, tabLabel, useWorkspace, type Pane, type Tab } from "./store";
 import { modalOpen } from "../ui/layers";
-import { dragClickSwallowed, startTabDrag, useTabDrag } from "./tabDrag";
+import { cancelTabDrag, dragClickSwallowed, startTabDrag, useTabDrag } from "./tabDrag";
 
 /** What a tab shows. */
 export const TAB_VIEWS: Record<Tab["kind"], (tab: Tab) => ReactNode> = {
@@ -89,6 +89,8 @@ export function useCloseTab() {
 function TabPill({ tab, paneId, active, dropBefore, onPick, onClose }: { tab: Tab; paneId: string; active: boolean; dropBefore: boolean; onPick: () => void; onClose: () => void }) {
   const dirty = useWorkspace((s) => !!s.dirty[tab.id]);
   const dragging = useTabDrag((s) => s.drag?.id === tab.id);
+  // A tab that leaves the page mid-drag (closed with Ctrl+W) takes its drag with it.
+  useEffect(() => () => cancelTabDrag(tab.id), [tab.id]);
   const [menu, setMenu] = useState<{ x: number; y: number; from: HTMLElement } | null>(null);
   return (
     <>

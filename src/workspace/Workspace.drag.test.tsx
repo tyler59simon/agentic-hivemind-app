@@ -11,11 +11,13 @@ const fake = vi.hoisted(() => ({
   calls: [] as { cmd: string; args?: unknown }[],
   hit: null as unknown,
   sent: [] as { ids: string[]; to: string; opts: unknown }[],
+  /** When set, `window_hit` answers only once it resolves. */
+  gate: null as Promise<void> | null,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args?: unknown) => {
     fake.calls.push({ cmd, args });
-    if (cmd === "window_hit") { if (fake.hit instanceof Error) throw fake.hit; return fake.hit; }
+    if (cmd === "window_hit") { await fake.gate; if (fake.hit instanceof Error) throw fake.hit; return fake.hit; }
     if (cmd === "windows_list") return [];
     return null;
   }),
@@ -38,6 +40,7 @@ Element.prototype.releasePointerCapture = capture.release;
 const { Workspace } = await import("./Workspace");
 const { useWorkspace } = await import("./store");
 const { useTabDrag, DRAG_PX } = await import("./tabDrag");
+const { useMoving } = await import("../lib/transfer");
 
 let root: Root | null = null;
 /** What `document.elementFromPoint` answers: set per test. */
@@ -78,7 +81,7 @@ async function mount(panes = [{ id: "p0", tabs: [note("a"), note("b"), note("c")
 }
 
 beforeEach(() => {
-  fake.calls.length = 0; fake.sent.length = 0;
+  fake.calls.length = 0; fake.sent.length = 0; fake.gate = null;
   fake.hit = { screen: { x: 1000, y: 500 }, window: { label: "main", x: 150, y: 20 } };
   under = null;
   capture.set.mockClear(); capture.release.mockClear();
@@ -259,7 +262,7 @@ describe("cancelling", () => {
     await release("a", 290, 12);
     await press("b");
     await dragTo("b", 290, 12);
-    await act(async () => { main("b").dispatchEvent(new Event("lostpointercapture")); });
+    await act(async () => { main("b").dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 })); });
     expect(ghost()).toBeNull();
     await release("b", 290, 12);
     await settle();
@@ -280,7 +283,122 @@ describe("cancelling", () => {
     await fire(main("a"), "pointerup", 300, 300, { pointerId: 2 });
     await dragTo("a", 300, 300);
     expect(ghost()).not.toBeNull();
+    // Another pointer's cancel and lost capture leave the drag alone (D08).
+    await fire(main("a"), "pointercancel", 0, 0, { pointerId: 2 });
+    await act(async () => { main("a").dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 2 })); });
+    expect(ghost()).not.toBeNull();
     await fire(main("a"), "pointercancel");
+    expect(ghost()).toBeNull();
+  });
+
+  it("ends the drag when its tab leaves the page, so no release is needed and the next drag can start (D03)", async () => {
+    await mount();
+    under = strip("p0");
+    await press("a");
+    await dragTo("a", 290, 12);
+    expect(ghost()).not.toBeNull();
+    const gone = main("a");
+    await act(async () => { useWorkspace.getState().closeTab("p0", "a"); });
+    // The browser reports the lost capture at the document when the element is gone.
+    expect(ghost()).toBeNull();
+    expect(document.body.classList.contains("tab-dragging")).toBe(false);
+    await act(async () => { document.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 })); });
+    expect(gone.isConnected).toBe(false);
+    await press("b");
+    await dragTo("b", 290, 12);
+    expect(ghost()).not.toBeNull();
+    await fire(main("b"), "pointercancel");
+  });
+
+  it("ends the drag on a lost capture reported at the document", async () => {
+    await mount();
+    await press("a");
+    await dragTo("a", 290, 12);
+    await act(async () => { document.dispatchEvent(new PointerEvent("lostpointercapture", { bubbles: true, pointerId: 1 })); });
+    expect(ghost()).toBeNull();
+    await press("b");
+    await dragTo("b", 290, 12);
+    expect(ghost()).not.toBeNull();
+    await fire(main("b"), "pointercancel");
+  });
+});
+
+describe("a tab that changes while the cursor is being read (D05)", () => {
+  const hold = () => { let open = () => {}; fake.gate = new Promise<void>((r) => { open = r; }); return open; };
+
+  it("is not moved in this window once a menu move has frozen it", async () => {
+    await mount();
+    under = strip("p0");
+    await press("a");
+    await dragTo("a", 290, 12);
+    const open = hold();
+    await release("a", 290, 12);
+    useMoving.getState().set(["a"], true);
+    open();
+    await settle();
+    useMoving.getState().set(["a"], false);
+    expect(layout()).toEqual(["p0:abc", "p1:x"]);
+    expect(fake.sent).toEqual([]);
+  });
+
+  it("is not sent anywhere once it is frozen, and a pop-out whose last tab froze is not moved", async () => {
+    window.location.hash = "#window=doc-3";
+    await mount([{ id: "p0", tabs: [note("a")], active: "a" }]);
+    fake.hit = { screen: { x: 2400, y: 640 }, window: null };
+    await press("a");
+    await dragTo("a", 1500, 900);
+    const open = hold();
+    await release("a", 1500, 900);
+    useMoving.getState().set(["a"], true);
+    open();
+    await settle();
+    useMoving.getState().set(["a"], false);
+    expect(fake.sent).toEqual([]);
+    expect(fake.calls.some((c) => c.cmd === "window_move")).toBe(false);
+  });
+
+  it("is left alone when it closed meanwhile", async () => {
+    await mount();
+    under = strip("p0");
+    await press("a");
+    await dragTo("a", 290, 12);
+    const open = hold();
+    await release("a", 290, 12);
+    await act(async () => { useWorkspace.getState().closeTab("p0", "a"); });
+    open();
+    await settle();
+    expect(layout()).toEqual(["p0:bc", "p1:x"]);
+  });
+});
+
+describe("keyboard focus after a drag (D09)", () => {
+  const frame = () => act(async () => { await new Promise((r) => requestAnimationFrame(() => r(null))); });
+
+  it("is on the moved tab in the other pane when the dragged tab had it", async () => {
+    await mount();
+    under = body("p1");
+    main("b").focus();
+    await press("b");
+    await dragTo("b", 400, 200);
+    await release("b", 400, 200);
+    await settle();
+    await frame();
+    expect(layout()).toEqual(["p0:ac", "p1:xb"]);
+    expect(document.activeElement).toBe(main("b"));
+  });
+
+  it("is not taken when the tab did not have it", async () => {
+    await mount();
+    under = body("p1");
+    const other = document.createElement("input");
+    document.body.append(other);
+    await press("b");
+    other.focus();
+    await dragTo("b", 400, 200);
+    await release("b", 400, 200);
+    await settle();
+    await frame();
+    expect(document.activeElement).toBe(other);
   });
 });
 
