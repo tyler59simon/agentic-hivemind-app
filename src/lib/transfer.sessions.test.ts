@@ -220,18 +220,6 @@ describe("a text page with unsaved edits", () => {
   });
 });
 
-describe("a Word or PDF tab with unsaved edits", () => {
-  it("still stays: its edits have no draft", async () => {
-    stopSync(); // the sync would clear a dot no Word session backs
-    useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("w", "Letter.docx"), page("f", "Scan.pdf")], active: "w" }], focused: "p0", dirty: { w: true } });
-    expect(t.refusal([ws().panes[0].tabs[0]], ws().dirty)).toBe("Save this tab first: Word and PDF tabs with unsaved edits cannot move yet.");
-    expect((await t.sendTabs(["w"], "doc-1", { quiet: true })).ok).toBe(false);
-    expect(cmds()).not.toContain("transfer_put");
-    // Clean ones move, as in Stage A.
-    expect(t.refusal([ws().panes[0].tabs[1]], ws().dirty)).toBeNull();
-  });
-});
-
 describe("a Memory note with unsaved edits", () => {
   const STORE = "C:/store";
   const REFN = "d:1";
@@ -284,7 +272,7 @@ describe("a Memory note with unsaved edits", () => {
     useWorkspace.setState({ panes: [{ id: "p0", tabs: [note("n")], active: "n" }], focused: "p0", dirty: { n: true } });
     const key = edit();
     sessions.patchSession(key, { merging: { base: fields("Old"), mine: fields("New"), theirs: fields("Theirs"), rev: "r2" } });
-    expect(t.refusal([ws().panes[0].tabs[0]], ws().dirty)).toContain("merge");
+    expect(t.refusal([ws().panes[0].tabs[0]])).toContain("merge");
     expect((await t.sendTabs(["n"], "doc-1")).ok).toBe(false);
     expect(toasts()[0]).toContain("merge");
     expect(cmds()).not.toContain("transfer_put");
@@ -302,7 +290,7 @@ describe("a new note", () => {
     // The editor's flusher, as NewNote registers it: it hands the whole state over while the tab is frozen.
     const state = { key: "new-w", domain: "e", mine: { ...fields("Plan"), type: "decision" as const, tags: ["subject/project"] }, savedAt: "t", tagsPicked: true };
     const stop = registerNewNote("w", async () => { rememberForm("w", state, false); return null; });
-    expect(t.refusal(ws().panes[0].tabs, ws().dirty)).toBeNull();
+    expect(t.refusal(ws().panes[0].tabs)).toBeNull();
     const result = await t.sendTabs(["w"], "doc-1");
     stop();
     expect(result.ok).toBe(true);

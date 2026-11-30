@@ -107,13 +107,12 @@ function TabPill({ tab, active, onPick, onClose }: { tab: Tab; active: boolean; 
   );
 }
 
-/** What a tab's menu offers beyond the strip's own controls: move it to a new window or to another window (DOCOS-1G). Tabs with
- *  unsaved edits (Word and PDF, until Stage C) cannot move yet, and the menu says why. */
+/** What a tab's menu offers beyond the strip's own controls: move it to a new window or to another window (DOCOS-1G). A tab that
+ *  cannot move now (a note being merged, a file still opening) is disabled, and the menu says why. */
 function TabMenu({ at, from, tab, onClose }: { at: { x: number; y: number }; from: HTMLElement; tab: Tab; onClose: () => void }) {
   const [others, setOthers] = useState<Destination[]>([]);
   useEffect(() => { let live = true; destinations().then((d) => { if (live) setOthers(d); }).catch(() => undefined); return () => { live = false; }; }, []);
-  const ws = useWorkspace.getState();
-  const why = refusal([tab], ws.dirty);
+  const why = refusal([tab]);
   const move = (to: string) => () => { onClose(); void sendTabs([tab.id], to); };
   return (
     <ContextMenu at={at} from={from} label="Tab menu" onClose={onClose}>

@@ -358,6 +358,41 @@ export function retargetPdf(notebook: string, from: string, to: string) {
   });
 }
 
+/** Wait for the save of one `.pdf` that is under way, if any (a move to another window waits for it). */
+export async function waitPdfSave(key: string) {
+  await inFlightSaves.get(key)?.catch(() => undefined);
+}
+
+/** A PDF session as it travels. The bytes are envelope blobs; `edits`, `past` and `future` are JSON (the envelope stores each
+ *  long string, such as an image annotation's data URL, once). */
+export interface PdfMoved {
+  ref: FileRef;
+  session: Omit<PdfSession, "saving" | "version">;
+}
+
+/** The session of `key` for another window, or null when it has nothing the disk lacks (the other window reads the file, and
+ *  asks for the password again when the PDF is encrypted; a PDF over 64 MB has no bytes in the session). Throws while it is
+ *  loading or saving: the caller waits for a save first. */
+export function exportPdfSession(key: string): PdfMoved | null {
+  const { sessions, refs } = usePdfStore.getState();
+  const s = sessions[key];
+  const ref = refs[key];
+  if (!s || !ref) return null;
+  if (s.status === "loading" || s.saving) throw new Error(`${ref.path} is still ${s.saving ? "saving" : "opening"}.`);
+  if (!isPdfDirty(s) || s.tooLarge || !s.baseBytes) return null;
+  const { status, rev, baseBytes, mergedSources, stamp, readOnly, encrypted, tooLarge, formFields, edits, past, future, error } = s;
+  return { ref, session: { status, rev, baseBytes, mergedSources, stamp, readOnly, encrypted, tooLarge, formFields, edits, past, future, error } };
+}
+
+/** Take a session another window exported, undo and redo included. The bytes are copied, so the envelope they came in can go.
+ *  The caller adds the tab first, so the session is shown from its first moment. */
+export function adoptPdfSession(moved: PdfMoved) {
+  const key = pdfKey(moved.ref);
+  const { baseBytes, mergedSources, ...rest } = moved.session;
+  usePdfStore.setState((st) => ({ refs: { ...st.refs, [key]: moved.ref } }));
+  setSession(key, (p) => ({ ...rest, baseBytes: baseBytes?.slice() ?? null, mergedSources: mergedSources.map((b) => b.slice()), saving: false, version: p.version + 1 }));
+}
+
 /** Release a `.pdf` session once no tab shows it any more. */
 export function releasePdf(key: string) {
   const s = usePdfStore.getState().sessions[key];

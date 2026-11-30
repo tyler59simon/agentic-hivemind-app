@@ -36,6 +36,7 @@ const t = await import("./transfer");
 const { useWorkspace } = await import("../workspace/store");
 const { useToasts } = await import("../ui/toast");
 const { putDraft, getDraft } = await import("./drafts");
+const { useDocxStore, docxKey } = await import("../features/docx/store");
 
 const ws = () => useWorkspace.getState();
 const page = (id: string, path: string) => ({ id, kind: "file" as const, file: { notebook: "nb", path }, mode: "live" as const });
@@ -76,7 +77,7 @@ describe("the envelope", () => {
     expect(() => t.unpack(new Uint8Array([1, 2, 3]))).toThrow("not a moved tab");
     const wrongMagic = good.slice(); wrongMagic[0] = 0;
     expect(() => t.unpack(wrongMagic)).toThrow("not a moved tab");
-    const newer = good.slice(); new DataView(newer.buffer).setUint32(4, 2, true);
+    const newer = good.slice(); new DataView(newer.buffer).setUint32(4, 3, true);
     expect(() => t.unpack(newer)).toThrow("another version");
     expect(() => t.unpack(good.subarray(0, good.length - 1))).toThrow("cut short");
     expect(() => t.unpack(good.subarray(0, 14))).toThrow("cut short");
@@ -154,13 +155,17 @@ describe("moving a tab out", () => {
     expect((await t.sendTabs(["b"], "main")).ok).toBe(true);
   });
 
-  it("refuses a Word tab with unsaved edits, until Stage C, and says so", async () => {
-    useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("w", "Letter.docx"), page("b", "B.md")], active: "w" }], focused: "p0", dirty: { w: true } });
+  it("refuses a Word tab that is still opening, and says so", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("w", "Letter.docx"), page("b", "B.md")], active: "w" }], focused: "p0", dirty: {} });
+    const ref = { notebook: "nb", path: "Letter.docx" };
+    useDocxStore.setState({ sessions: { [docxKey(ref)]: { status: "loading" } as never }, refs: { [docxKey(ref)]: ref } });
     const sent = await t.sendTabs(["w"], "doc-1");
+    useDocxStore.setState({ sessions: {}, refs: {} });
     expect(sent.ok).toBe(false);
-    expect(toasts()[0]).toContain("Word and PDF tabs with unsaved edits");
+    expect(toasts()[0]).toBe("Wait for Letter.docx to finish opening, then move it.");
     expect(cmds()).not.toContain("transfer_put");
     expect(ws().panes[0].tabs).toHaveLength(2);
+    expect(t.isMoving("w")).toBe(false);
   });
 
   // A07, Stage B: a new note moves (its state travels with it; see transfer.sessions.test.ts).

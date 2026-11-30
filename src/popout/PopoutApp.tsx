@@ -14,14 +14,13 @@ import { PdfDialogHost } from "../features/pdf/PdfDialog";
 import { PrintHost } from "../features/notes/printPage";
 import { useConnection } from "../lib/connection";
 import { setBridgeGeneration } from "../lib/lm";
-import { foldBack, isBinaryTab, listenTransfers, receiveTransfer, whenNothingMoves, withTwins } from "../lib/transfer";
+import { foldBack, listenTransfers, receiveTransfer, whenNothingMoves } from "../lib/transfer";
 import { startWindowMirror, windowBoot, windowLabel, type Boot, type Linked } from "../lib/windows";
 import { useWindowTitle } from "../shell/title";
 import { ErrorBoundary } from "../ui/ErrorBoundary";
-import { Confirm } from "../ui/Modal";
 import { toast, Toasts } from "../ui/toast";
 import { ZoomBadge } from "../ui/ZoomBadge";
-import { activeTab, hasTabs, tabLabel, unsavedBinaryFiles, useWorkspace } from "../workspace/store";
+import { activeTab, hasTabs, tabLabel, useWorkspace } from "../workspace/store";
 import { Workspace } from "../workspace/Workspace";
 import { answerProbes } from "./quit";
 
@@ -47,10 +46,8 @@ function useLink(boot: Linked | null | undefined): Linked | null {
   return linked;
 }
 
-/** Closing the window: every tab goes back to the main window, unsaved text pages, notes, new notes and new files with their
- *  edits. Only a Word or PDF tab with unsaved edits stays behind (Stage C moves those), so the window asks first. */
+/** Closing the window: every tab goes back to the main window with its edits, Word and PDF sessions included. */
 function useCloseToMain() {
-  const [asking, setAsking] = useState(false);
   const [keepDrafts, draftDialog] = useKeepDrafts();
   const closing = useRef(false);
   const leave = () => {
@@ -60,12 +57,9 @@ function useCloseToMain() {
       void (async () => {
         // A move under way finishes first: it decides which tabs are still here.
         await whenNothingMoves();
-        // Tabs that cannot be sent back (a Word or PDF tab with edits, and any tab sharing a file with one) go with the window.
-        const all = useWorkspace.getState().panes.flatMap((p) => p.tabs);
-        const ws = useWorkspace.getState();
-        const movable = all.filter((t) => withTwins(all, [t.id]).every((x) => !(ws.dirty[x.id] && isBinaryTab(x)))).map((t) => t.id);
+        const ids = useWorkspace.getState().panes.flatMap((p) => p.tabs.map((t) => t.id));
         // A failed fold says why (a toast) and the window stays open: its tabs are not lost.
-        if (movable.length && !(await foldBack(movable)).ok) { stay(); return; }
+        if (ids.length && !(await foldBack(ids)).ok) { stay(); return; }
         await getCurrentWindow().destroy();
       })().catch(stay);
     }, stay);
@@ -76,22 +70,11 @@ function useCloseToMain() {
     const stop = getCurrentWindow().onCloseRequested((e) => {
       e.preventDefault();
       if (closing.current) return;
-      const ws = useWorkspace.getState();
-      if (unsavedBinaryFiles(ws)) { setAsking(true); return; }
       leaveRef.current();
     });
     return () => { stop.then((unlisten) => unlisten()); };
   }, []);
-  return (
-    <>
-      {asking && (
-        <Confirm title="Close with unsaved changes?" danger action="Close"
-          message="Some Word (.docx) or PDF tabs in this window have edits that are not saved, and Hivemind does not keep drafts of them: closing loses those edits. Every other tab, with its edits, goes back to the main window."
-          onAnswer={(yes) => { setAsking(false); if (yes && !closing.current) leave(); }} />
-      )}
-      {draftDialog}
-    </>
-  );
+  return draftDialog;
 }
 
 /** A pop-out with nothing left in it has no reason to stay open, once the drafts of what was closed in it are written. When one

@@ -2,6 +2,7 @@
 // in-flight edit retention via revision counters, move retargeting, tab-close eviction, and conflict handling.
 import { create } from "zustand";
 import { docKey, movedPath, type FileRef } from "../../documents/keys";
+import { exactBytes, toBase64 } from "../../lib/base64";
 import { readDocx, restoreBinaryVersion, saveDocx, type DocxLoaded, type DocxMedia, type DocxWarning, type NewDocxMedia } from "../../lib/docx";
 import type { Stamp } from "../../lib/notebooks";
 import { useWorkspace } from "../../workspace/store";
@@ -253,6 +254,57 @@ export function retargetDocx(notebook: string, from: string, to: string) {
     }
     return changed ? { sessions, refs } : s;
   });
+}
+
+/** Wait for the save of one `.docx` that is under way, if any (a move to another window waits for it). */
+export async function waitDocxSave(key: string) {
+  await inFlightSaves.get(key)?.catch(() => undefined);
+}
+
+/** A picture of a Word document as it travels: each data URL and base64 text is carried as bytes when it rebuilds to the same
+ *  text, and as text when it does not. */
+type MovedMedia = { id: string; mime: string; head: string; data: Uint8Array } | DocxMedia;
+type MovedNew = { mime: string; data: Uint8Array } | NewDocxMedia;
+export interface DocxMoved {
+  ref: FileRef;
+  session: Omit<DocxSession, "media" | "newMedia" | "saving" | "version"> & { media: Record<string, MovedMedia>; newMedia: Record<string, MovedNew> };
+}
+
+/** `session` of `key` for another window, or null when it has nothing the disk lacks (the other window reads the file).
+ *  Throws while it is loading or saving: the caller waits for a save first. */
+export function exportDocxSession(key: string): DocxMoved | null {
+  const { sessions, refs } = useDocxStore.getState();
+  const s = sessions[key];
+  const ref = refs[key];
+  if (!s || !ref) return null;
+  if (s.status === "loading" || s.saving) throw new Error(`${ref.path} is still ${s.saving ? "saving" : "opening"}.`);
+  if (!isDocxDirty(s)) return null;
+  const media: Record<string, MovedMedia> = {};
+  for (const [id, m] of Object.entries(s.media)) {
+    const at = m.dataUrl.indexOf(",") + 1;
+    const data = at > 0 ? exactBytes(m.dataUrl.slice(at)) : null;
+    media[id] = data ? { id: m.id, mime: m.mime, head: m.dataUrl.slice(0, at), data } : m;
+  }
+  const newMedia: Record<string, MovedNew> = {};
+  for (const [id, m] of Object.entries(s.newMedia)) {
+    const data = exactBytes(m.base64);
+    newMedia[id] = data ? { mime: m.mime, data } : m;
+  }
+  const { status, rev, doc, stamp, readOnly, warnings, hasHeadersFooters, error, changedOnDisk } = s;
+  return { ref, session: { status, rev, doc, media, newMedia, stamp, readOnly, warnings, hasHeadersFooters, error, changedOnDisk } };
+}
+
+/** Take a session another window exported: this window's session for the file is the moved one, shown as it was (undo history
+ *  is not carried). The caller adds the tab first, so the session is shown from its first moment. */
+export function adoptDocxSession(moved: DocxMoved) {
+  const key = docxKey(moved.ref);
+  const { media: m, newMedia: n, ...rest } = moved.session;
+  const media: Record<string, DocxMedia> = {};
+  for (const [id, x] of Object.entries(m)) media[id] = "data" in x ? { id: x.id, mime: x.mime, dataUrl: x.head + toBase64(x.data) } : x;
+  const newMedia: Record<string, NewDocxMedia> = {};
+  for (const [id, x] of Object.entries(n)) newMedia[id] = "data" in x ? { mime: x.mime, base64: toBase64(x.data) } : x;
+  useDocxStore.setState((st) => ({ refs: { ...st.refs, [key]: moved.ref } }));
+  setSession(key, (p) => ({ ...rest, media, newMedia, saving: false, version: p.version + 1 }));
 }
 
 /** Release a `.docx` session once no tab shows it any more. */
