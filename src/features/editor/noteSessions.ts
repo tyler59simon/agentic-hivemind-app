@@ -64,10 +64,22 @@ const patch = patchSession;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const loading = new Set<string>();
 
+// The last draft this window built for each note. When its write failed it is all that is left of the edits, and a tab that moves
+// to another window carries it (DOCOS-1G).
+const built = new Map<string, NoteDraft>();
+// Notes that arrived from another window: their first load does not announce "restored from draft", the user did not leave.
+const arrived = new Set<string>();
+
 /** Write the draft of a note's edits, or delete it when nothing is unsaved. */
 function writeDraft(store: string, ref: string, st: EditState): Promise<void> {
   const key = noteDraftKey(store, ref);
-  if (isDirty(st.base, st.mine)) return putDraft({ key, ref, store, baseRevision: st.rev, base: st.base, mine: st.mine, savedAt: new Date().toISOString() });
+  const id = sessionKey(store, ref);
+  if (isDirty(st.base, st.mine)) {
+    const draft: NoteDraft = { key, ref, store, baseRevision: st.rev, base: st.base, mine: st.mine, savedAt: new Date().toISOString() };
+    built.set(id, draft);
+    return putDraft(draft);
+  }
+  built.delete(id);
   return deleteDraft(key);
 }
 
@@ -100,6 +112,35 @@ export async function flushNoteDrafts(): Promise<string[]> {
   return [...unkept.values()];
 }
 
+/** The note `ref` is about to move to another window (DOCOS-1G): write its draft now, wait for every write, and return the draft
+ *  (null when the note has no unsaved edits). Refused while a merge is open: its three versions live in the session only. */
+export async function flushNote(store: string, ref: string): Promise<NoteDraft | null> {
+  const key = sessionKey(store, ref);
+  if (getSession(key)?.merging) throw new Error("Finish or cancel the merge in this note first.");
+  if (getSession(key)?.st) persist(key);
+  while (writing.size) await Promise.all([...writing]);
+  // A write that failed left nothing to read back: the draft built for it is the one that travels.
+  return (unkept.has(key) ? built.get(key) : undefined) ?? (await getDraft(noteDraftKey(store, ref)).catch(() => null));
+}
+
+/** The note moved to another window, which owns its draft now: forget the session here without writing or deleting a draft. */
+export function dropNoteSession(store: string, ref: string) {
+  const key = sessionKey(store, ref);
+  clearTimeout(timers.get(key));
+  timers.delete(key);
+  unkept.delete(key);
+  built.delete(key);
+  useNoteSessions.setState((all) => {
+    if (!all.sessions[key]) return all;
+    const rest = { ...all.sessions };
+    delete rest[key];
+    return { sessions: rest };
+  });
+}
+
+/** The note arrived from another window with its draft: its first load shows no "restored" banner. */
+export const markArrived = (store: string, ref: string) => { built.delete(sessionKey(store, ref)); arrived.add(sessionKey(store, ref)); };
+
 /** The edits changed: keep a draft a little after typing stops. */
 function setEdit(key: string, st: EditState) {
   patch(key, { st });
@@ -112,7 +153,10 @@ function setEdit(key: string, st: EditState) {
 export function acquire(store: string, ref: string): () => void {
   const key = sessionKey(store, ref);
   if (getSession(key)) patch(key, (s) => ({ holders: s.holders + 1 }));
-  else useNoteSessions.setState((all) => ({ sessions: { ...all.sessions, [key]: { ref, store, generation: undefined, holders: 1, st: null, banner: null, merging: null, saving: false, legacy: null } } }));
+  else {
+    built.delete(key);
+    useNoteSessions.setState((all) => ({ sessions: { ...all.sessions, [key]: { ref, store, generation: undefined, holders: 1, st: null, banner: null, merging: null, saving: false, legacy: null } } }));
+  }
   return () => {
     const s = getSession(key);
     if (!s) return;
@@ -147,10 +191,14 @@ export async function loadSession(key: string, note: Note) {
     const now = getSession(key);
     if (!now || now.st) return;
     const generation = bridgeGeneration();
-    if (usable(d)) patch(key, { ...fromDraft(d, note), generation });
+    if (usable(d)) {
+      const from = fromDraft(d, note);
+      // A note that moved here keeps its edits without the "restored" banner; one changed by someone else still warns.
+      patch(key, { ...from, banner: arrived.has(key) && from.banner.kind === "restored" ? null : from.banner, generation });
+    }
     else if (usable(old) && old.store === undefined) patch(key, { legacy: old, generation });
     else { const fresh = fieldsOf(note); patch(key, { st: { base: fresh, rev: note.revision, mine: fresh, version: 1 }, generation }); }
-  } finally { loading.delete(key); }
+  } finally { loading.delete(key); arrived.delete(key); }
 }
 
 /** The user chose what happens to a draft from before drafts named their store: it becomes this store's draft, or goes. */

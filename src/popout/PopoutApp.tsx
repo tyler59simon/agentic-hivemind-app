@@ -14,14 +14,14 @@ import { PdfDialogHost } from "../features/pdf/PdfDialog";
 import { PrintHost } from "../features/notes/printPage";
 import { useConnection } from "../lib/connection";
 import { setBridgeGeneration } from "../lib/lm";
-import { foldBack, listenTransfers, receiveTransfer, whenNothingMoves, withTwins } from "../lib/transfer";
+import { foldBack, isBinaryTab, listenTransfers, receiveTransfer, whenNothingMoves, withTwins } from "../lib/transfer";
 import { startWindowMirror, windowBoot, windowLabel, type Boot, type Linked } from "../lib/windows";
 import { useWindowTitle } from "../shell/title";
 import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { Confirm } from "../ui/Modal";
 import { toast, Toasts } from "../ui/toast";
 import { ZoomBadge } from "../ui/ZoomBadge";
-import { activeTab, hasTabs, tabLabel, unsavedBinaryFiles, unsavedUntitled, useWorkspace } from "../workspace/store";
+import { activeTab, hasTabs, tabLabel, unsavedBinaryFiles, useWorkspace } from "../workspace/store";
 import { Workspace } from "../workspace/Workspace";
 import { answerProbes } from "./quit";
 
@@ -47,10 +47,10 @@ function useLink(boot: Linked | null | undefined): Linked | null {
   return linked;
 }
 
-/** Closing the window: its clean tabs go back to the main window; with unsaved tabs it asks first. The drafts of text pages and
- *  notes are kept either way, and come back when the page is opened again. */
+/** Closing the window: every tab goes back to the main window, unsaved text pages, notes, new notes and new files with their
+ *  edits. Only a Word or PDF tab with unsaved edits stays behind (Stage C moves those), so the window asks first. */
 function useCloseToMain() {
-  const [asking, setAsking] = useState<{ untitled: boolean; binary: boolean } | null>(null);
+  const [asking, setAsking] = useState(false);
   const [keepDrafts, draftDialog] = useKeepDrafts();
   const closing = useRef(false);
   const leave = () => {
@@ -60,12 +60,12 @@ function useCloseToMain() {
       void (async () => {
         // A move under way finishes first: it decides which tabs are still here.
         await whenNothingMoves();
-        // Tabs that cannot be sent back (new notes, and any tab sharing a page with one that has edits) go with the window.
+        // Tabs that cannot be sent back (a Word or PDF tab with edits, and any tab sharing a file with one) go with the window.
         const all = useWorkspace.getState().panes.flatMap((p) => p.tabs);
         const ws = useWorkspace.getState();
-        const clean = all.filter((t) => t.kind !== "new-note" && withTwins(all, [t.id]).every((x) => !ws.dirty[x.id] && x.kind !== "new-note")).map((t) => t.id);
+        const movable = all.filter((t) => withTwins(all, [t.id]).every((x) => !(ws.dirty[x.id] && isBinaryTab(x)))).map((t) => t.id);
         // A failed fold says why (a toast) and the window stays open: its tabs are not lost.
-        if (clean.length && !(await foldBack(clean)).ok) { stay(); return; }
+        if (movable.length && !(await foldBack(movable)).ok) { stay(); return; }
         await getCurrentWindow().destroy();
       })().catch(stay);
     }, stay);
@@ -77,20 +77,17 @@ function useCloseToMain() {
       e.preventDefault();
       if (closing.current) return;
       const ws = useWorkspace.getState();
-      if (Object.values(ws.dirty).some(Boolean)) { setAsking({ untitled: unsavedUntitled(ws), binary: unsavedBinaryFiles(ws) }); return; }
+      if (unsavedBinaryFiles(ws)) { setAsking(true); return; }
       leaveRef.current();
     });
     return () => { stop.then((unlisten) => unlisten()); };
   }, []);
-  const lost: string[] = [];
-  if (asking?.binary) lost.push("Unsaved Word (.docx) and PDF edits are not kept as drafts and will be lost.");
-  if (asking?.untitled) lost.push("A new text file that was never saved is lost.");
   return (
     <>
       {asking && (
         <Confirm title="Close with unsaved changes?" danger action="Close"
-          message={`Some tabs in this window have edits that are not saved. Text notes and pages are kept as drafts and come back when you reopen them.${lost.length ? ` ${lost.join(" ")}` : ""} The tabs without edits go back to the main window.`}
-          onAnswer={(yes) => { setAsking(null); if (yes && !closing.current) leave(); }} />
+          message="Some Word (.docx) or PDF tabs in this window have edits that are not saved, and Hivemind does not keep drafts of them: closing loses those edits. Every other tab, with its edits, goes back to the main window."
+          onAnswer={(yes) => { setAsking(false); if (yes && !closing.current) leave(); }} />
       )}
       {draftDialog}
     </>

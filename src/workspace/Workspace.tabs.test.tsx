@@ -195,23 +195,33 @@ describe("the tab menu (DOCOS-1G)", () => {
     expect(useWorkspace.getState().panes[0].tabs.map((t) => t.id)).toEqual(["a"]);
   });
 
-  it("disables the moves for a tab with unsaved edits, and says why", async () => {
+  it("enables the moves for a text page with unsaved edits", async () => {
     await mount({ a: true });
     await act(async () => { tabs()[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
     await settle();
     const all = [...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")];
-    expect(all.map((i) => [i.textContent, i.disabled])).toEqual([["Open in new window", true], ["Move to Plan - Hivemind", true]]);
-    expect(document.querySelector("[role=menu]")!.textContent).toContain("unsaved edits");
+    expect(all.map((i) => [i.textContent, i.disabled])).toEqual([["Open in new window", false], ["Move to Plan - Hivemind", false]]);
+    expect(document.querySelector("[role=menu]")!.textContent).not.toContain("cannot move");
   });
 
-  it("disables the moves for a new note, which cannot move yet", async () => {
+  it("disables the moves for a Word tab with unsaved edits, and says why", async () => {
+    await mount({});
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("w", "Letter.docx")], active: "w" }], focused: "p0", dirty: { w: true } });
+    await act(async () => {});
+    await act(async () => { tabs()[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    await settle();
+    const all = [...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")];
+    expect(all.map((i) => [i.textContent, i.disabled])).toEqual([["Open in new window", true], ["Move to Plan - Hivemind", true]]);
+    expect(document.querySelector("[role=menu]")!.textContent).toContain("Word and PDF tabs with unsaved edits cannot move yet");
+  });
+
+  it("enables the moves for a new note", async () => {
     await mount();
     useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "w", kind: "new-note" as const }], active: "w" }], focused: "p0", dirty: {} });
     await act(async () => {});
     await act(async () => { tabs()[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
     await settle();
-    expect([...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")].every((b) => b.disabled)).toBe(true);
-    expect(document.querySelector("[role=menu]")!.textContent).toContain("new notes cannot move yet");
+    expect([...document.querySelectorAll<HTMLButtonElement>("[role=menu] button")].every((b) => !b.disabled)).toBe(true);
   });
 
   it("shows a tab that is moving as a placeholder and does not close it", async () => {

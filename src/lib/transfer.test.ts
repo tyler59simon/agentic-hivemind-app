@@ -154,23 +154,22 @@ describe("moving a tab out", () => {
     expect((await t.sendTabs(["b"], "main")).ok).toBe(true);
   });
 
-  it("refuses a tab with unsaved edits, in this stage, and says so", async () => {
-    ws().setDirty("a", true);
-    const sent = await t.sendTabs(["a"], "doc-1");
+  it("refuses a Word tab with unsaved edits, until Stage C, and says so", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("w", "Letter.docx"), page("b", "B.md")], active: "w" }], focused: "p0", dirty: { w: true } });
+    const sent = await t.sendTabs(["w"], "doc-1");
     expect(sent.ok).toBe(false);
-    expect(toasts()[0]).toContain("unsaved edits");
+    expect(toasts()[0]).toContain("Word and PDF tabs with unsaved edits");
     expect(cmds()).not.toContain("transfer_put");
-    expect(ws().panes[0].tabs).toHaveLength(3);
+    expect(ws().panes[0].tabs).toHaveLength(2);
   });
 
-  // A07: a new note holding only a domain, a type or tags counts as clean, and the target would lose them.
-  it("refuses a new note, whether it looks clean or not", async () => {
+  // A07, Stage B: a new note moves (its state travels with it; see transfer.sessions.test.ts).
+  it("no longer refuses a new note", async () => {
     useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "w", kind: "new-note" as const }], active: "w" }], focused: "p0", dirty: {} });
-    const sent = await t.sendTabs(["w"], "doc-1");
-    expect(sent).toEqual({ ok: false, error: "Save this note first: new notes cannot move yet." });
-    expect(toasts()).toEqual(["Save this note first: new notes cannot move yet."]);
-    expect(cmds()).not.toContain("transfer_put");
-    expect(ws().panes[0].tabs).toHaveLength(1);
+    fake.onPut = confirm();
+    expect((await t.sendTabs(["w"], "doc-1")).ok).toBe(true);
+    expect(t.unpack<{ tabs: { id: string }[] }>(fake.taken!).tabs.map((x) => x.id)).toEqual(["w"]);
+    expect(ws().panes[0].tabs).toHaveLength(0);
   });
 
   it("waits while a tab is moving", async () => {

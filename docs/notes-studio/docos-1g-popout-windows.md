@@ -1,6 +1,6 @@
 # DOCOS-1G: pop-out windows and tab moves
 
-Read [phase-1a-workspace.md](phase-1a-workspace.md) first. A tab can leave the main window and live in a pop-out: a second window with its own tab strip and up to three panes. This document holds the decisions, the contract between the windows, and what each stage ships. Stage A is built; B to D are described so Stage A's pieces extend without a rewrite.
+Read [phase-1a-workspace.md](phase-1a-workspace.md) first. A tab can leave the main window and live in a pop-out: a second window with its own tab strip and up to three panes. This document holds the decisions, the contract between the windows, and what each stage ships. Stages A and B are built; C and D are described so the pieces extend without a rewrite.
 
 ## 1. Decisions (the user, 2026-11-30)
 
@@ -71,22 +71,40 @@ sequenceDiagram
   S->>S: takeTab (close quietly), or unfreeze and toast
 ```
 
-- **Envelope:** `"HMTX"`, `u32` version (1), `u32` JSON length, the JSON, then each blob as `u32` length and bytes (little endian). The JSON names a blob as `{"$blob": i}`. `pack` and `unpack` in `transfer.ts` handle any value with `Uint8Array`s inside. Stage A sends `{ kind: "tabs", tabs: Tab[] }` and no blobs. A newer version is refused with a message.
+- **Envelope:** `"HMTX"`, `u32` version (1), `u32` JSON length, the JSON, then each blob as `u32` length and bytes (little endian). The JSON names a blob as `{"$blob": i}`. `pack` and `unpack` in `transfer.ts` handle any value with `Uint8Array`s inside. A move is `{ kind: "tabs", tabs, sessions?, dirty?, sessionsVersion? }`. Stage B carries its sessions in the JSON and sends no blobs. A newer envelope version is refused with a message, and so is a newer `sessionsVersion`. The envelope version stays 1 because the Stage B fields are optional.
 - **Stash:** raw bytes (`InvokeBody::Raw`, like `pdf_save`; read with `ipc::Response`, like `pdf_bytes`). Addressed to one label; taken once; a wrong label is refused and leaves the bytes; 120 s expiry; 256 MB for the whole stash. The id reaches the target by `tab-transfer`, and also through `window_boot`'s `pending` list, so a window that starts after the put still gets it. The target takes each id once (`received` set).
 - **Source side:** waits 10 s for `transfer-done`. On no answer it calls `transfer_cancel`: if the bytes were still waiting they are withdrawn (safe to unfreeze); if the target had taken them, it waits up to 60 s more for the answer it is owed. A failure closes a window the move had just opened.
 - **Tabs that move together:** every tab that shares a document key with a moved tab moves too (`withTwins`), so a document is never held by two windows.
 - **Ids:** a moved tab keeps its id (draft keys such as `new-<tab id>` depend on it). Pop-out ids contain the window label, so two windows never make the same id.
-- **Drafts:** the per-window draft cache never expires, so a receiving window calls `forgetDrafts` for the moved documents before it opens them.
+- **Drafts:** the per-window draft cache never expires, so a receiving window calls `forgetDrafts` for the moved documents before it opens them, and the source calls it after a move succeeded (a stale entry there would be served if the page came back later).
 
 ### 2.5 Quit and close
 
 - `askWindows(event, payload, ms)` sends `{ request, from, payload }` to every other window with `emit_to` and collects `window-reply` events with the same request id. A window that does not reply in time comes back with `answered: false`, and the dialogs name it.
 - The main window's `useQuitRequest` and `useCloseGuard` ask each pop-out `window-quit-probe` and get `{ untitled, binary, dirty, tabs }`; they merge it into the existing dialogs. Before quitting, `window-flush` makes each pop-out run `flushAllDrafts` and report what it could not keep, and the pop-outs' reopenable tabs (note and page tabs) are appended, not active, to the main window's saved layout.
-- A pop-out closes by folding its clean tabs back into main. With unsaved tabs it asks first (Stage A: the existing discard wording); the drafts of text pages and notes are kept either way. A pop-out whose last tab leaves closes itself. Its error boundary does not hide the window on a crash, as the main window's does.
+- A pop-out closes by folding all its tabs back into main, unsaved text pages, notes, new notes and new files included (Stage B). Only a Word or PDF tab with unsaved edits stays behind, and the window asks first (those edits are lost, as at quit). The close still writes the window's drafts first and asks when one cannot be kept, although a page whose draft failed travels in the move and is reported again by main. A pop-out whose last tab leaves closes itself. Its error boundary does not hide the window on a crash, as the main window's does.
 
 ### 2.6 What the user sees
 
-Right-click a tab, or press Shift+F10 or the Menu key on it: **Open in new window**, then one **Move to <window title>** per other window (the main window included, in a pop-out). In Stage A the items are disabled for a tab with unsaved edits, with a line saying why. Opening a page from the tree or a link while another window holds it shows that window and tab.
+Right-click a tab, or press Shift+F10 or the Menu key on it: **Open in new window**, then one **Move to <window title>** per other window (the main window included, in a pop-out). The items are disabled only for a Word or PDF tab with unsaved edits (until Stage C) and for a note whose merge dialog is open, with a line saying why. Opening a page from the tree or a link while another window holds it shows that window and tab.
+
+### 2.7 Moving unsaved state (Stage B)
+
+`sendTabs` freezes the tabs (`useMoving` shows the "Moving" placeholder, which unmounts the editors, and `startMoving` tells new-note editors), waits one task for the unmount, and only then snapshots, so no keystroke lands between the snapshot and the send. Each kind has its own snapshot, read in `snapshotTabs` (`transfer.ts`) and carried in `sessions`:
+
+| Tab | Source snapshot | Carried as | Target |
+| --- | --- | --- | --- |
+| text page (`file`, not Word or PDF), both files of a compare tab | `documents/store.ts` `snapshotForTransfer(key)`: waits for the load, save and draft write, throws while a move or delete holds the page, `flushDraft`, then builds the draft record from the text as it is (so a page over 12 MB, or one whose write failed, still travels whole) | `{ kind: "file", draft }` | `primeDraft(draft)` sets the cache entry (replacing a stale one), `insertTabs`, then `open(ref)` loads the page from the primed draft |
+| Memory note | `noteSessions.ts` `flushNote(store, ref)`: persists, waits for every write, returns the draft (the one built for a failed write, else the cache or disk); throws while `merging` is set | `{ kind: "note", draft }` | `primeDraft`, `markArrived`: the first load shows no "restored from draft" banner (a note changed elsewhere still shows its banner) |
+| new note | `newNoteFlush.ts` `snapshotNewNote(tabId)`: the editor hands its whole state (title, text, domain, type, tags, `tagsPicked`) over when it unmounts while frozen, also with nothing typed (it then writes no draft file) | `{ kind: "new-note", tab, draft }` under the draft key `new-<tab id>` | `primeDraft`; the tab keeps its id, so `NewNote` reads the state back from its draft |
+| new file | the `untitled.ts` buffer of the tab id | `{ kind: "untitled", tab, text }` | `setUntitledText` before the tab is inserted |
+| find | only the tab | none | none |
+
+`dirty` lists the moved tab ids that had the unsaved dot, so a tab that is not in front shows it on arrival.
+
+When the target confirms, the source does not close the tabs through the usual consequences of `closeTab`. `dropSessions` calls `afterTransferOut(key)` for each page (it forgets the session, timer and bookkeeping without writing or deleting a draft: `release` would write one, and for a page over 12 MB it would refuse and reopen the page) and `dropNoteSession` for each note. Then `forgetDrafts` clears the cache and `takeTab` removes the tabs. On a refusal, a timeout or an error none of that runs: the sessions are as they were and the tab is unfrozen. A new note's editor remounts from the state it handed over (also primed into this window's draft cache).
+
+A Word or PDF tab with unsaved edits is refused; Stage C moves those.
 
 ## 3. Stages
 
@@ -94,9 +112,9 @@ Right-click a tab, or press Shift+F10 or the Menu key on it: **Open in new windo
 
 Everything in section 2. A pop-out holds clean tabs of any kind. Compare tabs carry both files; a comparison whose file another window holds is refused with a toast.
 
-### Stage B: text, Memory notes, new notes and untitled files
+### Stage B (built): text, Memory notes, new notes and untitled files
 
-`documents/store.ts` gets `snapshotForTransfer(key)` (wait for loads and saves, refuse if held, `await flushDraft`, return the draft record) and `afterTransferOut(key)`; `lib/drafts.ts` gets `primeDraft(record)`. `features/editor/noteSessions.ts` gets an awaitable `flushNote`; `NewNote` and `untitled.ts` hand their text over. The source freezes before the snapshot, so no keystroke lands between them. The envelope carries the draft records in the JSON. The menu items become enabled for these kinds, and `refusal()` in `transfer.ts` stops refusing them.
+Section 2.7. `documents/store.ts` has `snapshotForTransfer(key)` and `afterTransferOut(key)`; `lib/drafts.ts` has `primeDraft(record)`; `noteSessions.ts` has `flushNote`, `dropNoteSession` and `markArrived`; `newNoteFlush.ts` has `snapshotNewNote`; `NewNote` hands its whole state over while its tab is frozen and restores `tagsPicked`; the pop-out close folds every tab but a dirty Word or PDF one. `refusal()` in `transfer.ts` now refuses a dirty Word or PDF tab and a note being merged, and nothing else.
 
 ### Stage C: Word and PDF sessions
 
@@ -110,4 +128,5 @@ Everything in section 2. A pop-out holds clean tabs of any kind. Compare tabs ca
 
 - Rust (`windows.rs`): label rules, label allocation, per-window keys, stash (taken once, wrong label refused, expiry, size cap, withdraw, done, a closed target), monitor clamp; `assets.rs`: `doc-N` served, `doc-` and `capture` refused.
 - Vitest: `lib/windows.test.ts`, `lib/transfer.test.ts` (envelope round trip, move, timeout, receive), `documents/sync.windows.test.ts`, `popout/PopoutApp.test.tsx`, `workspace/store.persist.test.ts` (storage isolation), `workspace/store.test.ts` (hand-off, `insertTabs`, `takeTab`), `workspace/Workspace.tabs.test.tsx` (menu, Shift+F10), `App.quit.test.tsx` (pop-out replies, a window that does not answer), `lib/drafts.test.ts` (`forgetDrafts`), `features/notes/actions.guard.test.ts`, `shell/useBudget.popout.test.tsx`.
+- Stage B: `lib/transfer.sessions.test.ts` (envelope with sessions; a dirty page moves, the target restores the same text and the source writes and deletes nothing afterwards; a stale cache entry is replaced; a page over 12 MB moves through the envelope and is not reopened by the source; a compare tab; a held page; a refused and a timed-out move leave the session intact; a Word tab stays; a Memory note is flushed and awaited, arrives without a banner, and is refused during a merge; a new note and a never-saved file arrive with their ids), `features/editor/NewNote.move.test.tsx` (domain, type and tags survive a freeze with no text typed), `popout/PopoutApp.test.tsx` (a dirty page and a new file fold back with their state; only a dirty Word tab asks and stays).
 - By hand (the dev app, `scripts/drive_ui.py --window doc-N`): Open in new window, the tab leaves main, opening the same page from main raises the pop-out, main's saved layout excludes it, tray Quit with an unsaved Word tab in a pop-out warns.

@@ -1,23 +1,29 @@
 // Moving tabs between windows (DOCOS-1G). A move is two steps so a tab is never in no window and never in two:
 //
-//   source: freeze the tabs, `transfer_put` the packed tabs for the target, wait for `transfer-done`
-//   target: `transfer_take`, forget stale drafts, insert the tabs with the ids they had, `transfer_done`
-//   source: close the tabs quietly (or, on a failure or a timeout, unfreeze them and say so)
+//   source: freeze the tabs (the editors unmount), snapshot their unsaved state, `transfer_put` the packed tabs for the target,
+//           wait for `transfer-done`
+//   target: `transfer_take`, forget stale drafts, take the moved state in (drafts into the cache, untitled text), insert the tabs
+//           with the ids they had, `transfer_done`
+//   source: forget the moved sessions without writing or deleting a draft, close the tabs quietly (or, on a failure or a
+//           timeout, unfreeze them and say so)
 //
 // The bytes go through Rust (`src-tauri/src/windows.rs`); events carry only the transfer id.
 import { invoke } from "@tauri-apps/api/core";
 import { Window } from "@tauri-apps/api/window";
 import { create } from "zustand";
 import { draftKeyOf, docKey } from "../documents/keys";
-import { connectedStore } from "../documents/store";
-import { noteDraftKey } from "../features/editor/noteSessions";
+import { afterTransferOut, connectedStore, keyOf, open, snapshotForTransfer } from "../documents/store";
+import { doneMoving, snapshotNewNote, startMoving } from "../features/editor/newNoteFlush";
+import { currentStore, dropNoteSession, flushNote, getSession, markArrived, noteDraftKey, sessionKey } from "../features/editor/noteSessions";
+import { setUntitledText, untitledText } from "../features/notes/untitled";
 import { toast } from "../ui/toast";
 import { showTab, useWorkspace, type Tab } from "../workspace/store";
-import { forgetDrafts } from "./drafts";
+import { forgetDrafts, primeDraft, type FileDraft, type NoteDraft } from "./drafts";
+import { isDocx, isPdf } from "./notebooks";
 import { docKeysOfTab, listenHere, windowFocus, windowLabel, windowName, windowOpen, windowsList, MAIN_WINDOW, type Point } from "./windows";
 
 // The envelope: "HMTX", u32 version, u32 JSON length, the JSON, then each blob as a u32 length and its bytes (little endian).
-// The JSON names a blob as {"$blob": i}. Stage A sends JSON only; later stages put session bytes in blobs.
+// The JSON names a blob as {"$blob": i}. Stage B puts its sessions in the JSON; Stage C puts session bytes in blobs.
 const MAGIC = [0x48, 0x4d, 0x54, 0x58];
 export const ENVELOPE_VERSION = 1;
 
@@ -64,10 +70,31 @@ export function unpack<T = unknown>(bytes: Uint8Array): T {
   }) as T;
 }
 
-/** What a move carries. */
-export interface TabsMove { kind: "tabs"; tabs: Tab[] }
+/** The unsaved state of a moved tab, one entry per document or per tab. Drafts are carried whole, never read back from the disk,
+ *  which may not hold them. */
+export type Carried =
+  | { kind: "file"; draft: FileDraft }                         // a page (also a file of a comparison): its draft record
+  | { kind: "note"; draft: NoteDraft }                         // a Memory note's draft
+  | { kind: "new-note"; tab: string; draft: NoteDraft }        // a new note: title, text, domain, type, tags
+  | { kind: "untitled"; tab: string; text: string };           // a text file that was never saved
+
+/** What a move carries. `sessions` and `dirty` came with Stage B and are optional, so a move of clean tabs is unchanged and the
+ *  envelope version stays 1; a window that finds a newer `sessionsVersion` refuses the move. */
+export interface TabsMove { kind: "tabs"; tabs: Tab[]; sessions?: Carried[]; dirty?: string[]; sessionsVersion?: number }
+export const SESSIONS_VERSION = 1;
 
 const KINDS: readonly string[] = ["note", "new-note", "file", "new-file", "compare", "find"];
+const SESSION_KINDS: readonly string[] = ["file", "note", "new-note", "untitled"];
+
+/** The unsaved state of a received move, or an error: only entries this version knows. */
+export function acceptSessions(move: unknown): { sessions: Carried[]; dirty: string[] } {
+  const m = move as Partial<TabsMove>;
+  if ((m.sessionsVersion ?? SESSIONS_VERSION) > SESSIONS_VERSION) throw new Error("This tab was sent by another version of Hivemind");
+  const sessions = m.sessions ?? [];
+  const known = (x: Carried) => !!x && SESSION_KINDS.includes(x.kind) && (x.kind === "untitled" ? typeof x.tab === "string" && typeof x.text === "string" : typeof x.draft?.key === "string");
+  if (!Array.isArray(sessions) || !sessions.every(known)) throw new Error("The move holds unsaved edits this version does not know");
+  return { sessions, dirty: Array.isArray(m.dirty) ? m.dirty : [] };
+}
 
 /** The tabs of a received move, or an error: only tabs this version knows, each with an id. */
 export function acceptTabs(move: unknown): Tab[] {
@@ -130,15 +157,62 @@ async function closeWindow(label: string) {
   try { await Window.getByLabel(label).then((w) => w?.destroy()); } catch { /* it is gone already */ }
 }
 
+/** A Word or PDF tab: its edits have no draft, so they cannot move yet (Stage C). */
+export const isBinaryTab = (t: Tab) => t.kind === "file" && !!t.file && (isDocx(t.file.path) || isPdf(t.file.path));
+
 /** Why a set of tabs cannot move now, or null. */
 export function refusal(tabs: Tab[], dirty: Record<string, boolean>): string | null {
   if (!tabs.length) return "That tab is already gone.";
   if (tabs.some((t) => isMoving(t.id))) return "That tab is already moving.";
-  // A new note can hold a domain, a type or tags and no text, which counts as clean: Stage B carries it.
-  if (tabs.some((t) => t.kind === "new-note")) return "Save this note first: new notes cannot move yet.";
-  if (tabs.some((t) => dirty[t.id])) return "Save this tab first: tabs with unsaved edits cannot move yet.";
+  if (tabs.some((t) => isBinaryTab(t) && dirty[t.id])) return "Save this tab first: Word and PDF tabs with unsaved edits cannot move yet.";
+  const store = currentStore();
+  if (store !== undefined && tabs.some((t) => t.kind === "note" && t.ref && getSession(sessionKey(store, t.ref))?.merging)) return "Finish or cancel the merge in this note first.";
   return null;
 }
+
+/** The files of a tab that are pages in the documents store (Word and PDF files have stores of their own). */
+const pagesOf = (t: Tab) => (t.kind === "compare" && t.compare ? [t.compare.left, t.compare.right] : t.kind === "file" && t.file && !isBinaryTab(t) ? [t.file] : []);
+
+/** The unsaved state of `tabs`, read once their editors are gone. A page held by a move or a note being merged throws. */
+async function snapshotTabs(tabs: Tab[], dirty: Record<string, boolean>): Promise<Carried[]> {
+  const out: Carried[] = [];
+  const seen = new Set<string>();
+  const store = currentStore();
+  for (const t of tabs) {
+    if (t.kind === "new-file") {
+      const text = untitledText(t.id);
+      if (text) out.push({ kind: "untitled", tab: t.id, text });
+    } else if (t.kind === "new-note") {
+      const draft = await snapshotNewNote(t.id);
+      if (draft) out.push({ kind: "new-note", tab: t.id, draft });
+    } else if (t.kind === "note" && t.ref && store !== undefined && !seen.has(t.ref) && (dirty[t.id] || getSession(sessionKey(store, t.ref)))) {
+      seen.add(t.ref);
+      const draft = await flushNote(store, t.ref);
+      if (draft) out.push({ kind: "note", draft });
+    }
+    for (const file of pagesOf(t)) {
+      const key = keyOf(file);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const draft = await snapshotForTransfer(key);
+      if (draft) out.push({ kind: "file", draft });
+    }
+  }
+  return out;
+}
+
+/** `tabs` are in another window, which owns their documents and drafts now: drop the page and note sessions here without a draft
+ *  written or deleted (closing the tabs would write one). The caller removes the tabs. */
+function dropSessions(tabs: Tab[]) {
+  const store = currentStore();
+  for (const t of tabs) {
+    for (const file of pagesOf(t)) afterTransferOut(keyOf(file));
+    if (t.kind === "note" && t.ref && store !== undefined) dropNoteSession(store, t.ref);
+  }
+}
+
+/** Resolves after the frozen tabs' views have unmounted, so nothing is typed between the snapshot and the move. */
+const unmounted = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 export interface Sent { ok: boolean; error?: string; label?: string }
 
@@ -152,6 +226,9 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
   const fail = (error: string): Sent => { if (!opts.quiet) toast(error, "error"); return { ok: false, error }; };
   if (why) return fail(why);
   const ids = tabs.map((t) => t.id);
+  const wasDirty = ids.filter((id) => ws.dirty[id]);
+  // Freeze first: the placeholder replaces the editors, and only then is the state read, so no keystroke lands in between.
+  startMoving(ids);
   useMoving.getState().set(ids, true);
   let label = to;
   let opened = false;
@@ -160,10 +237,12 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
   let wake: (d: Done) => void = () => {};
   let stop = () => {};
   try {
+    await unmounted();
+    const sessions = await snapshotTabs(tabs, ws.dirty);
     // Listening first: the target may confirm before `transfer_put` has returned.
     stop = await listenHere<Done>("transfer-done", (e) => { arrived.set(e.payload.id, e.payload); if (e.payload.id === want) wake(e.payload); });
     if (to === "new") { label = await windowOpen(opts.at); opened = true; }
-    const id = await putBytes(label, pack({ kind: "tabs", tabs } satisfies TabsMove));
+    const id = await putBytes(label, pack({ kind: "tabs", tabs, sessions, dirty: wasDirty, sessionsVersion: SESSIONS_VERSION } satisfies TabsMove));
     want = id;
     const wait = (ms: number) => new Promise<Done | null>((resolve) => {
       const known = arrived.get(id);
@@ -176,6 +255,11 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
     if (!done && !(await cancel(id).catch(() => false))) done = await wait(LATE_MS);
     if (!done) throw new Error("The other window did not take the tab in time, so it stays here.");
     if (!done.ok) throw new Error(done.error || "The other window could not open the tab.");
+    // The target owns the documents and their drafts now: drop the sessions without a write, forget what this window's cache held
+    // for them, then remove the tabs (no prompt, no draft).
+    const stale = (await Promise.all(tabs.map(draftKeysOfTab))).flat();
+    dropSessions(tabs);
+    forgetDrafts(stale);
     for (const t of tabs) useWorkspace.getState().takeTab(t.id);
     if (opts.focus !== false) void windowFocus(label).catch(() => undefined);
     return { ok: true, label };
@@ -184,6 +268,7 @@ export async function sendTabs(tabIds: string[], to: string, opts: { at?: Point;
     return fail(e instanceof Error ? e.message : String(e));
   } finally {
     stop();
+    doneMoving(ids);
     useMoving.getState().set(ids, false);
   }
 }
@@ -208,9 +293,21 @@ export async function receiveTransfer(id: string): Promise<void> {
   if (received.has(id)) return; // the event and the window's boot list can both name it
   received.add(id);
   try {
-    const tabs = acceptTabs(unpack(await takeBytes(id)));
+    const move = unpack(await takeBytes(id));
+    const tabs = acceptTabs(move);
+    const { sessions, dirty } = acceptSessions(move);
     forgetDrafts((await Promise.all(tabs.map(draftKeysOfTab))).flat());
+    // The moved state goes in before the tabs, so each opens from it: drafts replace what the cache held, untitled text is set.
+    for (const x of sessions) {
+      if (x.kind === "untitled") { setUntitledText(x.tab, x.text); continue; }
+      primeDraft(x.draft);
+      if (x.kind === "note" && x.draft.ref) markArrived(x.draft.store ?? currentStore() ?? "", x.draft.ref);
+    }
     useWorkspace.getState().insertTabs(tabs);
+    const here = useWorkspace.getState();
+    for (const tab of tabs) if (dirty.includes(tab.id)) here.setDirty(tab.id, true);
+    // A page opens now, so its unsaved dot shows also on a tab that is not in front.
+    for (const x of sessions) if (x.kind === "file") void open(x.draft.target);
   } catch (e) {
     await finish(id, false, e instanceof Error ? e.message : String(e)).catch(() => undefined);
     return;

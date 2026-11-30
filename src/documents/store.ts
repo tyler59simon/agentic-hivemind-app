@@ -1,7 +1,7 @@
 // Open notebook pages, one session per document key, shared by every tab that shows the page. The store lives outside
 // React, so moving between the Notes and Memory pages (which remounts the workspace) keeps edits and state.
 import { create } from "zustand";
-import { deleteDraft, getFileDraft, putDraft } from "../lib/drafts";
+import { deleteDraft, getFileDraft, putDraft, type FileDraft } from "../lib/drafts";
 import { isCanvas, isDrawio, isRichDoc, type Loaded as RawLoaded } from "../lib/notebooks";
 import { mergeBody } from "../features/editor/merge";
 import { createDoc, readDoc, reopenDoc, saveDoc } from "./io";
@@ -248,6 +248,16 @@ function drafted(key: string, ref: FileRef, error: string | null) {
   draftLost(line);
 }
 
+/** The draft record for the unsaved text of `key`. `s.base` must be set. */
+function draftRecord(draftKey: string, s: DocState, ref: FileRef): FileDraft {
+  return {
+    key: draftKey, kind: "file", target: ref, precondition: s.base!.stamp, format: s.base!.format,
+    base: utf8Bytes(s.base!.text) <= BASE_LIMIT ? s.base!.text : undefined, mine: s.text, savedAt: new Date().toISOString(),
+    convert: s.convert || undefined,
+    reformat: s.reformat ? s.base!.format : undefined,
+  };
+}
+
 async function keepDraft(key: string, s: DocState | undefined, ref: FileRef | undefined) {
   if (!s?.base || !ref) return;
   const draftKey = await draftKeyOf(key);
@@ -264,12 +274,7 @@ async function keepDraft(key: string, s: DocState | undefined, ref: FileRef | un
     return;
   }
   try {
-    await putDraft({
-      key: draftKey, kind: "file", target: ref, precondition: s.base.stamp, format: s.base.format,
-      base: utf8Bytes(s.base.text) <= BASE_LIMIT ? s.base.text : undefined, mine: s.text, savedAt: new Date().toISOString(),
-      convert: s.convert || undefined,
-      reformat: s.reformat ? s.base.format : undefined,
-    });
+    await putDraft(draftRecord(draftKey, s, ref));
     kept.set(key, s.text);
     drafted(key, ref, null);
   } catch (e) {
@@ -283,6 +288,37 @@ export function flushDraft(key: string): Promise<void> {
   clearTimeout(timers.get(key));
   timers.delete(key);
   return writeDraft(key);
+}
+
+/** The page `key` is about to move to another window (DOCOS-1G): wait for its load and save, refuse if a move or delete holds it,
+ *  write its draft, and return the draft record (null when it has no unsaved edits). The record is built from the text as it is,
+ *  so a page whose draft cannot be written (over 12 MB, or a write error) is still carried whole. The tab must already be frozen:
+ *  nothing is typed between this and `afterTransferOut`. */
+export async function snapshotForTransfer(key: string): Promise<FileDraft | null> {
+  for (let round = 0; round < 3; round++) {
+    await Promise.all([loads.get(key), saves.get(key), writing.get(key)]);
+    if (isHeld(key)) throw new Error("This page is being moved or deleted. Try again when that is done.");
+    if (!loads.has(key) && !saves.has(key)) break;
+  }
+  await flushDraft(key);
+  const s = get(key), ref = useDocuments.getState().refs[key];
+  if (!s?.base || !ref || !isUnsaved(s)) return null;
+  return draftRecord(await draftKeyOf(key), s, ref);
+}
+
+/** The page `key` moved to another window, which now owns it and its draft: forget the session here without writing or
+ *  deleting a draft (`release` would write one, and the other window may have changed it by then). */
+export function afterTransferOut(key: string) {
+  clearTimeout(timers.get(key));
+  timers.delete(key);
+  generations.delete(key);
+  kept.delete(key);
+  unkept.delete(key);
+  useDocuments.setState((s) => {
+    const docs = { ...s.docs }, refs = { ...s.refs };
+    delete docs[key]; delete refs[key];
+    return { docs, refs };
+  });
 }
 
 /** Before the app quits: let moves finish, then write drafts until every unsaved page's text is in its draft, edits

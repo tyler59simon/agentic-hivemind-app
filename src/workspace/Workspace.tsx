@@ -108,7 +108,7 @@ function TabPill({ tab, active, onPick, onClose }: { tab: Tab; active: boolean; 
 }
 
 /** What a tab's menu offers beyond the strip's own controls: move it to a new window or to another window (DOCOS-1G). Tabs with
- *  unsaved edits cannot move yet, and the menu says why. */
+ *  unsaved edits (Word and PDF, until Stage C) cannot move yet, and the menu says why. */
 function TabMenu({ at, from, tab, onClose }: { at: { x: number; y: number }; from: HTMLElement; tab: Tab; onClose: () => void }) {
   const [others, setOthers] = useState<Destination[]>([]);
   useEffect(() => { let live = true; destinations().then((d) => { if (live) setOthers(d); }).catch(() => undefined); return () => { live = false; }; }, []);

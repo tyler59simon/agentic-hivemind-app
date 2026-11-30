@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { docKey } from "../../documents/keys";
-import { deleteDraft, getDraft, putDraft } from "../../lib/drafts";
+import { deleteDraft, getDraft, putDraft, type NoteDraft } from "../../lib/drafts";
 import { adoptLooseZoom } from "../../lib/docZoom";
 import { classify } from "../../lib/errors";
 import { at, capture, domains, meta, taxonomy, taxonomyAdd, type CapturePayload, type NoteType } from "../../lib/lm";
@@ -16,7 +16,7 @@ import { DirectDialog } from "../plans/DirectDialog";
 import { mergeTags } from "../projects/wizard";
 import { noteQuery } from "../viewer/NoteView";
 import { MarkdownEditor } from "./MarkdownEditor";
-import { registerNewNote, trackDraftWrite } from "./newNoteFlush";
+import { isNewNoteMoving, keepForMove, registerNewNote, trackDraftWrite } from "./newNoteFlush";
 import { currentStore, noteDraftKey } from "./noteSessions";
 import { ProblemBanner } from "./NoteEditor";
 import { TagPicker } from "./PropertiesForm";
@@ -60,12 +60,14 @@ export function NewNote({ tab }: { tab: Tab }) {
     shownTemplate.current = blank;
     if (blank !== last && fRef.current.body === last) { setF((x) => ({ ...x, body: blank })); setVersion((v) => v + 1); }
   }, [blank]);
-  useEffect(() => { getDraft(draftKey(tab)).then((d) => { if (d) { setF(d.mine); if (d.domain) setDomain(d.domain); setVersion((v) => v + 1); } }).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { getDraft(draftKey(tab)).then((d) => { if (d) { touchedTags.current = !!d.tagsPicked; setF(d.mine); if (d.domain) setDomain(d.domain); setVersion((v) => v + 1); } }).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const started = f.title.trim() !== (tab.init?.title ?? "") || f.body !== blank;
   useEffect(() => { setDirty(tab.id, started); updateTab(tab.id, { title: f.title || "New note" }); }, [started, f.title, tab.id, setDirty, updateTab]);
+  // Everything the editor holds that a reopened tab needs: the text, the domain, the type and the tags (also whether they were picked).
+  const record = (): NoteDraft => ({ key: draftKey(tab), domain, mine: fRef.current, savedAt: new Date().toISOString(), tagsPicked: touchedTags.current || undefined });
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (started) putDraft({ key: draftKey(tab), domain, mine: fRef.current, savedAt: new Date().toISOString() }).catch(() => {});
+      if (started) putDraft(record()).catch(() => {});
     }, 1000);
     return () => clearTimeout(timer);
   }, [f, domain, started, tab]);
@@ -73,8 +75,14 @@ export function NewNote({ tab }: { tab: Tab }) {
   const saved = useRef(false);
   const flush = useRef<() => Promise<string | null>>(async () => null);
   flush.current = async () => {
-    if (!started || saved.current) return null;
-    try { await putDraft({ key: draftKey(tab), domain, mine: fRef.current, savedAt: new Date().toISOString() }); return null; } catch (e) { return `${f.title || "New note"}: ${String(e)}`; }
+    if (saved.current) return null;
+    // A tab on its way to another window hands over all it holds, also a note with a domain, a type or tags and no text.
+    const moving = isNewNoteMoving(tab.id);
+    if (!started && !moving) return null;
+    const draft = record();
+    if (moving) keepForMove(tab.id, draft);
+    if (!started) return null;
+    try { await putDraft(draft); return null; } catch (e) { return `${f.title || "New note"}: ${String(e)}`; }
   };
   // A quit or a close waits for the write (newNoteFlush.ts), also the one this unmount starts.
   useEffect(() => {

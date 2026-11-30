@@ -16,6 +16,8 @@ export interface NoteDraft {
   /** The Living Memory store the note was edited in. Drafts written before this was recorded have none (Codex review of
    *  7320d7f, LM-2). */
   store?: string;
+  /** New notes: the user chose the tags, so a change of type leaves them alone. */
+  tagsPicked?: boolean;
 }
 
 /** A notebook page's draft. `base` is left out for pages over 2 MB. */
@@ -105,6 +107,14 @@ export function forgetMoved(notebook: string, from: string) {
  *  expires, so without this it would serve the older one. The drafts on disk are not touched. */
 export function forgetDrafts(keys: string[]) {
   for (const key of keys) { recent.delete(key); latest.delete(key); }
+}
+
+/** A draft that arrived with a tab from another window (DOCOS-1G): this window's cache takes it in place of any older entry, so the
+ *  tab opens from the moved text. Nothing is written: the other window kept the draft on disk when it could, and this one writes
+ *  it again when it flushes (a draft that could not be written is then reported here). */
+export function primeDraft(draft: Draft) {
+  recent.set(draft.key, draft);
+  latest.delete(draft.key);
 }
 
 export const listDrafts = () => invoke<Draft[]>("draft_list");

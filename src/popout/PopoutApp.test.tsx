@@ -74,7 +74,11 @@ const { default: PopoutApp } = await import("./PopoutApp");
 const { useWorkspace } = await import("../workspace/store");
 const { pack } = await import("../lib/transfer");
 const { bridgeGeneration } = await import("../lib/lm");
-const { connectedStore } = await import("../documents/store");
+const { connectedStore, keyOf, useDocuments } = await import("../documents/store");
+const { setUntitledText } = await import("../features/notes/untitled");
+const { useDocxStore, docxKey } = await import("../features/docx/store");
+/** A Word tab with unsaved edits: the sync takes the dot from the Word session. */
+const dirtyWord = (tabId: string, path: string) => { useDocxStore.setState({ sessions: { [docxKey({ notebook: "nb", path })]: { status: "dirty" } as never } }); useWorkspace.getState().setDirty(tabId, true); };
 const { useConnection } = await import("../lib/connection");
 const { useOtherWindows } = await import("../lib/windows");
 const sessions = await import("../features/editor/noteSessions");
@@ -101,6 +105,7 @@ beforeEach(() => {
   useOtherWindows.setState({ docs: {} });
   useToasts.setState({ items: [] });
   useMoving.setState({ ids: {} });
+  useDocxStore.setState({ sessions: {} });
 });
 afterEach(async () => { await act(async () => root?.unmount()); root = null; document.body.innerHTML = ""; window.location.hash = ""; });
 
@@ -170,11 +175,12 @@ describe("a pop-out window", () => {
     expect(fake.destroyed).toBeGreaterThan(0);
   });
 
-  it("closing with unsaved edits asks first, and sends back only the tabs without edits", async () => {
+  it("closing with a Word tab that has unsaved edits asks first, and sends back every other tab", async () => {
     await mount();
-    await act(async () => { useWorkspace.getState().insertTabs([{ id: "a", kind: "note", ref: "d:1", title: "Plan" }, page("b", "B.md")]); useWorkspace.getState().setDirty("a", true); });
+    await act(async () => { useWorkspace.getState().insertTabs([page("a", "Letter.docx"), page("b", "B.md")]); dirtyWord("a", "Letter.docx"); });
     await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
     expect(document.body.textContent).toContain("Close with unsaved changes?");
+    expect(document.body.textContent).toContain("Word (.docx) or PDF");
     expect(fake.calls.map((c) => c.cmd)).not.toContain("transfer_put");
     expect(fake.destroyed).toBe(0);
     await act(async () => { button("Close").click(); });
@@ -186,9 +192,36 @@ describe("a pop-out window", () => {
     expect(fake.destroyed).toBeGreaterThan(0);
   });
 
+  // Stage B: the edits of a text page, a note and a new text file no longer stay behind.
+  it("closing folds a text page with unsaved edits back into the main window, with its text, and asks nothing", async () => {
+    await mount();
+    const ref = { notebook: "nb", path: "Plan.md" };
+    const key = keyOf(ref);
+    const base = { text: "on disk", stamp: { sha256: "s", size: 7, mtimeMs: 1 }, format: { encoding: "UTF-8", bom: false, eol: "lf" as const }, readOnly: null, binary: false };
+    await act(async () => {
+      useWorkspace.getState().insertTabs([page("a", "Plan.md"), { id: "u", kind: "new-file", title: "Notes" }]);
+      useDocuments.setState({ docs: { [key]: { status: "dirty", base, text: "typed in the pop-out", version: 1 } }, refs: { [key]: ref } });
+      useWorkspace.getState().setDirty("u", true);
+      setUntitledText("u", "never saved");
+    });
+    await settle();
+    expect(useWorkspace.getState().dirty.a).toBe(true);
+    await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
+    await settle();
+    expect(document.body.textContent).not.toContain("Close with unsaved changes?");
+    const put = fake.calls.find((c) => c.cmd === "transfer_put")!;
+    expect(put.headers).toEqual({ to: "main" });
+    const { unpack } = await import("../lib/transfer");
+    const move = unpack<{ tabs: { id: string }[]; sessions: { kind: string; text?: string; draft?: { mine: string } }[] }>(put.args as Uint8Array);
+    expect(move.tabs.map((t) => t.id)).toEqual(["a", "u"]);
+    expect(move.sessions.map((x) => [x.kind, x.draft?.mine ?? x.text])).toEqual([["file", "typed in the pop-out"], ["untitled", "never saved"]]);
+    expect(useDocuments.getState().docs[key]).toBeUndefined();
+    expect(fake.destroyed).toBeGreaterThan(0);
+  });
+
   it("keeps the window when the user says no", async () => {
     await mount();
-    await act(async () => { useWorkspace.getState().insertTabs([{ id: "a", kind: "note", ref: "d:1", title: "Plan" }]); useWorkspace.getState().setDirty("a", true); });
+    await act(async () => { useWorkspace.getState().insertTabs([page("a", "Letter.docx")]); dirtyWord("a", "Letter.docx"); });
     await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
     await act(async () => { button("Cancel").click(); });
     await settle();
@@ -250,16 +283,15 @@ describe("a pop-out window", () => {
     expect(fake.destroyed).toBeGreaterThan(0);
   });
 
-  it("does not send a tab back that shares its page with one that has edits, and does not send new notes", async () => {
+  it("does not send a Word tab back that shares its file with one that has edits, and sends a new note", async () => {
     await mount();
-    const note = (id: string) => ({ id, kind: "note" as const, ref: "d:1", title: "Plan" });
-    await act(async () => { useWorkspace.getState().insertTabs([note("n1"), note("n2"), page("b", "B.md"), { id: "w", kind: "new-note" }]); useWorkspace.getState().setDirty("n1", true); });
+    await act(async () => { useWorkspace.getState().insertTabs([page("n1", "Letter.docx"), page("n2", "Letter.docx"), page("b", "B.md"), { id: "w", kind: "new-note" }]); dirtyWord("n1", "Letter.docx"); });
     await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
     await act(async () => { button("Close").click(); });
     await settle();
     const { unpack } = await import("../lib/transfer");
     const put = fake.calls.find((c) => c.cmd === "transfer_put")!;
-    expect(unpack<{ tabs: { id: string }[] }>(put.args as Uint8Array).tabs.map((t) => t.id)).toEqual(["b"]);
+    expect(unpack<{ tabs: { id: string }[] }>(put.args as Uint8Array).tabs.map((t) => t.id)).toEqual(["b", "w"]);
     expect(fake.destroyed).toBeGreaterThan(0);
   });
 
