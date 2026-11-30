@@ -116,6 +116,60 @@ describe("an outside rewrite of the page", () => {
   it("is null when the text is the same", () => {
     expect(replaceSpec("same", "same")).toBeNull();
   });
+
+  it("takes CRLF and CR text as the editor's own line breaks: no blank lines added, nothing to do when unchanged", () => {
+    const doc = "one\ntwo [[B]]\nthree\n";
+    const state = EditorState.create({ doc, selection: { anchor: doc.indexOf("three") } });
+    for (const eol of ["\r\n", "\r"]) {
+      const next = ["one", "two [[Bigger name]]", "three", ""].join(eol);
+      const tr = state.update(replaceSpec(doc, next)!);
+      expect(tr.state.doc.toString()).toBe("one\ntwo [[Bigger name]]\nthree\n");
+      expect(tr.state.doc.lines).toBe(4);
+      expect(tr.state.doc.sliceString(tr.state.selection.main.head)).toBe("three\n");
+      expect(replaceSpec(doc, doc.replace(/\n/g, eol))).toBeNull();
+    }
+  });
+
+  const rewrite = (doc: string, next: string, anchor: number) => {
+    const spec = replaceSpec(doc, next)!;
+    const tr = EditorState.create({ doc, selection: { anchor } }).update(spec);
+    expect(tr.state.doc.toString()).toBe(next);
+    return { changes: spec.changes as { from: number; to: number; insert: string }[], head: tr.state.selection.main.head, text: next };
+  };
+  const checklist = (name: string) => Array.from({ length: 20 }, (_, i) => `- [ ] item ${i + 1} [[${name}]]`).join("\n");
+
+  it("keeps the caret in prose when a link in each of 20 items is renamed, to a name of the same length or a longer one", () => {
+    const doc = checklist("Weekly sync notes");
+    const caret = doc.indexOf("item 11 [[") + "item 1".length;
+    for (const name of ["Hiring pipeline q", "Hiring pipeline qqqq"]) {
+      const { changes, head, text } = rewrite(doc, checklist(name), caret);
+      expect(text.slice(head - "item 1".length, head + "1 [[".length)).toBe("item 11 [[");
+      expect(Math.max(...changes.map((c) => c.to - c.from + c.insert.length))).toBeLessThan(30); // none spans the prose between links
+    }
+  });
+
+  it("does not turn a large page into one change: a changed header and footer stay small, the caret in the middle stays put", () => {
+    const rows = Array.from({ length: 20000 }, () => "| row | some text in the row | 1 |").join("\n");
+    const doc = `# Report v1\n${rows}\nupdated 2026-01-01\n`;
+    const next = `# Report v2 final\n${rows}\nupdated 2026-12-31\n`;
+    expect(doc.length).toBeGreaterThan(600_000);
+    const caret = doc.length >> 1;
+    const started = Date.now();
+    const { changes, head, text } = rewrite(doc, next, caret);
+    expect(Date.now() - started).toBeLessThan(2000); // generous: the first version of this took seconds
+    expect(changes.length).toBeLessThan(20);
+    expect(changes.reduce((n, c) => n + (c.to - c.from) + c.insert.length, 0)).toBeLessThan(200);
+    expect(text.slice(head, head + 20)).toBe(doc.slice(caret, caret + 20));
+  });
+
+  it("replaces a piece too large to compare by characters with one trimmed change, not the whole page", () => {
+    const big = "x".repeat(30_000);
+    const doc = `head\n${big}[[B]]${big}\ntail\n`;
+    const next = `head\n${big}[[Bigger name]]${big}\ntail\n`;
+    const { changes, head } = rewrite(doc, next, doc.length - 2);
+    expect(changes).toEqual([{ from: 5 + 30_000 + 3, to: 5 + 30_000 + 3, insert: "igger name" }]);
+    expect(head).toBe(next.length - 2);
+  });
 });
 
 describe("highlighting", () => {

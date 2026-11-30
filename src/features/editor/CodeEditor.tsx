@@ -138,25 +138,81 @@ export interface Switches {
 /** Marks a change that came from the document store (another pane), so it is not reported back as an edit. */
 const fromStore = Annotation.define<boolean>();
 
+/** The one change that turns `a` into `b`: what is left between their common start and common end. `at` is where `a`
+ *  starts in the document. */
+function trimmed(a: string, b: string, at = 0): { from: number; to: number; insert: string } {
+  let from = 0;
+  const max = Math.min(a.length, b.length);
+  while (from < max && a.charCodeAt(from) === b.charCodeAt(from)) from++;
+  let x = a.length, y = b.length;
+  while (x > from && y > from && a.charCodeAt(x - 1) === b.charCodeAt(y - 1)) { x--; y--; }
+  return { from: at + from, to: at + x, insert: b.slice(from, y) };
+}
+
 /** The change that turns the editor's `current` text into `next`, the text another pane of the same document typed.
  *  Only the part that differs is replaced, so this editor's cursor and its own undo history stay where they were (Codex
  *  review of 32fd236, D1). */
 export function followSpec(current: string, next: string): TransactionSpec | null {
   if (current === next) return null;
-  let from = 0;
-  const max = Math.min(current.length, next.length);
-  while (from < max && current.charCodeAt(from) === next.charCodeAt(from)) from++;
-  let a = current.length, b = next.length;
-  while (a > from && b > from && current.charCodeAt(a - 1) === next.charCodeAt(b - 1)) { a--; b--; }
-  return { changes: { from, to: a, insert: next.slice(from, b) }, annotations: [fromStore.of(true), Transaction.addToHistory.of(false)] };
+  return { changes: trimmed(current, next), annotations: [fromStore.of(true), Transaction.addToHistory.of(false)] };
+}
+
+/** The most a piece of text can be and still be compared character by character. The library's substring search is
+ *  not bounded by `scanLimit`; above this a piece is replaced whole (between its common start and end) instead. */
+const CHAR_DIFF_LIMIT = 10_000;
+
+/** The changes inside one stretch of text, found character by character, or as one change when it is too large. */
+function innerChanges(a: string, b: string, at: number): { from: number; to: number; insert: string }[] {
+  if (a === b) return [];
+  if (a.length > CHAR_DIFF_LIMIT || b.length > CHAR_DIFF_LIMIT) return [trimmed(a, b, at)];
+  return diff(a, b, { scanLimit: 500 }).map((c) => ({ from: at + c.fromA, to: at + c.toA, insert: b.slice(c.fromB, c.toB) }));
+}
+
+/** A text's lines, each with its line break, and where each starts (one more start than lines: the text's end). */
+function linesOf(text: string): { lines: string[]; starts: number[] } {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [], starts = [0];
+  for (const l of lines) starts.push(starts[starts.length - 1] + l.length);
+  return { lines, starts };
 }
 
 /** The change that turns the editor's `current` text into `next`, a version of the page replaced from outside (a rename
- *  rewrote its links). Each differing range is its own change and no selection is set, so the caret and any selection
- *  are mapped through the changes and stay on the text they were on. */
+ *  rewrote its links). The lines that differ are found first, then the characters in them, so each rewritten link is its
+ *  own small change. No selection is set, so the caret and any selection are mapped through the changes and stay on the
+ *  text they were on. */
 export function replaceSpec(current: string, next: string): TransactionSpec | null {
+  next = next.replace(/\r\n?/g, "\n"); // the editor's document has only "\n"
   if (current === next) return null;
-  return { changes: diff(current, next, { scanLimit: 500 }).map((c) => ({ from: c.fromA, to: c.toA, insert: next.slice(c.fromB, c.toB) })) };
+  const A = linesOf(current), B = linesOf(next);
+  // Every distinct line becomes one character, so the diff compares whole lines.
+  const codes = new Map<string, string>();
+  const encode = (lines: string[]): string | null => {
+    let out = "";
+    for (const line of lines) {
+      let c = codes.get(line);
+      if (c === undefined) {
+        if (codes.size >= 0xd800 - 0x100) return null;
+        c = String.fromCharCode(0x100 + codes.size);
+        codes.set(line, c);
+      }
+      out += c;
+    }
+    return out;
+  };
+  const ea = encode(A.lines), eb = encode(B.lines);
+  if (ea === null || eb === null) return { changes: trimmed(current, next) };
+  const changes: { from: number; to: number; insert: string }[] = [];
+  for (const c of diff(ea, eb)) {
+    if (c.toA - c.fromA === c.toB - c.fromB) {
+      // Same number of lines (a link rewrite never changes it): compare them one by one.
+      for (let i = 0; i < c.toA - c.fromA; i++) {
+        changes.push(...innerChanges(A.lines[c.fromA + i], B.lines[c.fromB + i], A.starts[c.fromA + i]));
+      }
+    } else {
+      const from = A.starts[c.fromA];
+      changes.push(...innerChanges(current.slice(from, A.starts[c.toA]), next.slice(B.starts[c.fromB], B.starts[c.toB]), from));
+    }
+  }
+  return { changes };
 }
 
 /** Whether a transaction is the user's own edit, to report through `onChange`. */
