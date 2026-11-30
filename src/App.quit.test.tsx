@@ -1,18 +1,31 @@
 // @vitest-environment jsdom
 // Tray Quit with a never-saved text file open (Codex review of 52051c8, D1).
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const handlers = new Map<string, () => unknown>();
+const handlers = new Map<string, (e?: unknown) => unknown>();
 const invoked: string[] = [];
 let pdfRunning: { domain: string; scope: string } | null = null;
+// Pop-outs (DOCOS-1G): the windows `windows_list` names, and what each answers to a question from the main window. A window
+// the table has no answer for stays silent.
+const NO_ANSWER = Symbol("no answer");
+let popouts: { label: string; title: string }[] = [];
+let answers: Record<string, Record<string, unknown>> = {};
+const asked: string[] = [];
+let closeHandler: ((e: { preventDefault: () => void }) => Promise<void>) | null = null;
+const destroyed = vi.fn();
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (name: string, handler: () => unknown) => { handlers.set(name, handler); return () => {}; }),
+  listen: vi.fn(async (name: string, handler: (e?: unknown) => unknown) => { handlers.set(name, handler); return () => {}; }),
+  emitTo: vi.fn(async (label: string, event: string, body: { request: string }) => {
+    asked.push(`${label}:${event}`);
+    const reply = answers[label]?.[event] ?? NO_ANSWER;
+    if (reply !== NO_ANSWER) await handlers.get("window-reply")?.({ payload: { request: body.request, from: label, reply } });
+  }),
 }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ onCloseRequested: async () => () => {}, destroy: async () => {} }) }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ onCloseRequested: async (h: typeof closeHandler) => { closeHandler = h; return () => {}; }, destroy: destroyed, hide: async () => {} }) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 // The graph view draws with WebGL, which jsdom lacks; quitting never shows it.
 vi.mock("./features/graph/GraphCanvas", () => ({ GraphCanvas: () => null }));
@@ -20,16 +33,22 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
     invoked.push(cmd);
     if (cmd === "pdf_agent_running") return pdfRunning;
+    if (cmd === "windows_list") return [{ label: "main", title: "Hivemind", main: true, focused: true }, ...popouts.map((p) => ({ ...p, main: false, focused: false }))];
     return cmd === "term_list" || cmd === "agent_sessions" ? [] : null;
   }),
 }));
 
-const { useQuitRequest } = await import("./App");
+const { useCloseGuard, useQuitRequest } = await import("./App");
 const { useWorkspace } = await import("./workspace/store");
 
 function Host() {
   return <>{useQuitRequest()}</>;
 }
+function CloseHost() {
+  return <>{useCloseGuard()}</>;
+}
+const idle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+const clean = () => useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
 
 describe("tray Quit", () => {
   it("asks before quitting when a new text file holds text that was never saved", async () => {
@@ -91,5 +110,101 @@ describe("tray Quit", () => {
     pdfRunning = null;
     await act(async () => root.unmount());
     el.remove();
+  });
+
+  describe("with pop-out windows", () => {
+    const probe = (over: object = {}) => ({ untitled: false, binary: false, dirty: false, tabs: [], ...over });
+    const mount = async (ui: React.ReactElement) => {
+      const el = document.createElement("div");
+      document.body.append(el);
+      const root = createRoot(el);
+      await act(async () => { root.render(ui); });
+      return async () => { await act(async () => root.unmount()); el.remove(); };
+    };
+    const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === name)!;
+
+    beforeEach(() => { invoked.length = 0; asked.length = 0; destroyed.mockClear(); clean(); popouts = []; answers = {}; localStorage.clear(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("asks when a pop-out holds unsaved Word edits, writes its drafts and quits", async () => {
+      popouts = [{ label: "doc-1", title: "Contract - Hivemind" }];
+      answers = { "doc-1": { "window-quit-probe": probe({ binary: true, dirty: true }), "window-flush": [] } };
+      const stop = await mount(<Host />);
+      await act(async () => { await handlers.get("quit-requested")!(); });
+      await idle();
+      expect(invoked).not.toContain("app_quit");
+      expect(document.body.textContent).toContain("Unsaved Word (.docx) or PDF edits");
+      await act(async () => { button("Quit").click(); });
+      await idle();
+      expect(asked).toContain("doc-1:window-flush");
+      expect(invoked).toContain("app_quit");
+      await stop();
+    });
+
+    it("quits at once when the pop-outs hold nothing unsaved, and keeps their reopenable tabs in the saved layout", async () => {
+      popouts = [{ label: "doc-1", title: "Plan - Hivemind" }];
+      const saved = [{ id: "tab-doc-1-a", kind: "file", file: { notebook: "nb", path: "Plan.md" }, mode: "live" }];
+      answers = { "doc-1": { "window-quit-probe": probe({ tabs: saved }), "window-flush": [] } };
+      useWorkspace.getState().openNote("d:1");
+      const stop = await mount(<Host />);
+      await act(async () => { await handlers.get("quit-requested")!(); });
+      await idle();
+      expect(invoked).toContain("app_quit");
+      // Behind the tabs main already had, and not shown.
+      const pane = useWorkspace.getState().panes[0];
+      expect(pane.tabs.map((t) => t.id)).toContain("tab-doc-1-a");
+      expect(pane.tabs[0].ref).toBe("d:1");
+      expect(pane.active).toBe(pane.tabs[0].id);
+      expect(JSON.parse(localStorage.getItem("hivemind.workspace")!).state.panes[0].tabs.map((t: { id: string }) => t.id)).toContain("tab-doc-1-a");
+      await stop();
+    });
+
+    it("names a pop-out that does not answer, and still quits when the user says so", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      popouts = [{ label: "doc-1", title: "Plan - Hivemind" }];
+      const stop = await mount(<Host />);
+      await act(async () => { void handlers.get("quit-requested")!(); await vi.advanceTimersByTimeAsync(2500); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+      expect(invoked).not.toContain("app_quit");
+      expect(document.body.textContent).toContain("Quit without checking every window?");
+      expect(document.body.textContent).toContain("Hivemind could not reach Plan - Hivemind");
+      await act(async () => { button("Quit").click(); await vi.advanceTimersByTimeAsync(10); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+      expect(invoked).toContain("app_quit");
+      await stop();
+    });
+
+    it("closing the main window asks about a pop-out's unsaved edits too", async () => {
+      popouts = [{ label: "doc-1", title: "Contract - Hivemind" }];
+      answers = { "doc-1": { "window-quit-probe": probe({ untitled: true, dirty: true }) } };
+      const stop = await mount(<CloseHost />);
+      const event = { preventDefault: vi.fn() };
+      await act(async () => { await closeHandler!(event); });
+      expect(event.preventDefault).toHaveBeenCalled();
+      expect(document.body.textContent).toContain("Quit with unsaved changes?");
+      expect(document.body.textContent).toContain("A new text file that was never saved is lost.");
+      await stop();
+    });
+
+    it("closing the main window with clean pop-outs writes their drafts and then closes", async () => {
+      popouts = [{ label: "doc-1", title: "Plan - Hivemind" }];
+      answers = { "doc-1": { "window-quit-probe": probe(), "window-flush": [] } };
+      const stop = await mount(<CloseHost />);
+      const event = { preventDefault: vi.fn() };
+      await act(async () => { await closeHandler!(event); });
+      await idle();
+      expect(asked).toContain("doc-1:window-flush");
+      expect(destroyed).toHaveBeenCalled();
+      await stop();
+    });
+
+    it("closing the main window with no pop-out behaves as it did", async () => {
+      const stop = await mount(<CloseHost />);
+      const event = { preventDefault: vi.fn() };
+      await act(async () => { await closeHandler!(event); });
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(asked).toEqual([]);
+      await stop();
+    });
   });
 });

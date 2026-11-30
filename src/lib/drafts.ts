@@ -100,4 +100,11 @@ export function forgetMoved(notebook: string, from: string) {
   }
 }
 
+/** Forget what this window cached for the drafts `keys` (as `draftKeyOf` and note refs name them), so the next read asks Rust.
+ *  A tab that arrives from another window (DOCOS-1G) may have left a newer draft on disk than this window ever saw: the cache never
+ *  expires, so without this it would serve the older one. The drafts on disk are not touched. */
+export function forgetDrafts(keys: string[]) {
+  for (const key of keys) { recent.delete(key); latest.delete(key); }
+}
+
 export const listDrafts = () => invoke<Draft[]>("draft_list");

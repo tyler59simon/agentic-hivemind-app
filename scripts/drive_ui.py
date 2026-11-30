@@ -8,6 +8,9 @@ Start the app with remote debugging first (PowerShell):
 Then, with a Python that has Playwright installed:
     python scripts/drive_ui.py --out <folder> nav:Memory wait:1 shot:memory "click:Decisions" "eval:document.title"
 
+--window main|doc-N picks the window to drive (default main). Each window is its own page: the main window's URL has no
+#window= part and a pop-out's ends in #window=doc-N (DOCOS-1G). The quick capture window is never driven.
+
 Steps: nav:<sidebar label>  click:<button text>  dbl:<text>  ctrl:<text>  sel:<css>  key:Ctrl+p  type:<css>=<text>
        eval:<js>  css:<selector>  text  wait:<seconds>  size:<w>x<h>  shot:<name>
 Screenshots come from the page itself, not from the screen, and clicks are element.click() calls
@@ -18,6 +21,14 @@ from playwright.sync_api import sync_playwright
 
 OUT = pathlib.Path(".")
 W, H = 1487, 1058
+WINDOW = "main"
+
+
+def wanted(url, window):
+    """Whether the page at `url` is the window `window`: the main one has no #window= in its URL."""
+    if "capture" in url:
+        return False
+    return "#window=" not in url if window == "main" else url.endswith(f"#window={window}")
 
 # A click is element.click() via evaluate: simulated mouse clicks get intercepted in the WebView.
 JS = {
@@ -36,7 +47,9 @@ JS = {
 def main(steps):
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222")
-        page = next(pg for ctx in browser.contexts for pg in ctx.pages if "capture" not in pg.url)
+        page = next((pg for ctx in browser.contexts for pg in ctx.pages if wanted(pg.url, WINDOW)), None)
+        if page is None:
+            sys.exit(f"no window {WINDOW}: " + ", ".join(pg.url for ctx in browser.contexts for pg in ctx.pages))
         page.set_viewport_size({"width": W, "height": H})
         for step in steps:
             name, _, arg = step.partition(":")
@@ -61,6 +74,10 @@ def main(steps):
 
 if __name__ == "__main__":
     argv = sys.argv[1:]
-    if argv[:1] == ["--out"]:
-        OUT = pathlib.Path(argv[1]); OUT.mkdir(parents=True, exist_ok=True); argv = argv[2:]
+    while argv[:1] in (["--out"], ["--window"]):
+        if argv[0] == "--out":
+            OUT = pathlib.Path(argv[1]); OUT.mkdir(parents=True, exist_ok=True)
+        else:
+            WINDOW = argv[1]
+        argv = argv[2:]
     main(argv)

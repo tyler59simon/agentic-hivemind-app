@@ -29,28 +29,31 @@ import { runningSummary } from "./features/terminal/running";
 import { listenOnce, listenPdfOnce, usePdfBuild, useWikiBuild } from "./features/wiki/build";
 import { pdfAgentRunning } from "./lib/pdfExport";
 import { wikiAgentRunning } from "./lib/wiki";
-import { invalidateWiki } from "./features/wiki/useWiki";
+import { useDocumentEvents } from "./documents/useDocumentEvents";
 import { needsLmUpdate, useConnection } from "./lib/connection";
-import { reconnect as reconnectBridge, refreshStore } from "./lib/refresh";
+import { reconnect as reconnectBridge } from "./lib/refresh";
 import { skillsSyncNow } from "./lib/skills";
 import { toggleFocusMode, toggleFullscreen, toggleSidebar } from "./shell/layout";
 import { cycleRegion } from "./shell/regions";
 import { useWindowTitle } from "./shell/title";
 import { Shell } from "./shell/Shell";
-import { closeSettings, openSession, openSettings, useApp } from "./store";
+import { closeSettings, openSession, openSettings, useApp, type Route } from "./store";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { toast, Toasts } from "./ui/toast";
 import { ZoomBadge } from "./ui/ZoomBadge";
 import { unsavedBinaryFiles, unsavedUntitled, useWorkspace } from "./workspace/store";
-import { onDocsChanged, onFilesChanged, onPageAppended, startDocumentSync, type DocsChanged } from "./documents/sync";
+import { startDocumentSync } from "./documents/sync";
 import { onIndexProgress } from "./features/search/indexState";
 import type { IndexProgress } from "./lib/noteindex";
 import { draftsPending, flushAllDrafts, onDraftLost, setLmStore } from "./documents/store";
+import { useKeepDrafts as useKeepDraftsWith } from "./documents/useKeepDrafts";
+import { appendPopoutTabs, flushPopouts, probePopouts, silentNote, type Popouts } from "./popout/quit";
+import { listenHereUntil, startWindowMirror } from "./lib/windows";
+import { startTransferListeners } from "./lib/transfer";
 import { useOpenRequests } from "./features/notes/opening";
 import { ComparePicker } from "./features/power/ComparePicker";
 import { PrintHost } from "./features/notes/printPage";
 import { newPageHere } from "./features/notes/actions";
-import type { FilesChanged } from "./lib/notebooks";
 import { modalOpen } from "./ui/layers";
 
 /** Whether the key goes to an editor that uses it: the sheet key is the editor's comment toggle only while it still is that
@@ -105,28 +108,16 @@ async function running(): Promise<string[]> {
   return runningSummary(lists?.[0] ?? [], lists?.[1] ?? [], wiki, pdf);
 }
 
-/** Before any quit: write every pending notebook page draft and wait for it. Edits that cannot be kept are named, and
- *  the user decides (Codex review of 32fd236, D5). */
-function useKeepDrafts() {
-  const [lost, setLost] = useState<{ lines: string[]; quit: () => void } | null>(null);
-  const run = useCallback(async (quit: () => void) => {
-    const failed = await flushAllDrafts();
-    if (failed.length) setLost({ lines: failed, quit });
-    else quit();
-  }, []);
-  const dialog = lost && (
-    <Confirm title="Some unsaved edits cannot be kept" danger action="Quit anyway"
-      message={<><p>These pages have edits that are not saved and could not be kept as drafts:</p><ul>{lost.lines.map((l) => <li key={l}>{l}</li>)}</ul><p>Save them first to keep them.</p></>}
-      onAnswer={(yes) => { setLost(null); if (yes) lost.quit(); }} />
-  );
-  return [run, dialog] as const;
-}
+/** Before any quit: write every pending notebook page draft, the pop-outs' too, and wait for it; then add the pop-outs' tabs to
+ *  this window's saved layout. Edits that cannot be kept are named, and the user decides (Codex review of 32fd236, D5). */
+const flushEverywhere = async () => [...(await flushAllDrafts()), ...(await flushPopouts())];
+const useKeepDrafts = () => useKeepDraftsWith(flushEverywhere, appendPopoutTabs);
 
 /** Closing the window hides it to the tray while anything runs, or when that is on (the quick-capture hotkey keeps working);
  *  otherwise, with unsaved edits, it asks first (the drafts survive either way). */
-function useCloseGuard() {
+export function useCloseGuard() {
   // Whether any unsaved tab has no persisted draft (never-saved text file, or Word/PDF edits).
-  const [asking, setAsking] = useState<{ untitled: boolean; binary: boolean } | null>(null);
+  const [asking, setAsking] = useState<{ untitled: boolean; binary: boolean; dirty: boolean; silent: string[] } | null>(null);
   const [keepDrafts, draftDialog] = useKeepDrafts();
   useEffect(() => {
     const win = getCurrentWindow();
@@ -140,15 +131,18 @@ function useCloseGuard() {
       }
       const status = await captureStatus().catch(() => null);
       if (status?.close_to_tray) { e.preventDefault(); await win.hide(); return; }
+      // The pop-outs close with this window, so their edits count too (DOCOS-1G); one that does not answer is named.
       const ws = useWorkspace.getState();
-      if (Object.values(ws.dirty).some(Boolean)) {
+      const pop = await probePopouts();
+      const dirty = Object.values(ws.dirty).some(Boolean) || pop.dirty;
+      if (dirty || pop.silent.length) {
         e.preventDefault();
-        setAsking({ untitled: unsavedUntitled(ws), binary: unsavedBinaryFiles(ws) });
+        setAsking({ untitled: unsavedUntitled(ws) || pop.untitled, binary: unsavedBinaryFiles(ws) || pop.binary, dirty, silent: pop.silent });
         return;
       }
       // No unsaved tab, but a closed page's draft may still be on its way, or have failed: write or report it first
-      // (Codex re-review of b82e9ab, N3).
-      if (draftsPending()) { e.preventDefault(); void keepDrafts(() => { void getCurrentWindow().destroy(); }); }
+      // (Codex re-review of b82e9ab, N3). Open pop-outs write theirs and join the saved layout.
+      if (draftsPending() || pop.windows > 0) { e.preventDefault(); void keepDrafts(() => { void getCurrentWindow().destroy(); }); }
     });
     return () => { stop.then((unlisten) => unlisten()); };
   }, []);
@@ -158,8 +152,8 @@ function useCloseGuard() {
   return (
     <>
       {asking && (
-        <Confirm title="Quit with unsaved changes?" danger action="Quit"
-          message={`Some tabs have edits that are not saved. Text notes and pages are kept as drafts and come back when you reopen them.${lostParts.length ? ` ${lostParts.join(" ")}` : ""}`}
+        <Confirm title={asking.dirty ? "Quit with unsaved changes?" : "Quit without checking every window?"} danger action="Quit"
+          message={[asking.dirty ? `Some tabs have edits that are not saved. Text notes and pages are kept as drafts and come back when you reopen them.${lostParts.length ? ` ${lostParts.join(" ")}` : ""}` : "", silentNote(asking.silent)].filter(Boolean).join(" ")}
           onAnswer={(yes) => { setAsking(null); if (yes) void keepDrafts(() => { void getCurrentWindow().destroy(); }); }} />
       )}
       {draftDialog}
@@ -171,35 +165,38 @@ function useCloseGuard() {
 export function useQuitRequest() {
   const [lines, setLines] = useState<string[] | null>(null);
   const [keepDrafts, draftDialog] = useKeepDrafts();
-  const [unpersisted, setUnpersisted] = useState<{ untitled: boolean; binary: boolean } | null>(null);
+  const [unpersisted, setUnpersisted] = useState<{ untitled: boolean; binary: boolean; silent: string[] } | null>(null);
   const quit = useCallback(() => keepDrafts(() => { appQuit().catch((e) => toast(String(e), "error")); }), [keepDrafts]);
   // Tray Quit asks too when a never-saved text file or unsaved Word/PDF file holds edits without a persisted draft.
-  const finish = useCallback(() => {
+  // The pop-outs are asked too: one that does not answer is named (DOCOS-1G).
+  const finish = useCallback(async () => {
     const ws = useWorkspace.getState();
-    const untitled = unsavedUntitled(ws);
-    const binary = unsavedBinaryFiles(ws);
-    if (untitled || binary) setUnpersisted({ untitled, binary });
+    const pop: Popouts = await probePopouts();
+    const untitled = unsavedUntitled(ws) || pop.untitled;
+    const binary = unsavedBinaryFiles(ws) || pop.binary;
+    if (untitled || binary || pop.silent.length) setUnpersisted({ untitled, binary, silent: pop.silent });
     else void quit();
   }, [quit]);
   useEffect(() => {
     const stop = listen("quit-requested", async () => {
       quitAck().catch(() => undefined);
       const now = await running();
-      if (now.length === 0) finish();
+      if (now.length === 0) void finish();
       else setLines(now);
     });
     return () => { stop.then((unlisten) => unlisten()); };
   }, [finish]);
   const quitTitle = unpersisted?.binary
     ? "Quit with unsaved changes that will be lost?"
-    : "Quit with an unsaved new text file?";
+    : unpersisted?.untitled ? "Quit with an unsaved new text file?" : "Quit without checking every window?";
   const quitMsg = [
     unpersisted?.binary ? "Unsaved Word (.docx) or PDF edits are not kept as drafts and will be lost when Hivemind quits." : "",
     unpersisted?.untitled ? "A new text file that was never saved is lost when Hivemind quits." : "",
+    silentNote(unpersisted?.silent ?? []),
   ].filter(Boolean).join(" ");
   return (
     <>
-      {lines && <QuitDialog lines={lines} onKeep={() => setLines(null)} onQuit={() => { setLines(null); finish(); }} />}
+      {lines && <QuitDialog lines={lines} onKeep={() => setLines(null)} onQuit={() => { setLines(null); void finish(); }} />}
       {unpersisted && (
         <Confirm title={quitTitle} danger action="Quit"
           message={quitMsg}
@@ -214,6 +211,7 @@ export function useQuitRequest() {
  *  The quick-capture window asks the main window to open a note with an "open-note" event. */
 function useLiveRefresh(enabled: boolean) {
   const client = useQueryClient();
+  useDocumentEvents(enabled);
   useEffect(() => {
     if (!enabled) return;
     // The wiki build's listeners stay for the app's life: a scheduled rebuild then shows in the quit summary even when the wiki
@@ -222,17 +220,6 @@ function useLiveRefresh(enabled: boolean) {
     // The same for a PDF document build, which a reload of the window takes up again (PDF1-H3).
     listenPdfOnce(client).catch(() => undefined);
     const stops = [
-      listen("notes-changed", () => refreshStore(client)),
-      listen("store-changed", () => {
-        client.invalidateQueries({ queryKey: ["projects"] });
-        client.invalidateQueries({ queryKey: ["systems"] });
-        client.invalidateQueries({ queryKey: ["taxonomy"] });
-        client.invalidateQueries({ queryKey: ["types"] });
-        client.invalidateQueries({ queryKey: ["views"] }); // views.json: dashboards added or removed from the CLI
-        client.invalidateQueries({ queryKey: ["recap"] });
-        client.invalidateQueries({ queryKey: ["maintenance"] });
-        invalidateWiki(client); // projects.json and bindings decide the wiki's projects and folders (both editions)
-      }),
       listen("agent-sessions-changed", () => client.invalidateQueries({ queryKey: ["agent", "sessions"] })),
       // A post-session review finished: its run and any skill proposal changed.
       listen("learning-changed", () => {
@@ -248,9 +235,6 @@ function useLiveRefresh(enabled: boolean) {
         client.invalidateQueries({ queryKey: ["learning"] }); // a briefing spends the learning budget (Codex review of 99ceaea, B3)
       }),
       listen<{ ref: string }>("open-note", (e) => useWorkspace.getState().openNote(e.payload.ref)),
-      listen<{ notebook: string; path: string }>("page-appended", (e) => onPageAppended(client, e.payload)),
-      listen<FilesChanged>("files-changed", (e) => onFilesChanged(client, e.payload)),
-      listen<DocsChanged>("docs-changed", (e) => onDocsChanged(client, e.payload)),
       listen<IndexProgress>("index-progress", (e) => onIndexProgress(client, e.payload)),
     ];
     // Linked skills sync when the window gets focus, at most once every 10 seconds. Errors only go to the console.
@@ -309,6 +293,10 @@ export default function App() {
   const quitDialog = useQuitRequest();
   const folderOffer = useOpenRequests();
   useEffect(() => startDocumentSync(), []);
+  // Pop-out windows (DOCOS-1G): which documents they hold, tabs they send back, and pages they ask this window to show.
+  useEffect(() => startWindowMirror(), []);
+  useEffect(() => startTransferListeners(), []);
+  useEffect(() => listenHereUntil<{ route: Route }>("route-requested", (e) => useApp.getState().go(e.payload.route)), []);
   useEffect(() => onDraftLost((line) => toast(`Unsaved edits could not be kept as a draft: ${line}`, "error")), []);
   useEffect(() => {
     if (!link.data) return;

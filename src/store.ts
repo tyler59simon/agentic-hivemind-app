@@ -2,6 +2,8 @@
 // workspace store (src/workspace/store.ts) and are shown in Notes.
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import { emitTo } from "@tauri-apps/api/event";
+import { isPopout, MAIN_WINDOW, windowFocus } from "./lib/windows";
 
 /** One page per sidebar section. Notes holds the notebook and memory trees and the open documents; `view: "people"` shows the People list and its setup; `view: "skills"` shows the
  *  skills library (on `skill` when given, or on the skill proposal `proposal`); `view: "edits"` shows the page edits agents proposed
@@ -19,10 +21,15 @@ export type Page = Route["page"];
 /** The Settings sections a link can open at. Settings is not a route: it replaces the whole shell while it is open. */
 export type SettingsSection = "learning" | "spend" | "schedules" | "maintenance" | "brand" | "shortcuts";
 
+/** Saved layout that belongs to the main window. A pop-out (DOCOS-1G) shares localStorage with it, so it starts with no
+ *  workspace and never writes these: its tabs are not restored, and it must not overwrite the main window's layout. Document
+ *  zoom (`hivemind.docZoom`) stays shared, and the window that did not change it follows the `storage` event. */
+const MAIN_ONLY = ["hivemind.workspace", "hivemind.nav", "hivemind.layout", "hivemind.sidebar", "hivemind.terms"];
+
 export const safeStorage: StateStorage = {
-  getItem: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
-  setItem: (k, v) => { try { localStorage.setItem(k, v); } catch { /* not persisted */ } },
-  removeItem: (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+  getItem: (k) => { if (k === "hivemind.workspace" && isPopout()) return null; try { return localStorage.getItem(k); } catch { return null; } },
+  setItem: (k, v) => { if (isPopout() && MAIN_ONLY.includes(k)) return; try { localStorage.setItem(k, v); } catch { /* not persisted */ } },
+  removeItem: (k) => { if (isPopout() && MAIN_ONLY.includes(k)) return; try { localStorage.removeItem(k); } catch { /* ignore */ } },
 };
 
 const BACK_LIMIT = 50;
@@ -122,11 +129,14 @@ export const useApp = create<AppState>()(persist((set) => ({
   setDomain: (domain) => set({ domain }),
   setPalette: (palette) => set({ palette }),
   go: (route, opts = {}) => {
+    // A pop-out has no pages: the main window shows the route and comes forward.
+    if (isPopout()) { void emitTo(MAIN_WINDOW, "route-requested", { route }).catch(() => undefined); void windowFocus(MAIN_WINDOW).catch(() => undefined); return; }
     if (!opts.force && stopped(() => useApp.getState().go(route, { ...opts, force: true }))) return;
     // Settings covers the shell, so going anywhere closes it: a link in Settings shows where it leads (Codex review of 857ec37, S2).
     set((s) => (same(s.route, route) ? (s.settings ? { settings: null } : s) : { route, back: opts.replace ? s.back : [...s.back, s.route].slice(-BACK_LIMIT), settings: null }));
   },
   goBack: (force) => {
+    if (isPopout()) return;
     if (!useApp.getState().back.length) return;
     if (!force && stopped(() => useApp.getState().goBack(true))) return;
     set((s) => (s.back.length ? { route: s.back[s.back.length - 1], back: s.back.slice(0, -1) } : s));

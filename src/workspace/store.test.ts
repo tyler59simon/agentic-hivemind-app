@@ -1,6 +1,13 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useApp } from "../store";
+import { useOtherWindows } from "../lib/windows";
+import { useToasts } from "../ui/toast";
 import { activeTab, MAX_PANES, notesOnly, railShown, useWorkspace } from "./store";
+
+// Other windows are asked through Tauri's event and command calls (DOCOS-1G).
+const { emitTo, invoke } = vi.hoisted(() => ({ emitTo: vi.fn(async () => undefined), invoke: vi.fn(async () => null) }));
+vi.mock("@tauri-apps/api/event", () => ({ emitTo, listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 const ws = () => useWorkspace.getState();
 const reset = () => {
@@ -133,5 +140,68 @@ describe("workspace", () => {
     expect(next.panes.map((p) => [p.id, p.active, p.tabs.map((t) => t.id)])).toEqual([["a", "t1", ["t1"]]]);
     expect([next.focused, next.rail]).toEqual(["a", false]);
     expect(notesOnly({}).panes).toHaveLength(1);
+  });
+});
+
+describe("a document another window holds (DOCOS-1G)", () => {
+  beforeEach(() => { reset(); emitTo.mockClear(); invoke.mockClear(); useOtherWindows.setState({ docs: { "doc-2": ["file:nb:Plan.md", "note:d:7"] } }); useToasts.setState({ items: [] }); });
+
+  it("hands a page to the window that holds it: that window shows it, and no second session opens here", () => {
+    ws().openTab({ kind: "file", file: { notebook: "nb", path: "Plan.md" } });
+    expect(ws().panes[0].tabs).toEqual([]);
+    expect(emitTo).toHaveBeenCalledWith("doc-2", "focus-tab", { keys: ["file:nb:Plan.md"] });
+    expect(invoke).toHaveBeenCalledWith("window_focus", { label: "doc-2" });
+  });
+
+  it("does so for a note, and for a split request too", () => {
+    ws().openNote("d:7", { split: true });
+    expect(ws().panes).toHaveLength(1);
+    expect(ws().panes[0].tabs).toEqual([]);
+    expect(emitTo).toHaveBeenCalledWith("doc-2", "focus-tab", { keys: ["note:d:7"] });
+  });
+
+  it("opens a page no other window holds, and leaves the Notes page alone in a pop-out", () => {
+    ws().openTab({ kind: "file", file: { notebook: "nb", path: "Other.md" } });
+    expect(ws().panes[0].tabs).toHaveLength(1);
+    expect(emitTo).not.toHaveBeenCalled();
+  });
+
+  it("refuses a comparison that holds a file another window has, and says why", () => {
+    ws().openTab({ kind: "compare", compare: { left: { notebook: "nb", path: "Plan.md" }, right: { notebook: "nb", path: "B.md" } } });
+    expect(ws().panes[0].tabs).toEqual([]);
+    expect(useToasts.getState().items[0]?.text).toContain("another window");
+  });
+
+  it("follows a window that closed: its pages open here again", () => {
+    useOtherWindows.getState().set("doc-2", []);
+    ws().openTab({ kind: "file", file: { notebook: "nb", path: "Plan.md" } });
+    expect(ws().panes[0].tabs).toHaveLength(1);
+  });
+});
+
+describe("tabs that come from another window", () => {
+  beforeEach(reset);
+
+  it("insertTabs keeps their ids, shows the last, and gives a clashing id a new one", () => {
+    ws().openNote("d:1");
+    const first = ws().panes[0].tabs[0];
+    ws().insertTabs([{ id: "tab-doc-1-a", kind: "note", ref: "d:2" }, { id: first.id, kind: "note", ref: "d:3" }]);
+    const tabs = ws().panes[0].tabs;
+    expect(tabs.map((t) => t.ref)).toEqual(["d:1", "d:2", "d:3"]);
+    expect(tabs[1].id).toBe("tab-doc-1-a");
+    expect(tabs[2].id).not.toBe(first.id);
+    expect(ws().panes[0].active).toBe(tabs[2].id);
+  });
+
+  it("takeTab removes a tab quietly, from whichever pane has it, and forgets its unsaved mark", () => {
+    ws().openNote("d:1");
+    ws().openNote("d:2", { split: true });
+    const second = ws().panes[1].tabs[0];
+    ws().setDirty(second.id, true);
+    ws().takeTab(second.id);
+    expect(ws().panes).toHaveLength(1);
+    expect(ws().dirty[second.id]).toBeUndefined();
+    ws().takeTab("not a tab");
+    expect(ws().panes[0].tabs).toHaveLength(1);
   });
 });

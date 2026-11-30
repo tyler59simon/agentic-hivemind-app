@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The workspace as it is kept and read back (DESK-LAYOUT, review T3): layouts saved by versions 1 to 4 load through the store's own
 // rehydrate with equal pane weights and everything else as it was, and a version 5 layout with unequal panes survives a round trip.
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { paneSize, useWorkspace } from "./store";
 
 const KEY = "hivemind.workspace";
@@ -71,5 +71,66 @@ describe("a version 5 layout", () => {
     expect(w[0] / w[1]).toBeCloseTo(20, 5);
     expect(w[2] / w[1]).toBeCloseTo(0.05, 5);
     expect(w[3]).toBeCloseTo(w[1], 9);
+  });
+});
+
+// A pop-out window (DOCOS-1G) shares localStorage with the main window but is its own copy of every module, so a fresh module
+// registry and a `#window=` hash stand for it (the pattern of lib/appearance.test.ts).
+describe("a pop-out window", () => {
+  const MAIN_KEYS = ["hivemind.workspace", "hivemind.nav", "hivemind.layout", "hivemind.sidebar", "hivemind.terms"];
+  const mainLayout = JSON.stringify({ state: { panes: [{ id: "a", tabs: [note("n1")], active: "n1", size: 1 }], focused: "a", rail: true, railSplit: false }, version: 5 });
+  afterEach(() => { window.location.hash = ""; vi.resetModules(); });
+
+  const popout = async () => {
+    window.location.hash = "#window=doc-2";
+    vi.resetModules();
+    return { workspace: (await import("./store")).useWorkspace, store: await import("../store") };
+  };
+
+  it("starts with no workspace, whatever the main window saved", async () => {
+    localStorage.setItem(KEY, mainLayout);
+    const { workspace } = await popout();
+    expect(workspace.getState().panes).toHaveLength(1);
+    expect(workspace.getState().panes[0].tabs).toEqual([]);
+  });
+
+  it("never writes the layout the main window keeps", async () => {
+    localStorage.setItem(KEY, mainLayout);
+    for (const key of MAIN_KEYS.slice(1)) localStorage.setItem(key, `main ${key}`);
+    const { workspace, store } = await popout();
+    workspace.getState().openNote("d:9");
+    for (const key of MAIN_KEYS) { store.safeStorage.setItem(key, "pop-out"); }
+    store.safeStorage.removeItem(KEY);
+    store.safeStorage.removeItem("hivemind.layout");
+    expect(localStorage.getItem(KEY)).toBe(mainLayout);
+    for (const key of MAIN_KEYS.slice(1)) expect(localStorage.getItem(key), key).toBe(`main ${key}`);
+  });
+
+  it("shares the document zoom with the main window, and reads it again when the other window changes it", async () => {
+    const { store } = await popout();
+    store.safeStorage.setItem("hivemind.docZoom", "kept");
+    expect(localStorage.getItem("hivemind.docZoom")).toBe("kept");
+    const zoom = await import("../lib/docZoom");
+    localStorage.setItem("hivemind.docZoom", JSON.stringify({ state: { zooms: { "file:nb:a.md": 2 } }, version: 1 }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "hivemind.docZoom" }));
+    await Promise.resolve();
+    expect(zoom.useDocZooms.getState().zooms["file:nb:a.md"]).toBe(2);
+  });
+
+  it("gives its tabs ids no other window makes", async () => {
+    const { workspace } = await popout();
+    workspace.getState().openNote("d:9");
+    expect(workspace.getState().panes[0].tabs[0].id).toMatch(/^tab-doc-2-/);
+  });
+
+  it("leaves the main window as it was", async () => {
+    window.location.hash = "";
+    localStorage.setItem(KEY, mainLayout);
+    vi.resetModules();
+    const { useWorkspace: main } = await import("./store");
+    expect(main.getState().panes[0].tabs.map((t) => t.id)).toEqual(["n1"]);
+    main.getState().openNote("d:9");
+    expect(main.getState().panes[0].tabs[1].id).toMatch(/^tab-[a-z0-9]+-[a-z0-9]+$/);
+    expect(JSON.parse(localStorage.getItem(KEY)!).state.panes[0].tabs).toHaveLength(2);
   });
 });

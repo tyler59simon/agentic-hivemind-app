@@ -7,6 +7,7 @@ import App from "./App";
 import "./App.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { QuickCapture } from "./features/capture/QuickCapture";
+import PopoutApp from "./popout/PopoutApp";
 import { initDefaultMode } from "./lib/appearance";
 import { initDocSize } from "./lib/docSize";
 import { initDocZoomDefault } from "./lib/docZoom";
@@ -15,6 +16,7 @@ import { inTauri } from "./lib/native";
 import { initPaperDefault } from "./lib/paper";
 import { installGlobalLogging } from "./lib/log";
 import { isMac } from "./lib/platform";
+import { isPopout } from "./lib/windows";
 import { initShortcuts } from "./lib/shortcuts";
 import { initSpellcheck } from "./lib/spellcheck";
 import { initTheme } from "./lib/theme";
@@ -51,16 +53,17 @@ const client = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1, staleTime: 30_000 } },
 });
 
-// One bundle, two windows: the quick-capture window is opened at #capture.
+// One bundle, three kinds of window: the quick-capture window is opened at #capture, a pop-out at #window=doc-N.
 const isCapture = window.location.hash === "#capture";
+const popout = isPopout();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <ErrorBoundary label={isCapture ? "Quick capture" : "Hivemind"} onError={keepRunningOnClose}
-      hint="Running terminals and agent sessions keep running. Reload the window to go on."
+    <ErrorBoundary label={isCapture ? "Quick capture" : popout ? "This window" : "Hivemind"} onError={popout ? undefined : keepRunningOnClose}
+      hint={popout ? "Your unsaved edits are kept as drafts. Reload the window to go on." : "Running terminals and agent sessions keep running. Reload the window to go on."}
       retry={{ label: "Reload window", run: () => window.location.reload() }}>
       <QueryClientProvider client={client}>
-        {isCapture ? <QuickCapture /> : <App />}
+        {isCapture ? <QuickCapture /> : popout ? <PopoutApp /> : <App />}
       </QueryClientProvider>
     </ErrorBoundary>
     {/* Outside the boundary, so screen readers still hear messages after a failure (DESK-7). */}

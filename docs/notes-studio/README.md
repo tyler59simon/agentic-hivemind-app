@@ -225,6 +225,7 @@ Taken today: Ctrl+P, Ctrl+O (Shift ignored), Ctrl+N, Ctrl+G, Ctrl+Shift+A, Ctrl+
 | NS-8C Agent sessions on notebooks | Hivemind | [phase-8c-agent-sessions.md](phase-8c-agent-sessions.md) | NS-5, NS-2C |
 | NS-9A Obsidian vaults, paste, export | Hivemind | [phase-9a-obsidian-export.md](phase-9a-obsidian-export.md) | NS-3D |
 | NS-9B Importers | Hivemind | [phase-9b-importers.md](phase-9b-importers.md) | NS-9A, NS-7B (saved queries for Notion databases) |
+| DOCOS-1G Pop-out windows and tab moves | Hivemind | [docos-1g-popout-windows.md](docos-1g-popout-windows.md) | NS-1A |
 
 A phase may start when its dependencies have shipped; a feature that needs a phase not listed is gated off and its exit criterion moves to that phase. Three items run earlier than the user's order because later work needs them: a minimal link resolver (NS-1A), encoding preservation (NS-1B, needed to save opened files safely), and the `.obsidian` and Living Memory vault protections (NS-1A).
 

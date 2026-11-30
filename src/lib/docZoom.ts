@@ -106,6 +106,12 @@ export const useDocZooms = create<ZoomState>()(persist((set) => ({
   merge: (stored, current) => ({ ...current, zooms: sanitize(stored) }),
 }));
 
+// The zoom is shared by every window of the app (a pop-out has its own copy of this store), so a zoom another window kept is
+// read again when it arrives (DOCOS-1G).
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => { if (e.key === "hivemind.docZoom" || e.key === null) void useDocZooms.persist.rehydrate(); });
+}
+
 /** A file or folder moved: the zoom of each document under it follows to its new key. */
 export const docZoomMoved = (notebook: string, from: string, to: string): void => useDocZooms.getState().moved(notebook, from, to);
 

@@ -6,6 +6,7 @@ import type { FileRef } from "../../documents/keys";
 import { claimDrop, openDropped, routeDrop, unclaimedDrops, type Dropped } from "./drops";
 import { announceAdded } from "./reach";
 import { addDroppedNotebook, LOOSE, openDialog, openForget, openPending, recentQuery } from "../../lib/opens";
+import { refuseWhenOpenElsewhere } from "../../lib/windows";
 import { Confirm } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
 import { closeTabsUnder, openPage } from "./actions";
@@ -22,6 +23,7 @@ export async function openFromDisk() {
 /** Take a loose file off the recent list and close its tabs; the file itself is untouched. */
 export async function forgetRecent(ref: FileRef, client: { invalidateQueries: (q: { queryKey: unknown[] }) => unknown }) {
   try {
+    await refuseWhenOpenElsewhere(ref.notebook, [ref.path], "remove it from recent files");
     await openForget(ref.notebook.slice(LOOSE.length));
     closeTabsUnder(ref.notebook, ref.path);
     client.invalidateQueries({ queryKey: recentQuery().queryKey });

@@ -5,7 +5,10 @@ import { movedPath, sameDoc, type FileRef } from "../documents/keys";
 import { isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isSvg, pageTitle } from "../lib/notebooks";
 import type { NoteType } from "../lib/lm";
 import { defaultMode } from "../lib/appearance";
+import { emitTo } from "@tauri-apps/api/event";
 import { safeStorage, useApp } from "../store";
+import { docKeysOfTab, isPopout, ownerOfTab, windowFocus, windowLabel } from "../lib/windows";
+import { toast } from "../ui/toast";
 
 export type Mode = "reading" | "live" | "source" | "history" | "bigfile" | "hex" | "board" | "preview" | "split" | "edit";
 export type TabKind = "note" | "new-note" | "file" | "new-file" | "compare" | "find";
@@ -38,6 +41,10 @@ interface WorkspaceState {
   reveal: { tabId: string; line: number; col?: number; at: number } | null; // outline -> scroll request (col: where the cursor lands on the line)
   openNote: (ref: string, opts?: { split?: boolean; mode?: Mode; title?: string }) => void;
   openTab: (tab: Omit<Tab, "id">, opts?: { split?: boolean }) => void;
+  /** Add tabs that came from another window, with the ids they had, to `paneId` (else the focused pane); the last one shows. */
+  insertTabs: (tabs: Tab[], paneId?: string) => void;
+  /** Remove a tab quietly: it moved to another window, so nothing is asked and nothing is discarded. */
+  takeTab: (tabId: string) => void;
   activate: (paneId: string, tabId: string) => void;
   closeTab: (paneId: string, tabId: string) => void;
   cycle: (step: 1 | -1) => void;
@@ -56,7 +63,8 @@ interface WorkspaceState {
 }
 
 let counter = 0;
-const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}`;
+// A pop-out names its ids after its window, so a tab moved between windows keeps an id no other window makes (DOCOS-1G).
+const newId = (prefix: string) => `${prefix}-${isPopout() ? `${windowLabel()}-` : ""}${Date.now().toString(36)}-${(counter++).toString(36)}`;
 const firstPane = (): Pane => ({ id: newId("pane"), tabs: [], active: null, size: 1 });
 /** A pane's size: 1 when it has none or a bad one, and held between 0.05 and 20 so no weight can swallow the others. */
 export const paneSize = (p: Pane): number => (typeof p.size === "number" && Number.isFinite(p.size) ? Math.min(20, Math.max(0.05, p.size)) : 1);
@@ -74,8 +82,9 @@ export const unsavedBinaryFiles = (s: { panes: Pane[]; dirty: Record<string, boo
 /** A document is open at most once per pane set; a new note is always its own tab. */
 export const sameTab = (a: Omit<Tab, "id">, b: Tab) => sameDoc(a, b);
 
-/** Bring the Notes workspace into view when a document opens. */
+/** Bring the Notes workspace into view when a document opens. A pop-out has nothing else to show. */
 export function showTab() {
+  if (isPopout()) return;
   const { route, go } = useApp.getState();
   if (route.page === "notes" && !route.view) return;
   go({ page: "notes" }, { replace: route.page === "notes" });
@@ -111,6 +120,13 @@ export const useWorkspace = create<WorkspaceState>()(persist((set, get) => {
 
     openTab: (tab, opts = {}) => {
       const s = get();
+      // One window per document: another window holds it, so that window shows it (two sessions of one file would race).
+      const owner = ownerOfTab(tab);
+      if (owner) {
+        if (tab.kind === "compare") toast("A file of this comparison is open in another window. Close it there, or compare in that window.", "error");
+        else { void emitTo(owner.label, "focus-tab", { keys: docKeysOfTab(tab) }).catch(() => undefined); void windowFocus(owner.label).catch(() => undefined); }
+        return;
+      }
       showTab();
       // Already open somewhere: show it (a split request still opens a second view).
       if (!opts.split) {
@@ -132,6 +148,21 @@ export const useWorkspace = create<WorkspaceState>()(persist((set, get) => {
       const full: Tab = { ...tab, id: newId("tab") };
       withPane(paneId, (p) => ({ ...p, tabs: [...p.tabs, full], active: full.id }));
       set({ focused: paneId });
+    },
+
+    insertTabs: (tabs, paneId) => {
+      if (!tabs.length) return;
+      const s = get();
+      const pane = s.panes.find((p) => p.id === paneId) ?? s.panes.find((p) => p.id === s.focused) ?? s.panes[0];
+      const used = new Set(s.panes.flatMap((p) => p.tabs.map((t) => t.id)));
+      const added = tabs.map((t) => (used.has(t.id) ? { ...t, id: newId("tab") } : t));
+      withPane(pane.id, (p) => ({ ...p, tabs: [...p.tabs, ...added], active: added[added.length - 1].id }));
+      set({ focused: pane.id });
+    },
+
+    takeTab: (tabId) => {
+      const pane = get().panes.find((p) => p.tabs.some((t) => t.id === tabId));
+      if (pane) get().closeTab(pane.id, tabId);
     },
 
     openNote: (ref, opts = {}) =>

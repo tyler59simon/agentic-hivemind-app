@@ -6,6 +6,7 @@ import { isDocx, isPdf, type FilesChanged } from "../lib/notebooks";
 import { docxKey, isDocxDirty, refreshDocxOnDisk, releaseDocx, retargetDocx, useDocxStore } from "../features/docx/store";
 import { isPdfDirty, pdfKey, refreshPdfOnDisk, releasePdf, retargetPdf, usePdfStore } from "../features/pdf/store";
 import { docZoomMoved } from "../lib/docZoom";
+import { docKeysOfTab, windowDocsSet } from "../lib/windows";
 import { useWorkspace } from "../workspace/store";
 import { toast } from "../ui/toast";
 import { keyOf, onReleaseRefused, refresh, release, retarget, useDocuments } from "./store";
@@ -77,9 +78,32 @@ function apply() {
   for (const key of Object.keys(pdfRefs)) if (!shownPdf.has(key) && !isHeldRef(pdfRefs[key])) releasePdf(key);
 }
 
+/** The document keys this window's tabs hold, sorted and without repeats. */
+export function openDocKeys(panes: { tabs: Parameters<typeof docKeysOfTab>[0][] }[]): string[] {
+  return [...new Set(panes.flatMap((p) => p.tabs.flatMap(docKeysOfTab)))].sort();
+}
+
+/** Tell the other windows which documents this one holds (`window_docs_set`), a moment after the tabs settle and only when
+ *  the keys changed. Returns the stop function. */
+function publishDocs(): () => void {
+  let last = "[]"; // Rust holds nothing for a window that has told it nothing
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = () => {
+    const keys = openDocKeys(useWorkspace.getState().panes);
+    const text = JSON.stringify(keys);
+    if (text === last) return;
+    last = text;
+    windowDocsSet(keys).catch(() => { last = ""; });
+  };
+  const stop = useWorkspace.subscribe(() => { clearTimeout(timer); timer = setTimeout(send, 150); });
+  send();
+  return () => { clearTimeout(timer); stop(); };
+}
+
 /** Start keeping both stores in step; returns the stop function. */
 export function startDocumentSync() {
   const stops = [
+    publishDocs(),
     useWorkspace.subscribe(apply),
     useDocuments.subscribe(apply),
     useNoteSessions.subscribe(apply),

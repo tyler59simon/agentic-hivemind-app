@@ -1,6 +1,7 @@
 // The width budget (budget.ts) for this window as it is now: the saved widths, the open panes, whether the rail is open, and the
 // window's size, which it follows (a resize, and the zoom, which changes the window's width in CSS px).
 import { useMemo, useSyncExternalStore } from "react";
+import { isPopout } from "../lib/windows";
 import { useApp } from "../store";
 import { hasTabs, railShown, useWorkspace } from "../workspace/store";
 import { effectiveLayout, type Budget } from "./budget";
@@ -25,8 +26,10 @@ export function useBudget(): Budget {
   const open = useWorkspace(hasTabs);
   // Whether the rail is open beside the note (wide window), the way the user left it.
   const railOpen = useWorkspace((s) => railShown(s, false));
+  // A pop-out (DOCOS-1G) has no sidebar, notes list or rail: the focus layout, which gives the panes the whole window.
+  const popout = isPopout();
   return useMemo(() => effectiveLayout({
-    viewport, rootPx, sidebar: layout.sidebarWidth, tree: layout.treeWidth, rail: layout.railWidth, collapsed: layout.sidebarCollapsed, focus: layout.focusMode,
-    treeShown: notes, railOpen: notes && open && !lists && railOpen, panes,
-  }), [viewport, rootPx, layout.sidebarWidth, layout.treeWidth, layout.railWidth, layout.sidebarCollapsed, layout.focusMode, notes, open, lists, railOpen, panes]);
+    viewport, rootPx, sidebar: layout.sidebarWidth, tree: layout.treeWidth, rail: layout.railWidth, collapsed: layout.sidebarCollapsed, focus: layout.focusMode || popout,
+    treeShown: notes && !popout, railOpen: notes && open && !lists && railOpen && !popout, panes,
+  }), [viewport, rootPx, layout.sidebarWidth, layout.treeWidth, layout.railWidth, layout.sidebarCollapsed, layout.focusMode, notes, open, lists, railOpen, panes, popout]);
 }

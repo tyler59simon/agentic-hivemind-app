@@ -20,6 +20,7 @@ import { discardDocxUnder, docxKey, unsavedDocxUnder, useDocxStore, waitDocxSave
 import { discardPdfUnder, pdfKey, unsavedPdfUnder, usePdfStore, waitPdfSaves } from "../pdf/store";
 import { fileName, folderOf, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle } from "../../lib/notebooks";
 import { isLoose, saveAs, saveBytesAs } from "../../lib/opens";
+import { refuseWhenOpenElsewhere } from "../../lib/windows";
 import { untitledText } from "./untitled";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
@@ -200,6 +201,8 @@ export async function newSection(client: QueryClient, notebook: string, folder: 
  *  it moves and offered for rewriting once it has (NS-4A). */
 export async function movePath(client: QueryClient, notebook: string, from: string, to: string) {
   if (from === to) return;
+  // A pop-out holding the page (or one at the destination) would be left on a file that moved (DOCOS-1G).
+  await refuseWhenOpenElsewhere(notebook, [from, to], "rename or move it");
   const done = await beforeMove(notebook, from);
   // The destination is held too: a page opened there before its draft arrives would load without it (Codex review of
   // 52051c8, F2), and one open there takes no edits the move would replace (final review of a34fafd, F2a).
@@ -314,6 +317,7 @@ export function closeTabsUnder(notebook: string, path: string) {
  *  pages are held: one opened from the tree meanwhile shows the delete instead of an editor, and a failed delete
  *  gives every page back with its edits (Codex re-reviews of c496e1c and b82e9ab, D8). */
 export async function trashPath(client: QueryClient, notebook: string, path: string) {
+  await refuseWhenOpenElsewhere(notebook, [path], "delete it");
   const done = await hold(notebook, path, "delete");
   try {
     await Promise.all([waitDocxSaves(notebook, path), waitPdfSaves(notebook, path)]);

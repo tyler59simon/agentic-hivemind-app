@@ -1,0 +1,130 @@
+// A pop-out window (DOCOS-1G): the workspace of tabs moved out of the main window, and nothing else. It starts with no tabs
+// (they arrive through `tab-transfer`), never connects to Living Memory itself (the main window's connection arrives through
+// `window_boot` and `bridge-connected`), and folds its tabs back into the main window when it closes.
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useRef, useState } from "react";
+import { onDraftLost, flushAllDrafts, setLmStore } from "../documents/store";
+import { startDocumentSync } from "../documents/sync";
+import { useDocumentEvents } from "../documents/useDocumentEvents";
+import { useKeepDrafts } from "../documents/useKeepDrafts";
+import { PdfDialogHost } from "../features/pdf/PdfDialog";
+import { PrintHost } from "../features/notes/printPage";
+import { useConnection } from "../lib/connection";
+import { setBridgeGeneration } from "../lib/lm";
+import { foldBack, startTransferListeners } from "../lib/transfer";
+import { startWindowMirror, windowBoot, windowLabel, type Linked } from "../lib/windows";
+import { useWindowTitle } from "../shell/title";
+import { ErrorBoundary } from "../ui/ErrorBoundary";
+import { Confirm } from "../ui/Modal";
+import { toast, Toasts } from "../ui/toast";
+import { ZoomBadge } from "../ui/ZoomBadge";
+import { activeTab, hasTabs, tabLabel, unsavedBinaryFiles, unsavedUntitled, useWorkspace } from "../workspace/store";
+import { Workspace } from "../workspace/Workspace";
+import { answerProbes } from "./quit";
+
+/** The connection made by the main window, set up for this window's stores. */
+function useLink(boot: Linked | null | undefined): Linked | null {
+  const client = useQueryClient();
+  const [linked, setLinked] = useState<Linked | null>(null);
+  const first = useRef(true);
+  useEffect(() => { if (boot) setLinked(boot); }, [boot]);
+  // The main window connected (or reconnected): follow it.
+  useEffect(() => {
+    const stop = listen<Linked>("bridge-connected", (e) => setLinked(e.payload));
+    return () => { stop.then((unlisten) => unlisten()); };
+  }, []);
+  useEffect(() => {
+    if (!linked) return;
+    useConnection.getState().set(linked.version);
+    setBridgeGeneration(linked.generation);
+    setLmStore(linked.root);
+    // A later connection may be another store: what was read from the first is stale.
+    if (first.current) first.current = false; else client.resetQueries();
+  }, [linked, client]);
+  return linked;
+}
+
+/** Closing the window: its clean tabs go back to the main window; with unsaved tabs it asks first. The drafts of text pages and
+ *  notes are kept either way, and come back when the page is opened again. */
+function useCloseToMain() {
+  const [asking, setAsking] = useState<{ untitled: boolean; binary: boolean } | null>(null);
+  const [keepDrafts, draftDialog] = useKeepDrafts();
+  const closing = useRef(false);
+  const leave = () => {
+    closing.current = true;
+    const ws = useWorkspace.getState();
+    const clean = ws.panes.flatMap((p) => p.tabs).filter((t) => !ws.dirty[t.id]).map((t) => t.id);
+    void keepDrafts(() => {
+      void (clean.length ? foldBack(clean) : Promise.resolve()).catch(() => undefined).then(() => getCurrentWindow().destroy()).catch(() => undefined);
+    });
+  };
+  const leaveRef = useRef(leave);
+  leaveRef.current = leave;
+  useEffect(() => {
+    const stop = getCurrentWindow().onCloseRequested((e) => {
+      e.preventDefault();
+      if (closing.current) return;
+      const ws = useWorkspace.getState();
+      if (Object.values(ws.dirty).some(Boolean)) { setAsking({ untitled: unsavedUntitled(ws), binary: unsavedBinaryFiles(ws) }); return; }
+      leaveRef.current();
+    });
+    return () => { stop.then((unlisten) => unlisten()); };
+  }, []);
+  const lost: string[] = [];
+  if (asking?.binary) lost.push("Unsaved Word (.docx) and PDF edits are not kept as drafts and will be lost.");
+  if (asking?.untitled) lost.push("A new text file that was never saved is lost.");
+  return (
+    <>
+      {asking && (
+        <Confirm title="Close with unsaved changes?" danger action="Close"
+          message={`Some tabs in this window have edits that are not saved. Text notes and pages are kept as drafts and come back when you reopen them.${lost.length ? ` ${lost.join(" ")}` : ""} The tabs without edits go back to the main window.`}
+          onAnswer={(yes) => { setAsking(null); if (yes && !closing.current) leave(); }} />
+      )}
+      {draftDialog}
+    </>
+  );
+}
+
+/** A pop-out with nothing left in it has no reason to stay open. */
+function useCloseWhenEmpty() {
+  const open = useWorkspace(hasTabs);
+  const had = useRef(false);
+  useEffect(() => {
+    if (open) { had.current = true; return; }
+    if (had.current) void getCurrentWindow().destroy().catch(() => undefined);
+  }, [open]);
+}
+
+export default function PopoutApp() {
+  const boot = useQuery({ queryKey: ["window-boot"], queryFn: windowBoot, staleTime: Infinity, retry: false });
+  const linked = useLink(boot.data?.linked);
+  const active = useWorkspace(activeTab);
+  const unsaved = useWorkspace((s) => !!active && !!s.dirty[active.id]);
+  useWindowTitle(active ? [tabLabel(active)] : [], unsaved);
+  const closeDialog = useCloseToMain();
+  useCloseWhenEmpty();
+  useDocumentEvents(!!linked);
+  useEffect(() => startDocumentSync(), []);
+  useEffect(() => startWindowMirror(), []);
+  useEffect(() => answerProbes(), []);
+  useEffect(() => onDraftLost((line) => toast(`Unsaved edits could not be kept as a draft: ${line}`, "error")), []);
+  // The moves waiting when this window started, then the ones sent to it.
+  const pending = boot.data?.pending;
+  useEffect(() => (pending ? startTransferListeners(pending) : undefined), [pending]);
+  return (
+    <>
+      <ErrorBoundary label="This window" onError={() => void flushAllDrafts()} hint="Your unsaved edits are kept as drafts. Closing this window sends its tabs back to the main window."
+        retry={{ label: "Reload window", run: () => window.location.reload() }}>
+        {linked ? <div className="popout"><div className="notes-area narrow"><Workspace chrome="popout" /></div></div>
+          : <main className="center muted"><p>{boot.error ? `Could not start ${windowLabel()}: ${String(boot.error)}` : "Waiting for Hivemind…"}</p></main>}
+        <PrintHost />
+      </ErrorBoundary>
+      <Toasts />
+      <ZoomBadge />
+      <PdfDialogHost />
+      {closeDialog}
+    </>
+  );
+}

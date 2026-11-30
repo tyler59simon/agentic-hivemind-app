@@ -19,7 +19,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 
-const { deleteDraft, getDraft, getFileDraft, putDraft } = await import("./drafts");
+const { deleteDraft, forgetDrafts, getDraft, getFileDraft, putDraft } = await import("./drafts");
 
 const note = (key: string, title: string) => ({ key, ref: key, baseRevision: "r", base: {} as never, mine: { title } as never, savedAt: "t" });
 const file = (key: string, mine: string) => ({
@@ -80,5 +80,26 @@ describe("drafts", () => {
     expect((await getFileDraft("file-abc"))?.mine).toBe("page text");
     await putDraft(note("d:3", "n"));
     expect(await getFileDraft("d:3")).toBeNull();
+  });
+
+  // A tab that arrives from another window may have left a newer draft on disk than this window ever cached (DOCOS-1G).
+  it("forgetting a key makes the next read ask the disk, and leaves other keys cached", async () => {
+    await putDraft(note("d:1", "mine"));
+    await putDraft(note("d:2", "other"));
+    disk.set("d:1", note("d:1", "written by another window"));
+    expect((await getDraft("d:1"))?.mine).toEqual({ title: "mine" });
+    forgetDrafts(["d:1", "never cached"]);
+    expect((await getDraft("d:1"))?.mine).toEqual({ title: "written by another window" });
+    disk.set("d:2", note("d:2", "changed on disk"));
+    expect((await getDraft("d:2"))?.mine).toEqual({ title: "other" });
+  });
+
+  it("forgetting a deleted draft makes the next read ask the disk too", async () => {
+    await putDraft(note("d:3", "x"));
+    await deleteDraft("d:3");
+    disk.set("d:3", note("d:3", "back"));
+    expect(await getDraft("d:3")).toBeNull();
+    forgetDrafts(["d:3"]);
+    expect((await getDraft("d:3"))?.mine).toEqual({ title: "back" });
   });
 });

@@ -27,6 +27,7 @@ import { PANE_MIN_REM, paneShares } from "../shell/budget";
 import { remPx, toggleRail, useLayout } from "../shell/layout";
 import { useBudget } from "../shell/useBudget";
 import { ContextMenu } from "../ui/ContextMenu";
+import { destinations, isMoving, refusal, sendTabs, useMoving, type Destination } from "../lib/transfer";
 import { Splitter } from "../ui/Splitter";
 import { MAX_PANES, paneSize, railShown, tabLabel, useWorkspace, type Pane, type Tab } from "./store";
 import { modalOpen } from "../ui/layers";
@@ -62,6 +63,7 @@ export function useCloseTab() {
   const [asking, setAsking] = useState<{ paneId: string; tabId: string; file?: string; untitled?: boolean; lost?: { key: string; why: string } } | null>(null);
   const closeTab = useWorkspace((s) => s.closeTab);
   const request = (paneId: string, tabId: string) => {
+    if (isMoving(tabId)) return; // on its way to another window
     const ws = useWorkspace.getState();
     const tab = ws.panes.find((p) => p.id === paneId)?.tabs.find((t) => t.id === tabId);
     const key = tab?.kind === "file" && tab.file ? keyOf(tab.file) : undefined;
@@ -85,10 +87,13 @@ export function useCloseTab() {
  *  it (a tab holds no controls). The pill carries the look and the tooltip. */
 function TabPill({ tab, active, onPick, onClose }: { tab: Tab; active: boolean; onPick: () => void; onClose: () => void }) {
   const dirty = useWorkspace((s) => !!s.dirty[tab.id]);
+  const [menu, setMenu] = useState<{ x: number; y: number; from: HTMLElement } | null>(null);
   return (
-    <div className={`note-tab-pill ${active ? "on" : ""}`} title={tabLabel(tab)} onAuxClick={(e) => { if (e.button === 1) onClose(); }}>
+    <>
+    <div className={`note-tab-pill ${active ? "on" : ""}`} title={tabLabel(tab)} onAuxClick={(e) => { if (e.button === 1) onClose(); }}
+      onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, from: e.currentTarget.querySelector<HTMLElement>("[role=tab]")! }); }}>
       <div role="tab" aria-selected={active} tabIndex={active ? 0 : -1} className="tab-main"
-        onClick={onPick} onKeyDown={(e) => tabKey(e, { open: onPick, close: onClose })}>
+        onClick={onPick} onKeyDown={(e) => { const from = e.currentTarget; tabKey(e, { open: onPick, close: onClose, menu: (at) => setMenu({ ...at, from }) }); }}>
         {tab.kind === "file" && isRichDoc(tab.file?.path ?? "") && <LayoutPanelTop size="1em" aria-hidden className="tab-icon" />}
         <span className="tab-label">{tabLabel(tab)}</span>
         {dirty && <><span className="dot" aria-hidden>●</span><span className="visually-hidden">, unsaved</span></>}
@@ -97,14 +102,36 @@ function TabPill({ tab, active, onPick, onClose }: { tab: Tab; active: boolean; 
           with Delete on the tab and with Ctrl+W. */}
       <span className="tab-close" aria-hidden onClick={onClose}><X size="1em" /></span>
     </div>
+    {menu && createPortal(<TabMenu at={menu} from={menu.from} tab={tab} onClose={() => setMenu(null)} />, document.body)}
+    </>
+  );
+}
+
+/** What a tab's menu offers beyond the strip's own controls: move it to a new window or to another window (DOCOS-1G). Tabs with
+ *  unsaved edits cannot move yet, and the menu says why. */
+function TabMenu({ at, from, tab, onClose }: { at: { x: number; y: number }; from: HTMLElement; tab: Tab; onClose: () => void }) {
+  const [others, setOthers] = useState<Destination[]>([]);
+  useEffect(() => { let live = true; destinations().then((d) => { if (live) setOthers(d); }).catch(() => undefined); return () => { live = false; }; }, []);
+  const ws = useWorkspace.getState();
+  const why = refusal([tab], ws.dirty);
+  const move = (to: string) => () => { onClose(); void sendTabs([tab.id], to); };
+  return (
+    <ContextMenu at={at} from={from} label="Tab menu" onClose={onClose}>
+      <li role="none"><button role="menuitem" disabled={!!why} title={why ?? undefined} onClick={move("new")}><span className="grow">Open in new window</span></button></li>
+      {others.map((w) => (
+        <li role="none" key={w.label}><button role="menuitem" disabled={!!why} title={why ?? undefined} onClick={move(w.label)}><span className="grow">Move to {w.name}</span></button></li>
+      ))}
+      {why && <li role="none" className="menu-hint muted">{why}</li>}
+    </ContextMenu>
   );
 }
 
 const newNote = () => useWorkspace.getState().openTab({ kind: "new-note" });
 
 /** The strip's + button: a new page on the Notes page, a new note elsewhere. */
-function NewButton({ onBefore }: { onBefore?: () => void }) {
-  const notes = useApp((s) => s.route.page === "notes");
+function NewButton({ onBefore, popout }: { onBefore?: () => void; popout?: boolean }) {
+  // A pop-out has no Notes page to add a page to: + there starts a new note.
+  const notes = useApp((s) => s.route.page === "notes") && !popout;
   const client = useQueryClient();
   const label = notes ? "New page" : "New note";
   return (
@@ -135,8 +162,8 @@ function useContentWidth(el: RefObject<HTMLElement | null>, on: boolean): number
   return width;
 }
 
-function PaneView({ pane, name, grow, focused, last, onClose }: {
-  pane: Pane; name: string; grow: number; focused: boolean; last: boolean; onClose: (paneId: string, tabId: string) => void;
+function PaneView({ pane, name, grow, focused, last, onClose, popout }: {
+  pane: Pane; name: string; grow: number; focused: boolean; last: boolean; onClose: (paneId: string, tabId: string) => void; popout?: boolean;
 }) {
   const { activate, focus, split, panes } = useWorkspace();
   const narrow = useBudget().overlay;
@@ -146,6 +173,7 @@ function PaneView({ pane, name, grow, focused, last, onClose }: {
   // Focus mode hides the rail, so its button then shows it (and leaves the mode) instead of hiding it.
   const rail = railOn && !focusMode;
   const active = pane.tabs.find((t) => t.id === pane.active) ?? pane.tabs[0];
+  const moving = useMoving((s) => !!active && !!s.ids[active.id]);
   const strip = useRef<HTMLDivElement>(null);
   // The whole document area is white paper when the tab says so (App.css); views that draw dark or light colours redraw.
   const white = useWhitePaper(active);
@@ -219,22 +247,25 @@ function PaneView({ pane, name, grow, focused, last, onClose }: {
         <div className="tab-list" role="tablist" aria-label="Open notes and pages">
           {pane.tabs.map((t) => <TabPill key={t.id} tab={t} active={t.id === active?.id} onPick={() => activate(pane.id, t.id)} onClose={() => onClose(pane.id, t.id)} />)}
         </div>
-        <NewButton onBefore={() => focus(pane.id)} />
+        <NewButton onBefore={() => focus(pane.id)} popout={popout} />
         <span className="fill" />
         {last && (
           <>
             {panes.length < MAX_PANES && (
               <button className="icon-button" title="Open this note side by side (Ctrl+\)" aria-label="Split" onClick={() => { focus(pane.id); split(); }}><Columns2 size="1.2em" aria-hidden /></button>
             )}
-            <button className={`icon-button ${rail ? "on" : ""}`} title={rail ? "Hide the context rail" : "Show connections, history and outline"} aria-label="Context rail" aria-pressed={rail}
-              onClick={() => toggleRail(narrow)}><PanelRight size="1.2em" aria-hidden /></button>
+            {!popout && (
+              <button className={`icon-button ${rail ? "on" : ""}`} title={rail ? "Hide the context rail" : "Show connections, history and outline"} aria-label="Context rail" aria-pressed={rail}
+                onClick={() => toggleRail(narrow)}><PanelRight size="1.2em" aria-hidden /></button>
+            )}
           </>
         )}
       </div>
       <div className="pane-body" data-paper={white ? "" : undefined} ref={body} role="tabpanel"
         {...(zoomable ? { "data-doc-zoom": "", "data-own-zoom": "", "data-own-zoom-keys": "" } : {})}
         {...(drawn !== null ? { style: { "--doc-zoom": drawn } as CSSProperties } : {})} tabIndex={-1} aria-label={active ? tabLabel(active) : "No tab open"}>
-        {active ? <ErrorBoundary label="This tab" resetKey={active.id} onError={() => void flushAllDrafts()}>{TAB_VIEWS[active.kind](active)}</ErrorBoundary> : (
+        {active && moving ? <div className="center muted"><p>Moving…</p></div>
+        : active ? <ErrorBoundary label="This tab" resetKey={active.id} onError={() => void flushAllDrafts()}>{TAB_VIEWS[active.kind](active)}</ErrorBoundary> : (
           <div className="center muted"><p>Open a note or page here: Ctrl+click a link, or press <kbd>{goTo}</kbd>.</p></div>
         )}
       </div>
@@ -289,8 +320,9 @@ function useRowRem(row: RefObject<HTMLElement | null>): number {
 /** The registry shortcuts this component handles. */
 const KEYS = ["tab.close", "file.save", "tab.next", "tab.prev", "view.split", "view.mode"] as const;
 
-/** The open notes: one pane, or up to three side by side, each with its own tabs. */
-export function Workspace() {
+/** The open notes: one pane, or up to three side by side, each with its own tabs. `chrome="popout"` is a pop-out window's: no
+ *  context rail, and + starts a new note. */
+export function Workspace({ chrome = "main" }: { chrome?: "main" | "popout" } = {}) {
   const panes = useWorkspace((s) => s.panes);
   const focused = useWorkspace((s) => s.focused);
   const close = useCloseTab();
@@ -348,7 +380,7 @@ export function Workspace() {
             <PaneSplitter left={panes[i - 1]} onShare={(percent, force) => setPair(i, percent, force)} share={(100 * shares[i - 1]) / (shares[i - 1] + shares[i])} pairRem={(shares[i - 1] + shares[i]) * rowRem}
               label={panes.length === 2 ? "Width of the left pane" : `Width of pane ${i}`} />
           )}
-          <PaneView pane={p} name={paneName(i, panes.length)} grow={shares[i] * panes.length} focused={p.id === focused || panes.length === 1} last={i === panes.length - 1} onClose={close.request} />
+          <PaneView pane={p} name={paneName(i, panes.length)} grow={shares[i] * panes.length} focused={p.id === focused || panes.length === 1} last={i === panes.length - 1} onClose={close.request} popout={chrome === "popout"} />
         </Fragment>
       ))}
       {close.dialog}
