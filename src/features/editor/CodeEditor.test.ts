@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import { tags } from "@lezer/highlight";
 import { setSpellcheck } from "../../lib/spellcheck";
-import { editorExtensions, editorHighlight, followSpec, isOwnEdit, type CodeEditorProps } from "./CodeEditor";
+import { editorExtensions, editorHighlight, followSpec, isOwnEdit, replaceSpec, type CodeEditorProps } from "./CodeEditor";
 
 const props = (over: Partial<CodeEditorProps> = {}): CodeEditorProps => ({
   doc: "# Title", docVersion: 0, language: "markdown", live: false, readOnly: false, lineNumbers: false,
@@ -73,6 +73,48 @@ describe("two panes of one page", () => {
     expect(isOwnEdit(typed)).toBe(true);
     expect(typed.state.doc.toString()).toBe("alpha one\nbeta\ngam!ma\n");
     expect(followSpec("same", "same")).toBeNull();
+  });
+});
+
+describe("an outside rewrite of the page", () => {
+  const apply = (doc: string, next: string, anchor: number, head = anchor) => {
+    const spec = replaceSpec(doc, next)!;
+    const tr = EditorState.create({ doc, selection: { anchor, head } }).update(spec);
+    expect(tr.state.doc.toString()).toBe(next);
+    expect(isOwnEdit(tr)).toBe(true);
+    return tr.state.selection.main;
+  };
+
+  it("keeps the caret after a link that grew or shrank", () => {
+    const doc = "see [[B]] then type";
+    const grown = apply(doc, "see [[Bigger name]] then type", doc.indexOf(" then") + 3);
+    expect(grown.head).toBe("see [[Bigger name]]".length + 3);
+    const small = "see [[Bigger name]] then type";
+    const shrunk = apply(small, doc, small.indexOf(" then") + 3);
+    expect(shrunk.head).toBe(doc.indexOf(" then") + 3);
+  });
+
+  it("leaves the caret alone when only a later link changes", () => {
+    const doc = "type here, see [[B]]";
+    expect(apply(doc, "type here, see [[Bigger name]]", 4).head).toBe(4);
+  });
+
+  it("keeps the caret on the same text between links that both changed", () => {
+    const doc = "[[A]] mid dle [[B]]";
+    const next = "[[Alpha beta]] mid dle [[Bigger name]]";
+    const head = apply(doc, next, doc.indexOf("dle")).head;
+    expect(next.slice(head)).toBe("dle [[Bigger name]]");
+  });
+
+  it("keeps a selection on the same text between links", () => {
+    const doc = "[[A]] keep this [[B]]";
+    const next = "[[Alpha beta]] keep this [[Bigger name]]";
+    const sel = apply(doc, next, doc.indexOf("keep"), doc.indexOf(" [[B"));
+    expect(next.slice(sel.from, sel.to)).toBe("keep this");
+  });
+
+  it("is null when the text is the same", () => {
+    expect(replaceSpec("same", "same")).toBeNull();
   });
 });
 

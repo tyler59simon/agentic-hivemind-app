@@ -3,6 +3,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
+import { diff } from "@codemirror/merge";
 import { Annotation, Compartment, EditorState, Transaction, type Extension, type TransactionSpec } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightTrailingWhitespace, highlightWhitespace, keymap, lineNumbers, placeholder } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
@@ -148,6 +149,14 @@ export function followSpec(current: string, next: string): TransactionSpec | nul
   let a = current.length, b = next.length;
   while (a > from && b > from && current.charCodeAt(a - 1) === next.charCodeAt(b - 1)) { a--; b--; }
   return { changes: { from, to: a, insert: next.slice(from, b) }, annotations: [fromStore.of(true), Transaction.addToHistory.of(false)] };
+}
+
+/** The change that turns the editor's `current` text into `next`, a version of the page replaced from outside (a rename
+ *  rewrote its links). Each differing range is its own change and no selection is set, so the caret and any selection
+ *  are mapped through the changes and stay on the text they were on. */
+export function replaceSpec(current: string, next: string): TransactionSpec | null {
+  if (current === next) return null;
+  return { changes: diff(current, next, { scanLimit: 500 }).map((c) => ({ from: c.fromA, to: c.toA, insert: next.slice(c.fromB, c.toB) })) };
 }
 
 /** Whether a transaction is the user's own edit, to report through `onChange`. */
@@ -356,8 +365,8 @@ export function CodeEditor(props: CodeEditorProps) {
     shownVersion.current = props.docVersion;
     if (!v || v.state.doc.toString() === props.doc) return;
     if (replace) {
-      const head = Math.min(v.state.selection.main.head, props.doc.length);
-      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: props.doc }, selection: { anchor: head } });
+      const spec = replaceSpec(v.state.doc.toString(), props.doc);
+      if (spec) v.dispatch(spec);
     } else if (props.follow) {
       const spec = followSpec(v.state.doc.toString(), props.doc);
       if (spec) v.dispatch(spec);
