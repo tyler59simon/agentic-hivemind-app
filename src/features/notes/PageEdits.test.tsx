@@ -92,13 +92,12 @@ describe("PageEdits", () => {
   // INBOX-U2: the selected edit takes focus, and Up and Down move through every group's edits.
   it("moves through the edits with the arrow keys", async () => {
     useApp.setState({ route: { page: "notes", view: "edits" } });
-    const el = await mount();
-    const nav = el.querySelector("nav.review-list")!;
+    await mount();
     expect((document.activeElement as HTMLElement).dataset.key).toBe("a1");
-    await act(async () => { nav.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
     expect(shown()).toBe("b1");
     expect((document.activeElement as HTMLElement).dataset.key).toBe("b1");
-    await act(async () => { nav.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
     expect(shown()).toBe("a1");
   });
 

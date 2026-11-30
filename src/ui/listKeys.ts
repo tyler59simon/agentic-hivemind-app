@@ -1,5 +1,6 @@
 // Up and Down through a list of rows that select an item, as the Inbox's list did (INBOX-U2): the selection moves, focus
-// follows it, and the selected row takes focus when the list first shows one. Rows are buttons with `data-key`.
+// follows it, and the selected row takes focus when the list first shows one, unless the user is in a form field. Rows are
+// buttons with `data-key`; other controls in the list keep their own arrow keys.
 import { useEffect, useRef, type KeyboardEvent } from "react";
 
 /** The key `delta` rows from `current`, held at the ends; from no selection Down picks the first and Up the last. */
@@ -17,10 +18,13 @@ export function useListKeys<T extends HTMLElement>(keys: string[], selected: str
   useEffect(() => {
     if (focused.current || selected === undefined) return;
     focused.current = true;
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && (at.matches("input, select, textarea") || at.isContentEditable)) return;
     focus(selected);
   }, [selected]);
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (!(e.target instanceof HTMLElement) || !e.target.matches("button[data-key]")) return;
     const key = step(keys, selected, e.key === "ArrowDown" ? 1 : -1);
     if (key === undefined) return;
     e.preventDefault();

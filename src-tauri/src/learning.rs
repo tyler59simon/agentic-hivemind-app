@@ -555,7 +555,8 @@ Review these commits for knowledge worth keeping.
 pub fn on_review_state(state: ReviewState) -> (Option<Trigger>, Option<skills::Outcome>) {
     match state {
         ReviewState::Approved => (Some(Trigger::Approved), Some(skills::Outcome::Approved)),
-        ReviewState::Dismissed => (Some(Trigger::Dismissed), Some(skills::Outcome::Dismissed)),
+        // Since INBOX-2 a dismissal is only Discard before an uninstall, after the session's finish scored it (INBOX-D1 review).
+        ReviewState::Dismissed => (Some(Trigger::Dismissed), None),
         ReviewState::ChangesRequested => (None, Some(skills::Outcome::ChangesRequested)),
         ReviewState::Pending => (None, None),
     }
@@ -808,6 +809,7 @@ mod tests {
         assert_eq!(on_finished(Status::Ended).1, Some(skills::Outcome::Finished), "a chat the user ended");
         assert_eq!(on_finished(Status::Failed).1, Some(skills::Outcome::Failed));
         assert_eq!(on_finished(Status::Cancelled).1, None);
+        assert_eq!(on_review_state(ReviewState::Dismissed).1, None, "a later Discard does not turn the pass into a fail");
     }
 
     #[test]

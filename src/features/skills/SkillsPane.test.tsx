@@ -64,9 +64,23 @@ it("moves through proposals and skills with the arrow keys", async () => {
   const el = await mount();
   const nav = el.querySelector("nav.review-list")!;
   expect((document.activeElement as HTMLElement).dataset.key).toBe("p:p1");
-  await act(async () => { nav.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
   expect(useApp.getState().route).toEqual({ page: "notes", view: "skills", skill: "ingest" });
   expect((document.activeElement as HTMLElement).dataset.key).toBe("s:ingest");
-  await act(async () => { nav.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
   expect(useApp.getState().route).toEqual({ page: "notes", view: "skills", skill: "ingest" });
+  // Codex review F6: another control in the list keeps its arrow keys.
+  await act(async () => { nav.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  expect(useApp.getState().route).toEqual({ page: "notes", view: "skills", skill: "ingest" });
+});
+
+// Codex review F7: the first selection does not take focus from a form field.
+it("leaves focus in a form field when the list first shows a selection", async () => {
+  replies = { skills_list: [skill("ingest")], skill_proposals: [] };
+  useApp.setState({ route: { page: "notes", view: "skills" } });
+  const field = document.createElement("input");
+  document.body.append(field);
+  field.focus();
+  await mount();
+  expect(document.activeElement).toBe(field);
 });

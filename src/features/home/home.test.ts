@@ -136,9 +136,8 @@ describe("Needs you rows", () => {
     const pay = { slug: "pay", name: "Payments" };
     const auth = { slug: "auth", name: "Auth" };
     expect(waitingNeeds({ archProposals: [pay, auth], archBehind: [pay], pages: 2, syncs: ["deploy", "triage"] })).toEqual([
-      { key: "arch-proposals:pay", text: "Payments: architecture update proposed", open: { system: "pay" } },
-      { key: "arch-proposals:auth", text: "Auth: architecture update proposed", open: { system: "auth" } },
-      { key: "arch-behind:pay", text: "Payments: architecture snapshot behind", open: { system: "pay" } },
+      { key: "system:pay", text: "Payments: architecture update proposed, architecture snapshot behind", open: { system: "pay" } },
+      { key: "system:auth", text: "Auth: architecture update proposed", open: { system: "auth" } },
       { key: "pages", text: "2 page edits proposed by agents", open: { pages: true } },
       { key: "sync:deploy", text: "deploy: skill sync paused", open: { skill: "deploy" } },
       { key: "sync:triage", text: "triage: skill sync paused", open: { skill: "triage" } },

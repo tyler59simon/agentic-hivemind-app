@@ -430,22 +430,30 @@ fn learning_reports(app: AppHandle) -> conductor::Handler {
     Box::new(move |report| {
         let Some(state) = app.try_state::<AppState>() else { return };
         let id = report.id().to_string();
+        // Which skills the session used so far, recorded once per session and skill; true when it used any.
+        let record_uses = || {
+            let Ok(log) = state.agents.session(&id, 0) else { return false };
+            let used = skills::used_in(&log.events, &state.skills.names());
+            !used.is_empty() && state.skills.record_uses(&id, &log.info.adapter, &used).is_ok()
+        };
         let (trigger, outcome) = match report {
             agent::Lifecycle::TurnEnded { .. } => {
-                if let Ok(log) = state.agents.session(&id, 0) {
-                    let used = skills::used_in(&log.events, &state.skills.names());
-                    if !used.is_empty() {
-                        let _ = state.skills.record_uses(&id, &log.info.adapter, &used);
-                    }
-                }
+                record_uses();
                 (None, None)
             }
             agent::Lifecycle::Reviewed { state: review, .. } => learning::on_review_state(*review),
-            agent::Lifecycle::Finished { status, .. } => learning::on_finished(*status),
+            // A one-shot run reports no TurnEnded, so its uses are read here; a session that used no skill scores nothing.
+            agent::Lifecycle::Finished { status, .. } => {
+                let used = record_uses();
+                let (trigger, outcome) = learning::on_finished(*status);
+                (trigger, outcome.filter(|_| used))
+            }
             agent::Lifecycle::Waiting { .. } => (None, None),
         };
         if let Some(outcome) = outcome {
-            let _ = state.skills.record_outcome(&id, outcome);
+            if state.skills.record_outcome(&id, outcome).is_ok() {
+                let _ = app.emit("skills-changed", ());
+            }
         }
         if let Some(trigger) = trigger {
             let app = app.clone();
@@ -507,7 +515,7 @@ fn skill_history(state: State<'_, AppState>, name: Option<String>) -> Vec<skills
     rows
 }
 
-/// Propose archiving skills that are stale or whose sessions mostly crashed.
+/// Propose archiving skills that are stale or whose sessions mostly failed (fewer than half of at least FLAG_USES passed).
 #[tauri::command]
 fn skills_upkeep(state: State<'_, AppState>) -> Vec<skills::Proposal> {
     state.skills.upkeep(agent::now_ms())

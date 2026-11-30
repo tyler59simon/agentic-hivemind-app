@@ -66,7 +66,7 @@ function SkillDetail({ skill }: { skill: Skill }) {
       <p className="muted small">
         Version {skill.version} · {skill.uses} use{skill.uses === 1 ? "" : "s"}{skill.lastUsed ? `, last ${when(skill.lastUsed)}` : ""} · {reliabilityText(skill)}
       </p>
-      <p className="muted small">Reliability counts how the sessions that used this skill were reviewed. It shows a correlation, not that the skill caused the result.</p>
+      <p className="muted small">Reliability counts the sessions that used this skill and finished without crashing; sessions you approved before also count. It shows a correlation, not that the skill caused the result.</p>
       {paused && !skill.archived && <SkillSyncCard skill={skill} onDone={() => {}} />}
       <div className="work-actions">
         {!skill.archived && <button onClick={() => setAsking("archive")}>Archive</button>}
@@ -150,7 +150,7 @@ export function SkillsPane() {
       <div className="section-head">
         <h1>Skills</h1>
         <span className="fill" />
-        <button onClick={upkeep} title="Propose archiving skills unused for 30 days, or whose sessions mostly crashed">Check for stale skills</button>
+        <button onClick={upkeep} title="Propose archiving skills unused for 30 days, or with fewer than half of at least 4 sessions passed">Check for stale skills</button>
       </div>
       <p className="muted small">
         Procedures published to Claude Code and Codex. A skill made from a runbook note stays in sync with it.{" "}

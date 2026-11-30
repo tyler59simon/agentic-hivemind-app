@@ -106,13 +106,20 @@ export function rememberVisit(scope: string, now = Date.now()) {
 export interface WaitingRow { key: string; text: string; open: { system: string } | { pages: true } | { skill: string } }
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** A row for each system with a proposed update or a snapshot behind, and for each paused skill sync, so each opens the one
- *  it is about (INBOX-U1); one row for all page edits, which Notes > Agent edits lists. Capture batches get a row each and
- *  skill proposals a row under agent needs, both built by the page. */
+/** A row for each system with a proposed update or a snapshot behind (one row naming both when it has both), and for each
+ *  paused skill sync, so each opens the one it is about (INBOX-U1); one row for all page edits, which Notes > Agent edits
+ *  lists. Capture batches get a row each and skill proposals a row under agent needs, both built by the page. */
 export function waitingNeeds(c: { archProposals?: Pick<System, "slug" | "name">[]; archBehind?: Pick<System, "slug" | "name">[]; pages?: number; syncs?: string[] }): WaitingRow[] {
   const out: WaitingRow[] = [];
-  for (const s of c.archProposals ?? []) out.push({ key: `arch-proposals:${s.slug}`, text: `${s.name}: architecture update proposed`, open: { system: s.slug } });
-  for (const s of c.archBehind ?? []) out.push({ key: `arch-behind:${s.slug}`, text: `${s.name}: architecture snapshot behind`, open: { system: s.slug } });
+  const systems = new Map<string, { name: string; reasons: string[] }>();
+  const add = (s: Pick<System, "slug" | "name">, reason: string) => {
+    const row = systems.get(s.slug) ?? { name: s.name, reasons: [] };
+    row.reasons.push(reason);
+    systems.set(s.slug, row);
+  };
+  for (const s of c.archProposals ?? []) add(s, "architecture update proposed");
+  for (const s of c.archBehind ?? []) add(s, "architecture snapshot behind");
+  for (const [slug, s] of systems) out.push({ key: `system:${slug}`, text: `${s.name}: ${s.reasons.join(", ")}`, open: { system: slug } });
   if (c.pages) out.push({ key: "pages", text: `${plural(c.pages, "page edit")} proposed by agents`, open: { pages: true } });
   for (const name of c.syncs ?? []) out.push({ key: `sync:${name}`, text: `${name}: skill sync paused`, open: { skill: name } });
   return out;
