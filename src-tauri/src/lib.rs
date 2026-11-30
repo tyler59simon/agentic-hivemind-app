@@ -48,6 +48,7 @@ mod test_path;
 mod uninstall;
 mod watcher;
 mod wiki_build;
+mod windows;
 mod worktree;
 
 use bridge::{Bridge, Reply};
@@ -111,6 +112,8 @@ struct AppState {
     replace_undos: replace::Undos,
     /// OneNote exports picked for an import (DOCOS-1F).
     imports: import::Sessions,
+    /// Pop-out windows: what each has open and the moves between them (DOCOS-1G).
+    popouts: windows::Popouts,
 }
 
 #[derive(Serialize)]
@@ -250,6 +253,8 @@ async fn connect(app: AppHandle, state: State<'_, AppState>) -> Result<ConnectIn
     // Meaning search reads the model Living Memory installed in this store.
     state.index.set_store(Some(PathBuf::from(&root)));
     let launch = state.bridge.launch();
+    // Pop-out windows use this connection instead of making their own (`windows::window_boot`).
+    state.popouts.connected(&app, windows::Linked { version: version.result.clone(), root: root.clone(), generation });
     let user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().filter(|name| !name.is_empty());
     Ok(ConnectInfo { version: version.result, root, program: launch.program, script: launch.script.display().to_string(), user, generation })
 }
@@ -1973,7 +1978,8 @@ pub fn run() {
                         | tauri_plugin_window_state::StateFlags::POSITION
                         | tauri_plugin_window_state::StateFlags::MAXIMIZED,
                 )
-                .with_denylist(&[capture::WINDOW])
+                // Only the main window keeps its place: a pop-out opens where it was put, and the capture window centred.
+                .with_filter(|label| label == windows::MAIN)
                 .build(),
         )
         .plugin(
@@ -2002,7 +2008,7 @@ pub fn run() {
                 std::thread::spawn(move || {
                     capture::show_main(&shown);
                     if any {
-                        let _ = shown.emit("open-requested", ());
+                        let _ = shown.emit_to(windows::MAIN, "open-requested", ());
                     }
                 });
             });
@@ -2101,6 +2107,7 @@ pub fn run() {
                 bigfiles: bigfile::Viewers::default(),
                 replace_undos: replace::Undos::default(),
                 imports: import::Sessions::default(),
+                popouts: windows::Popouts::default(),
             });
             lmdoc::clear_staging(&app.state::<AppState>().lm_staging);
             studio::rewatch(app.handle());
@@ -2146,7 +2153,7 @@ pub fn run() {
         // The hidden capture window must not keep the app alive once the main window is really closed.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) = event
-                && window.label() == "main"
+                && window.label() == windows::MAIN
             {
                 opens::dropped(window.app_handle(), paths, (position.x, position.y));
             }
@@ -2155,10 +2162,13 @@ pub fn run() {
             {
                 state.bigfiles.close_owned(window.label());
             }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+            if windows::is_popout(window.label()) && matches!(event, tauri::WindowEvent::Destroyed) {
+                windows::on_destroyed(window.app_handle(), window.label());
+            }
+            if window.label() == windows::MAIN && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.app_handle().exit(0);
             }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(true)) {
+            if window.label() == windows::MAIN && matches!(event, tauri::WindowEvent::Focused(true)) {
                 notify::on_focus(window.app_handle());
             }
         })
@@ -2187,7 +2197,9 @@ pub fn run() {
             docx::commands::docx_read, docx::commands::docx_raw, docx::commands::docx_save, docx::commands::docx_create, docx::commands::binary_restore,
             export::page_inline_image, pdf::pdf_meta, pdf::pdf_bytes, pdf::pdf_range, pdf::pdf_save, pdf::pdf_create, pdf::pdf_pick_merge,
             import::import_pick, import::import_docx, import::import_attach, import::import_close,
-            doc_export::pdf_export, doc_export::pdf_agent_export, doc_export::pdf_agent_build, doc_export::pdf_agent_running, doc_export::pdf_agent_cancel, doc_export::pdf_export_cancel
+            doc_export::pdf_export, doc_export::pdf_agent_export, doc_export::pdf_agent_build, doc_export::pdf_agent_running, doc_export::pdf_agent_cancel, doc_export::pdf_export_cancel,
+            windows::window_open, windows::windows_list, windows::window_focus, windows::window_boot, windows::window_docs_set, windows::window_docs_all,
+            windows::transfer_put, windows::transfer_take, windows::transfer_cancel, windows::transfer_done
         ])
         .build(context)
         .expect("error while running tauri application")
@@ -2217,7 +2229,7 @@ fn macos_event(app: &AppHandle, event: &tauri::RunEvent, queue: &opens::OpenQueu
             if !paths.is_empty() {
                 queue.push(None, paths);
                 capture::show_main(app);
-                let _ = app.emit("open-requested", ());
+                let _ = app.emit_to(windows::MAIN, "open-requested", ());
             }
         }
         tauri::RunEvent::Reopen { .. } => capture::show_main(app),

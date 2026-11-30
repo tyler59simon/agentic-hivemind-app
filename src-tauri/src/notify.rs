@@ -24,9 +24,11 @@ pub fn body(kind: Kind) -> &'static str {
     }
 }
 
-/// Whether the user is looking at the main window: shown, not minimized and focused.
+/// Whether the user is looking at a Hivemind document window (the main window or a pop-out): shown, not minimized and focused.
 pub fn main_active(app: &AppHandle) -> bool {
-    app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) && w.is_focused().unwrap_or(false))
+    app.webview_windows().iter().any(|(label, w)| {
+        crate::windows::is_app_window(label) && w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) && w.is_focused().unwrap_or(false)
+    })
 }
 
 /// A terminal needs attention: notify unless the user is looking at the window.
@@ -89,7 +91,7 @@ pub fn forget(id: &str) {
 pub fn on_focus(app: &AppHandle) {
     let Some((id, at)) = PENDING.lock().unwrap().take() else { return };
     if at.elapsed() <= PENDING_FOR {
-        let _ = app.emit("open-session", OpenSession { id });
+        let _ = app.emit_to(crate::windows::MAIN, "open-session", OpenSession { id });
     }
 }
 
@@ -113,7 +115,7 @@ fn show(app: &AppHandle, title: &str, text: &str, session: Option<String>) {
             toast = toast.on_activated(move |_| {
                 *PENDING.lock().unwrap() = None;
                 crate::capture::show_main(&handle);
-                let _ = handle.emit("open-session", OpenSession { id: id.clone() });
+                let _ = handle.emit_to(crate::windows::MAIN, "open-session", OpenSession { id: id.clone() });
                 Ok(())
             });
         }

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": ["main", "capture"],
+  "description": "Capability for the main window, the quick capture window and pop-out document windows",
+  "windows": ["main", "capture", "doc-*"],
   "permissions": [
     "core:default",
     "core:window:allow-destroy",

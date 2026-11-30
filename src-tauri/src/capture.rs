@@ -43,7 +43,7 @@ fn request_quit(app: &AppHandle) {
 /// must not skip the confirmation while the page loads.
 pub fn ask_quit(app: &AppHandle) {
     show_main(app);
-    let _ = app.emit("quit-requested", ());
+    let _ = app.emit_to(crate::windows::MAIN, "quit-requested", ());
 }
 
 pub fn show_capture(app: &AppHandle) -> tauri::Result<()> {

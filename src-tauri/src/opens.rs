@@ -510,13 +510,13 @@ pub fn dropped(app: &AppHandle, paths: &[PathBuf], position: (f64, f64)) {
     if !found.is_empty() {
         let names = found.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         let token = state.dropped_files.keep(found);
-        let _ = app.emit("files-dropped", FilesDropped { token, names, x: position.0, y: position.1 });
+        let _ = app.emit_to(crate::windows::MAIN, "files-dropped", FilesDropped { token, names, x: position.0, y: position.1 });
     }
     for folder in folders.into_iter().take(4) {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         state.dropped_folders.lock().unwrap_or_else(|e| e.into_inner()).push((token.clone(), PathBuf::from(crate::folders::plain(&folder)), std::time::Instant::now()));
-        let _ = app.emit("folder-dropped", FolderDropped { token, name });
+        let _ = app.emit_to(crate::windows::MAIN, "folder-dropped", FolderDropped { token, name });
     }
 }
 
@@ -527,7 +527,7 @@ pub fn open_dropped(app: AppHandle, state: State<'_, AppState>, token: String, i
     let files = state.dropped_files.take(&token, &indexes)?;
     if !files.is_empty() {
         state.open_queue.push(None, files);
-        let _ = app.emit("open-requested", ());
+        let _ = app.emit_to(crate::windows::MAIN, "open-requested", ());
     }
     Ok(())
 }

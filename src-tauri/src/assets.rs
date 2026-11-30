@@ -113,7 +113,7 @@ fn status(code: StatusCode) -> Response<Vec<u8>> {
 /// Answer one request. `label` is the requesting webview; `protected` holds the store and managed vaults now.
 pub fn serve(request: &Request<Vec<u8>>, label: &str, grants: &AssetGrants, protected: &Protected) -> Response<Vec<u8>> {
     let origin = request.headers().get(header::ORIGIN).and_then(|o| o.to_str().ok());
-    if label != "main" || origin.is_some_and(|o| !ORIGINS.contains(&o)) {
+    if !crate::windows::is_app_window(label) || origin.is_some_and(|o| !ORIGINS.contains(&o)) {
         return status(StatusCode::FORBIDDEN);
     }
     let cors = |b: tauri::http::response::Builder| match origin {
@@ -316,6 +316,18 @@ mod tests {
     }
 
     #[test]
+    fn pop_outs_are_served_like_the_main_window() {
+        let dir = scratch();
+        let grants = AssetGrants::default();
+        let g = grants.grant(&dir);
+        let none = Protected::new(None);
+        for label in ["main", "doc-1", "doc-12"] {
+            let r = serve(&get(&format!("{}img/a%20b.png", base_url(&g)), &[("Origin", "http://tauri.localhost")]), label, &grants, &none);
+            assert_eq!(r.status(), StatusCode::OK, "{label}");
+        }
+    }
+
+    #[test]
     fn every_refusal() {
         let dir = scratch();
         let grants = AssetGrants::default();
@@ -324,6 +336,8 @@ mod tests {
         let url = |rel: &str| format!("{}{rel}", base_url(&g));
         let code = |req: Request<Vec<u8>>, label: &str| serve(&req, label, &grants, &none).status();
         assert_eq!(code(get(&url("img/a%20b.png"), &[]), "capture"), StatusCode::FORBIDDEN, "another webview");
+        assert_eq!(code(get(&url("img/a%20b.png"), &[]), "doc-"), StatusCode::FORBIDDEN, "a pop-out label needs its number");
+        assert_eq!(code(get(&url("img/a%20b.png"), &[]), "doc-1x"), StatusCode::FORBIDDEN);
         assert_eq!(code(get(&url("img/a%20b.png"), &[("Origin", "https://evil.example")]), "main"), StatusCode::FORBIDDEN);
         let post = Request::builder().method(Method::POST).uri(url("img/a%20b.png")).body(Vec::new()).unwrap();
         assert_eq!(code(post, "main"), StatusCode::METHOD_NOT_ALLOWED);
