@@ -72,7 +72,7 @@ describe("the envelope", () => {
     expect(t.unpack(padded.subarray(7))).toEqual({ a: 1 });
   });
 
-  it("refuses what it did not make: wrong magic, a newer version, cut short, a blob that is not there", () => {
+  it("refuses what it did not make: wrong magic, a newer version, cut short", () => {
     const good = t.pack({ a: new Uint8Array([1, 2, 3]) });
     expect(() => t.unpack(new Uint8Array([1, 2, 3]))).toThrow("not a moved tab");
     const wrongMagic = good.slice(); wrongMagic[0] = 0;
@@ -81,8 +81,6 @@ describe("the envelope", () => {
     expect(() => t.unpack(newer)).toThrow("another version");
     expect(() => t.unpack(good.subarray(0, good.length - 1))).toThrow("cut short");
     expect(() => t.unpack(good.subarray(0, 14))).toThrow("cut short");
-    const missing = t.pack({ a: { $blob: 5 } });
-    expect(() => t.unpack(missing)).toThrow("not there");
   });
 
   it("accepts a move of known tabs and nothing else", () => {

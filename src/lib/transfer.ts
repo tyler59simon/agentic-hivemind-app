@@ -27,18 +27,31 @@ import { docKeysOfTab, listenHere, windowFocus, windowLabel, windowName, windowO
 // The envelope: "HMTX", u32 version, u32 JSON length, the JSON, then each blob as a u32 length and its bytes (little endian).
 // The JSON is {"strs": [...], "value": ...}. Inside `value`, a blob is {"$blob": i} and a string of STR_MIN characters or more is
 // {"$str": i}, an index into `strs`, so a long string that appears in many places (a PDF image annotation repeats its data URL in
-// every undo step) travels once. Version 2 added `strs`; a window running version 1 refuses the move.
+// every undo step) travels once. A literal object whose only key is `$blob`, `$str` or `$lit` is written as {"$lit": object}, so
+// data never reads as a reference. Version 2 added `strs`; a window running version 1 refuses the move.
 const MAGIC = [0x48, 0x4d, 0x54, 0x58];
 export const ENVELOPE_VERSION = 2;
 /** Strings this long or longer go in the shared table. */
 export const STR_MIN = 200;
+
+const MARKERS = ["$blob", "$str", "$lit"];
+/** A plain object whose only key is one the envelope uses for its own references. */
+const isMarker = (v: unknown): boolean => {
+  if (!v || typeof v !== "object" || Array.isArray(v) || v instanceof Uint8Array) return false;
+  const keys = Object.keys(v);
+  return keys.length === 1 && MARKERS.includes(keys[0]);
+};
 
 /** Pack `value` for `transfer_put`. A `Uint8Array` anywhere inside it travels as a blob, and a long string once. */
 export function pack(value: unknown): Uint8Array {
   const blobs: Uint8Array[] = [];
   const strs: string[] = [];
   const seen = new Map<string, number>();
-  const wrapped = JSON.stringify({ value }, (_key, v) => {
+  const escapes = new WeakSet<object>();
+  const wrapped = JSON.stringify({ value }, function (this: unknown, key, v) {
+    // A literal that looks like a reference is wrapped; the wrapper's own content is then visited as it is.
+    if (key === "$lit" && escapes.has(this as object)) return v;
+    if (isMarker(v)) { const lit = { $lit: v }; escapes.add(lit); return lit; }
     if (v instanceof Uint8Array) return { $blob: blobs.push(v) - 1 };
     if (typeof v === "string" && v.length >= STR_MIN) {
       let at = seen.get(v);
@@ -82,8 +95,14 @@ export function unpack<T = unknown>(bytes: Uint8Array): T {
   const { strs, value } = JSON.parse(new TextDecoder().decode(bytes.subarray(12, jsonEnd))) as { strs: string[]; value: unknown };
   const refIn = (v: unknown, name: "$blob" | "$str"): number | null =>
     v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 1 && Number.isInteger((v as Record<string, unknown>)[name]) ? (v as Record<string, number>)[name] : null;
+  const reviveChildren = (o: Record<string, unknown>) => { for (const k of Object.keys(o)) o[k] = revive(o[k]); return o; };
   const revive = (v: unknown): unknown => {
     if (!v || typeof v !== "object") return v;
+    if (isMarker(v) && "$lit" in v) {
+      const lit = (v as { $lit: unknown }).$lit;
+      if (!lit || typeof lit !== "object" || Array.isArray(lit)) throw new Error("The moved tab refers to data that is not there");
+      return reviveChildren(lit as Record<string, unknown>);
+    }
     const blob = refIn(v, "$blob");
     if (blob !== null) {
       if (!blobs[blob]) throw new Error("The moved tab refers to data that is not there");
@@ -95,9 +114,7 @@ export function unpack<T = unknown>(bytes: Uint8Array): T {
       return strs[str];
     }
     if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = revive(v[i]); return v; }
-    const o = v as Record<string, unknown>;
-    for (const k of Object.keys(o)) o[k] = revive(o[k]);
-    return o;
+    return reviveChildren(v as Record<string, unknown>);
   };
   return revive(value) as T;
 }

@@ -115,8 +115,44 @@ describe("the string table of the envelope", () => {
     expect(back.list[1]).toBe(back.a);
   });
 
-  it("refuses an index that is not in the table", () => {
-    expect(() => t.unpack(t.pack({ a: { $str: 3 } }))).toThrow("not there");
+  // C06: data that looks like the envelope's own references stays data.
+  it("keeps literal objects shaped like a reference, nested, repeated and beside real references", () => {
+    const long = "z".repeat(t.STR_MIN + 1);
+    const shared = { $str: 0 };
+    const value = {
+      str: { $str: 3 }, blob: { $blob: 0 }, lit: { $lit: { x: 1 } }, nestedLit: { $lit: { $str: 1 } }, odd: { $str: "not a number" },
+      list: [{ $blob: 1 }, shared, shared], inLit: { $str: long }, real: long, bytes: new Uint8Array([1, 2]), same: long,
+    };
+    const back = t.unpack<typeof value>(t.pack(value));
+    expect(back).toEqual(value);
+    expect(back.bytes).toBeInstanceOf(Uint8Array);
+    expect(back.blob).toEqual({ $blob: 0 });
+    expect(back.list[2]).toEqual({ $str: 0 });
+  });
+
+  it("keeps strings that look like references as strings", () => {
+    const value = { a: '{"$str":0}', b: "$blob", c: '{"$blob":0}', d: '{"$lit":{}}', e: ["$str"] };
+    expect(t.unpack(t.pack(value))).toEqual(value);
+  });
+
+  it("refuses a malformed envelope: an index that is not in a table, a blob that is not there, a bad literal", () => {
+    const env = (json: string, blobs: Uint8Array[] = []) => {
+      const text = new TextEncoder().encode(json);
+      const out = new Uint8Array(12 + text.length + blobs.reduce((n, x) => n + 4 + x.length, 0));
+      const view = new DataView(out.buffer);
+      out.set([0x48, 0x4d, 0x54, 0x58], 0);
+      view.setUint32(4, t.ENVELOPE_VERSION, true);
+      view.setUint32(8, text.length, true);
+      out.set(text, 12);
+      let at = 12 + text.length;
+      for (const x of blobs) { view.setUint32(at, x.length, true); out.set(x, at + 4); at += 4 + x.length; }
+      return out;
+    };
+    expect(t.unpack(env('{"strs":["a"],"value":{"k":{"$str":0}}}'))).toEqual({ k: "a" });
+    expect(() => t.unpack(env('{"strs":["a"],"value":{"k":{"$str":3}}}'))).toThrow("not there");
+    expect(() => t.unpack(env('{"strs":[],"value":[{"$blob":2}]}', [new Uint8Array(1)]))).toThrow("not there");
+    expect(() => t.unpack(env('{"strs":[],"value":{"$lit":5}}'))).toThrow("not there");
+    expect(t.unpack(env('{"strs":[],"value":{"$lit":{"$str":9}}}'))).toEqual({ $str: 9 });
   });
 });
 

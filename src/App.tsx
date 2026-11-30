@@ -52,7 +52,7 @@ import { newNoteDraftsPending } from "./features/editor/newNoteFlush";
 import { noteDraftsPending } from "./features/editor/noteSessions";
 import { appendPopoutTabs, flushPopouts, probePopouts, silentNote, type Popouts } from "./popout/quit";
 import { listenHereUntil, startWindowMirror } from "./lib/windows";
-import { startTransferListeners } from "./lib/transfer";
+import { startTransferListeners, whenNothingMoves } from "./lib/transfer";
 import { useOpenRequests } from "./features/notes/opening";
 import { ComparePicker } from "./features/power/ComparePicker";
 import { PrintHost } from "./features/notes/printPage";
@@ -134,9 +134,11 @@ export function useCloseGuard() {
       }
       const status = await captureStatus().catch(() => null);
       if (status?.close_to_tray) { e.preventDefault(); await win.hide(); return; }
-      // The pop-outs close with this window, so their edits count too (DOCOS-1G); one that does not answer is named.
-      const ws = useWorkspace.getState();
+      // The pop-outs close with this window, so their edits count too (DOCOS-1G); one that does not answer is named. This
+      // window is read after they answered: a tab folding in from a pop-out is in one of the two by then, never in neither.
+      await whenNothingMoves();
       const pop = await probePopouts();
+      const ws = useWorkspace.getState();
       const dirty = Object.values(ws.dirty).some(Boolean) || pop.dirty;
       if (dirty || pop.silent.length) {
         e.preventDefault();
@@ -173,8 +175,9 @@ export function useQuitRequest() {
   // Tray Quit asks too when a never-saved text file or unsaved Word/PDF file holds edits without a persisted draft.
   // The pop-outs are asked too: one that does not answer is named (DOCOS-1G).
   const finish = useCallback(async () => {
-    const ws = useWorkspace.getState();
+    await whenNothingMoves(); // then read this window after the pop-outs answered, as in `useCloseGuard`
     const pop: Popouts = await probePopouts();
+    const ws = useWorkspace.getState();
     const untitled = unsavedUntitled(ws) || pop.untitled;
     const binary = unsavedBinaryFiles(ws) || pop.binary;
     if (untitled || binary || pop.silent.length) setUnpersisted({ untitled, binary, silent: pop.silent });

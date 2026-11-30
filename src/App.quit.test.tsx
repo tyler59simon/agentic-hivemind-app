@@ -15,6 +15,8 @@ const NO_ANSWER = Symbol("no answer");
 let popouts: { label: string; title: string }[] = [];
 let answers: Record<string, Record<string, unknown>> = {};
 const asked: string[] = [];
+// Runs when the main window asks a pop-out, before it answers (a tab folding in from the pop-out lands here).
+let onAsk: ((label: string, event: string) => void) | null = null;
 let closeHandler: ((e: { preventDefault: () => void }) => Promise<void>) | null = null;
 const destroyed = vi.fn();
 // A draft write the test holds open: quitting must wait for it.
@@ -23,6 +25,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, handler: (e?: unknown) => unknown) => { handlers.set(name, handler); return () => {}; }),
   emitTo: vi.fn(async (label: string, event: string, body: { request: string }) => {
     asked.push(`${label}:${event}`);
+    onAsk?.(label, event);
     const reply = answers[label]?.[event] ?? NO_ANSWER;
     if (reply !== NO_ANSWER) await handlers.get("window-reply")?.({ payload: { request: body.request, from: label, reply } });
   }),
@@ -127,7 +130,7 @@ describe("tray Quit", () => {
     };
     const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === name)!;
 
-    beforeEach(() => { invoked.length = 0; asked.length = 0; destroyed.mockClear(); clean(); popouts = []; answers = {}; localStorage.clear(); });
+    beforeEach(() => { invoked.length = 0; asked.length = 0; destroyed.mockClear(); clean(); popouts = []; answers = {}; onAsk = null; localStorage.clear(); });
     afterEach(() => { vi.useRealTimers(); });
 
     it("asks when a pop-out holds unsaved Word edits, writes its drafts and quits", async () => {
@@ -187,6 +190,41 @@ describe("tray Quit", () => {
       expect(event.preventDefault).toHaveBeenCalled();
       expect(document.body.textContent).toContain("Quit with unsaved changes?");
       expect(document.body.textContent).toContain("A new text file that was never saved is lost.");
+      await stop();
+    });
+
+    // C01: a dirty PDF tab folds from the pop-out into the main window while the main window asks. The pop-out answers once the
+    // tab is gone and the main window has it, so the main window must read its own tabs after the answers.
+    const foldIn = () => {
+      onAsk = (label, event) => {
+        if (label !== "doc-1" || event !== "window-quit-probe") return;
+        useWorkspace.getState().openTab({ kind: "file", file: { notebook: "nb-1", path: "Contract.pdf" } });
+        const tab = useWorkspace.getState().panes[0].tabs[0];
+        useWorkspace.getState().setDirty(tab.id, true);
+      };
+      popouts = [{ label: "doc-1", title: "Contract - Hivemind" }];
+      answers = { "doc-1": { "window-quit-probe": probe(), "window-flush": [] } };
+    };
+
+    it("tray Quit warns about a dirty PDF that folded in from a pop-out while it asked", async () => {
+      foldIn();
+      const stop = await mount(<Host />);
+      await act(async () => { await handlers.get("quit-requested")!(); });
+      await idle();
+      expect(invoked).not.toContain("app_quit");
+      expect(document.body.textContent).toContain("Unsaved Word (.docx) or PDF edits");
+      await stop();
+    });
+
+    it("closing the main window warns about a dirty PDF that folded in from a pop-out while it asked", async () => {
+      foldIn();
+      const stop = await mount(<CloseHost />);
+      const event = { preventDefault: vi.fn() };
+      await act(async () => { await closeHandler!(event); });
+      await idle();
+      expect(event.preventDefault).toHaveBeenCalled();
+      expect(document.body.textContent).toContain("Unsaved Word (.docx) and PDF edits");
+      expect(destroyed).not.toHaveBeenCalled();
       await stop();
     });
 

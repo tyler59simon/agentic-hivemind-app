@@ -3,6 +3,7 @@
 import { answerWindows, askWindows, windowName, type WindowAnswer } from "../lib/windows";
 import { unsavedBinaryFiles, unsavedUntitled, useWorkspace, type Tab } from "../workspace/store";
 import { flushWindowDrafts } from "../documents/flush";
+import { whenNothingMoves } from "../lib/transfer";
 
 /** What a pop-out says to `window-quit-probe`. */
 export interface Probe { untitled: boolean; binary: boolean; dirty: boolean; tabs: Tab[] }
@@ -10,8 +11,10 @@ export interface Probe { untitled: boolean; binary: boolean; dirty: boolean; tab
 /** A tab that comes back after a restart: the kinds the workspace saves (see `partialize` in workspace/store.ts). */
 export const reopenable = (t: Tab) => t.kind === "note" || t.kind === "file";
 
-/** The probe this window gives: its own state. */
-export function probeSelf(): Probe {
+/** The probe this window gives: its own state, once the moves under way here have settled. A tab folding into the main window
+ *  is in this window's workspace until the main window has it, so an answer given mid-move could miss it on both sides. */
+export async function probeSelf(): Promise<Probe> {
+  await whenNothingMoves();
   const ws = useWorkspace.getState();
   return {
     untitled: unsavedUntitled(ws), binary: unsavedBinaryFiles(ws), dirty: Object.values(ws.dirty).some(Boolean),

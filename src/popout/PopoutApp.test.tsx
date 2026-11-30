@@ -169,6 +169,20 @@ describe("a pop-out window", () => {
     expect((reply.payload as { reply: { tabs: { id: string }[] } }).reply.tabs.map((t) => t.id)).toEqual(["a"]);
   });
 
+  // C01: a tab folding into the main window is still here until the main window has it, so the answer waits for the move.
+  it("answers the quit question only once a move under way has settled, and then without the tab that left", async () => {
+    await mount();
+    await act(async () => { useWorkspace.getState().insertTabs([page("a", "Contract.pdf")]); useWorkspace.getState().setDirty("a", true); });
+    useMoving.getState().set(["a"], true);
+    const probe = fake.listeners.find((l) => l.event === "window-quit-probe")!;
+    await act(async () => { void probe.handler({ payload: { request: "r1", from: "main" } }); });
+    await settle();
+    expect(fake.sent.filter((x) => x.event === "window-reply")).toEqual([]);
+    await act(async () => { useWorkspace.getState().takeTab("a"); useMoving.getState().set(["a"], false); });
+    await settle();
+    expect(fake.sent.find((x) => x.event === "window-reply")!.payload).toMatchObject({ request: "r1", reply: { binary: false, dirty: false } });
+  });
+
   it("closing folds its clean tabs back into the main window, then closes", async () => {
     await mount();
     await act(async () => { useWorkspace.getState().insertTabs([page("a", "Plan.md"), page("b", "B.md")]); });
