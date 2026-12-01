@@ -12,6 +12,7 @@ import { useMaintenanceEnabled, useProjectsEnabled, useSystemsEnabled, useWikiEn
 import { copyDiagnostics, openLogsFolder, reportProblem } from "../../lib/diagnostics";
 import { useAboutDialog } from "../help/AboutDialog";
 import { addBookmark, useBookmarked } from "../../lib/bookmarks";
+import { turnOffSnippets } from "../../lib/snippets";
 import { isPopout } from "../../lib/windows";
 import { useWorkspaceDialog } from "../workspaces/WorkspaceDialogs";
 import { domains, list } from "../../lib/lm";
@@ -186,6 +187,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       ...power,
       ...marks,
       ...named,
+      { key: "snippets-off", label: "Turn off CSS snippets", run: () => { close(); turnOffSnippets(); } },
       { key: "home", label: "Home", run: page({ page: "home" }) },
       { key: "notes", label: "Notes", section: "notes" as Page, run: page({ page: "notes" }) },
       { key: "new-page", label: "New page", detail: `${format("note.new")} on Notes`, section: "notes" as Page, run: () => { close(); void newPageHere(client); } },

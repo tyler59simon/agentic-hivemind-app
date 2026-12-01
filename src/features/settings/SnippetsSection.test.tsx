@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Settings > Appearance, CSS snippets (DOCOS-1H D): the files are listed with a switch each, and a switch calls appearance_set.
+// Settings > Appearance, CSS snippets (DOCOS-1H D): the files are listed with a switch each, and a switch asks Rust to change that one name.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,10 +46,31 @@ describe("the CSS snippets block", () => {
     const box = boxes[1].querySelector("input")!;
     expect(box.checked).toBe(false);
     await act(async () => box.click());
-    expect(invoke).toHaveBeenCalledWith("appearance_set", { key: "css_snippets", value: ["b.css"] });
-    expect(box.checked).toBe(true);
-    await act(async () => box.click());
-    expect(invoke).toHaveBeenCalledWith("appearance_set", { key: "css_snippets", value: [] });
+    expect(invoke).toHaveBeenCalledWith("snippet_set_enabled", { name: "b.css", on: true });
+  });
+
+  it("shows only the newest list when requests overlap, and none after it is gone", async () => {   // D12
+    list.files = [];
+    const waiting: ((v: typeof list.files) => void)[] = [];
+    invoke.mockImplementation(async (cmd: string) => (cmd === "snippets_list" ? new Promise<typeof list.files>((r) => waiting.push(r)) : null) as never);
+    await render();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(waiting).toHaveLength(2);
+    await act(async () => { waiting[1]([{ name: "new.css", size: 1, modified: 0 }]); });
+    await act(async () => { waiting[0]([{ name: "old.css", size: 1, modified: 0 }]); });
+    expect(el.textContent).toContain("new.css");
+    expect(el.textContent).not.toContain("old.css");
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await act(async () => root!.unmount());
+    root = null;
+    await act(async () => { waiting[2]([]); });   // no state update on an unmounted block
+    invoke.mockImplementation(async (cmd: string) => (cmd === "snippets_list" ? list.files : cmd === "snippet_read" ? "p{}" : null) as never);
+  });
+
+  it("points to the tray and the palette as the way out of a snippet that hides the page", async () => {   // D02
+    list.files = [];
+    await render();
+    expect(el.textContent).toContain("Turn off CSS snippets");
   });
 
   it("reads the list again on Reload and opens the folder through Rust", async () => {

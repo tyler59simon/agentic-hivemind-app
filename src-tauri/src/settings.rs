@@ -211,9 +211,9 @@ impl Settings {
         self.density.as_deref().filter(|v| valid_density(v))
     }
 
-    /// The enabled snippet file names; names that are not plain `.css` file names are dropped.
+    /// The enabled snippet file names: valid names only, each once, the first 100.
     pub fn css_snippets(&self) -> Option<Vec<String>> {
-        self.css_snippets.as_ref().map(|names| names.iter().filter(|n| crate::snippets::valid_name(n)).cloned().collect())
+        self.css_snippets.as_ref().map(|names| crate::snippets::normalize(names))
     }
 
     /// The daily cap for the reviewer and the executive calls; zero turns them off.
@@ -482,6 +482,15 @@ mod tests {
         // A name that is not a plain snippet file name is dropped on read.
         assert_eq!(load(&path).css_snippets(), Some(vec!["a.css".to_string()]));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_saved_snippet_list_is_normalized_on_read() {   // D04
+        let names: Vec<String> = ["a.css", "a.css", "NUL.css", "../b.css", "c.css"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(Settings { css_snippets: Some(names), ..Default::default() }.css_snippets(), Some(vec!["a.css".to_string(), "c.css".to_string()]));
+        let many: Vec<String> = (0..150).map(|i| format!("s{i:03}.css")).collect();
+        let kept = Settings { css_snippets: Some(many), ..Default::default() }.css_snippets().unwrap();
+        assert_eq!((kept.len(), kept[0].as_str()), (100, "s000.css"));
     }
 
     #[test]

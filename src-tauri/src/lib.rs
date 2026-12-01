@@ -1449,6 +1449,18 @@ fn appearance_set(app: AppHandle, state: State<'_, AppState>, key: String, value
     appearance::set_value(&app, &state.settings_path, &key, &value, false).map(|_| ())
 }
 
+/// Switch one CSS snippet on or off and tell every window with `appearance` (the lock makes quick changes add up).
+#[tauri::command]
+fn snippet_set_enabled(app: AppHandle, state: State<'_, AppState>, name: String, on: bool) -> Result<(), String> {
+    appearance::set_snippet(&app, &state.settings_path, &name, on)
+}
+
+/// Switch every CSS snippet off (the palette's "Turn off CSS snippets"; the tray item does the same).
+#[tauri::command]
+fn snippets_turn_off(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    appearance::snippets_off(&app, &state.settings_path)
+}
+
 /// Like `appearance_set`, but only when the key has no value yet: a window moving its old localStorage copy into the settings
 /// file uses it, so two windows or a late move never replace a choice. Returns whether it wrote.
 #[tauri::command]
@@ -2192,7 +2204,7 @@ pub fn run() {
             exec_session_capture,
             exec_export,
             diagnostics::app_info, diagnostics::diagnostics, diagnostics::open_logs_folder, diagnostics::open_issue_page, diagnostics::log_client,
-            lm, connect, bridge_restart, git_activity, system_architecture, system_diagram, system_diagram_source, get_settings, save_settings, ui_zoom, ui_zoom_set, appearance_get, appearance_set, appearance_init, shortcuts_get, shortcuts_set, shortcuts_reset, capture_status, show_main, app_quit, quit_ack, term_seen, notify_tray, draft_put, draft_get, draft_delete, draft_list,
+            lm, connect, bridge_restart, git_activity, system_architecture, system_diagram, system_diagram_source, get_settings, save_settings, ui_zoom, ui_zoom_set, appearance_get, appearance_set, snippet_set_enabled, snippets_turn_off, appearance_init, shortcuts_get, shortcuts_set, shortcuts_reset, capture_status, show_main, app_quit, quit_ack, term_seen, notify_tray, draft_put, draft_get, draft_delete, draft_list,
             agent_available, agent_roles, learning_status, learning_review, skills_list, skill_proposals, skill_decide, skill_action, skill_version, skill_history,
             skills_upkeep, skill_from_note, skills_sync, skill_link, skill_unlink, skill_resolve, uninstall_skills, uninstall_remove_skills,
             automation_list, automation_put, automation_delete, automation_spend, automation_act, architecture_drift, architecture_rules_set, agent_start, agent_send, agent_answer, agent_interrupt, agent_end, agent_files, agent_set_policy, agent_rename, agent_remove_worktree, uninstall_inventory, uninstall_remove_worktree, uninstall_delete_branch, repo_branches,

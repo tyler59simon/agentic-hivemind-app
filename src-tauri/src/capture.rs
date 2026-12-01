@@ -135,7 +135,9 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
     let capture = MenuItem::with_id(app, "capture", "Quick capture", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Show Hivemind", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Hivemind", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&capture, &show, &quit])?;
+    // The way out of a CSS snippet that hides the app, including Settings (DOCOS-1H D).
+    let snippets_off = MenuItem::with_id(app, "snippets-off", "Turn off CSS snippets", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&capture, &show, &snippets_off, &quit])?;
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("Hivemind")
         .menu(&menu)
@@ -143,6 +145,10 @@ pub fn tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "capture" => { let _ = show_capture(app); }
             "show" => show_main(app),
+            "snippets-off" => {
+                let path = app.state::<crate::AppState>().settings_path.clone();
+                if let Err(e) = crate::appearance::snippets_off(app, &path) { log::warn!("turn off CSS snippets: {e}"); }
+            }
             "quit" => request_quit(app),
             _ => {}
         })

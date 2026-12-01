@@ -70,6 +70,38 @@ fn snippet_names(value: &serde_json::Value) -> Option<Vec<String>> {
     (names.len() <= crate::snippets::MAX_FILES && unique.len() == names.len()).then_some(names)
 }
 
+/// Switch one snippet on or off in the saved list (added at the end; a name already on stays where it is).
+fn toggle_snippet(saved: &mut settings::Settings, name: &str, on: bool) -> Result<(), String> {
+    if !crate::snippets::valid_name(name) {
+        return Err(format!("{name} is not a snippet file name"));
+    }
+    let mut names = saved.css_snippets().unwrap_or_default();
+    names.retain(|n| n != name);
+    if on {
+        if names.len() >= crate::snippets::MAX_FILES {
+            return Err(format!("At most {} snippets can be on", crate::snippets::MAX_FILES));
+        }
+        names.push(name.to_string());
+    }
+    saved.css_snippets = Some(names);
+    Ok(())
+}
+
+/// Switch one snippet on or off inside the settings lock, so quick changes in several windows cannot lose one, and tell every
+/// window with `appearance`.
+pub fn set_snippet<R: Runtime>(app: &AppHandle<R>, settings_path: &Path, name: &str, on: bool) -> Result<(), String> {
+    let now = settings::update(settings_path, |saved| { toggle_snippet(saved, name, on)?; Ok(get(saved)) })?;
+    let _ = app.emit("appearance", now);
+    Ok(())
+}
+
+/// Switch every snippet off, saved and shown in every window: the way out of a snippet that hides the Settings page.
+pub fn snippets_off<R: Runtime>(app: &AppHandle<R>, settings_path: &Path) -> Result<(), String> {
+    let now = settings::update(settings_path, |saved| { saved.css_snippets = Some(Vec::new()); Ok(get(saved)) })?;
+    let _ = app.emit("appearance", now);
+    Ok(())
+}
+
 /// Set one appearance value after checking it. A new key is a new arm here, a validator in settings.rs and a field in `Appearance`.
 pub fn change(saved: &mut settings::Settings, key: &str, value: &serde_json::Value) -> Result<(), String> {
     let text = |ok: fn(&str) -> bool| value.as_str().filter(|v| ok(v)).map(String::from).ok_or_else(|| format!("{key}: {value} is not a known value"));
@@ -215,6 +247,35 @@ mod tests {
         }
         assert_eq!(saved, before);
         assert!(write(&mut saved, "css_snippets", &json!(["x.css"]), true).unwrap().is_none());
+    }
+
+    #[test]
+    fn toggling_one_snippet_changes_only_that_name() {   // D03
+        let mut saved = settings::Settings::default();
+        toggle_snippet(&mut saved, "a.css", true).unwrap();
+        toggle_snippet(&mut saved, "b.css", true).unwrap();
+        toggle_snippet(&mut saved, "a.css", true).unwrap();
+        assert_eq!(saved.css_snippets(), Some(vec!["b.css".to_string(), "a.css".to_string()]));
+        toggle_snippet(&mut saved, "b.css", false).unwrap();
+        toggle_snippet(&mut saved, "zzz.css", false).unwrap();
+        assert_eq!(saved.css_snippets(), Some(vec!["a.css".to_string()]));
+        let before = saved.clone();
+        for name in ["../a.css", "a.txt", "NUL.css"] {
+            assert!(toggle_snippet(&mut saved, name, true).is_err(), "{name}");
+        }
+        assert_eq!(saved, before);
+    }
+
+    #[test]
+    fn a_toggle_keeps_the_names_a_stale_list_would_have_lost() {   // D03
+        let dir = std::env::temp_dir().join(format!("hivemind-snippet-toggle-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        // Two windows each switch a different snippet on; each change is made on what the file holds then.
+        for name in ["a.css", "b.css"] {
+            settings::update(&path, |saved| toggle_snippet(saved, name, true)).unwrap();
+        }
+        assert_eq!(settings::load(&path).css_snippets(), Some(vec!["a.css".to_string(), "b.css".to_string()]));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

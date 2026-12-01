@@ -3,6 +3,7 @@
 //! `css_snippets` appearance setting.
 use crate::blocking;
 use serde::Serialize;
+use std::io::Read;
 use std::path::Path;
 use tauri::{AppHandle, Manager};
 
@@ -19,10 +20,22 @@ pub struct Snippet {
     pub modified: u64,
 }
 
-/// Whether `name` is a plain file name ending in `.css`: no separators, no `..`, not hidden.
+/// Whether `name` is a plain file name ending in `.css`: no separators, no `..`, not hidden, and not a name Windows reserves
+/// for a device (`NUL.css`).
 pub fn valid_name(name: &str) -> bool {
     name.len() > ".css".len() && name.len() <= 200 && name.ends_with(".css") && !name.starts_with('.')
-        && !name.contains(['/', '\\', ':', '\0']) && !name.contains("..")
+        && !name.contains(['/', '\\', ':', '\0']) && !name.contains("..") && crate::files::contain::check_part(name).is_ok()
+}
+
+/// A saved list as it is used: valid names only, each once, the first `MAX_FILES` kept. The setter accepts the same lists.
+pub fn normalize(names: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for name in names {
+        if kept.len() < MAX_FILES && valid_name(name) && !kept.contains(name) {
+            kept.push(name.clone());
+        }
+    }
+    kept
 }
 
 /// The snippet files in `dir`, by name; the folder is made when it is missing. Only the first `MAX_FILES` are listed.
@@ -32,7 +45,7 @@ pub fn list(dir: &Path) -> Result<Vec<Snippet>, String> {
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         let Some(name) = entry.file_name().to_str().map(String::from) else { continue };
-        if !meta.is_file() || !valid_name(&name) {
+        if meta.file_type().is_symlink() || !meta.is_file() || !valid_name(&name) {
             continue;
         }
         let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
@@ -49,14 +62,24 @@ pub fn read(dir: &Path, name: &str) -> Result<String, String> {
         return Err(format!("{name} is not a snippet file name"));
     }
     let path = dir.join(name);
-    let meta = std::fs::metadata(&path).map_err(|e| format!("Could not read {name}: {e}"))?;
+    // A link (or junction) in the folder could point anywhere, so it is refused, and the file must really sit in the folder.
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("Could not read {name}: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{name} is a link, which snippets do not follow"));
+    }
     if !meta.is_file() {
         return Err(format!("{name} is not a file"));
+    }
+    let inside = path.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf)).zip(dir.canonicalize().ok()).is_some_and(|(parent, root)| parent == root);
+    if !inside {
+        return Err(format!("{name} is not inside the snippets folder"));
     }
     if meta.len() > MAX_BYTES {
         return Err(format!("{name} is larger than {} KB", MAX_BYTES / 1024));
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read {name}: {e}"))?;
+    // Read one byte past the cap, so a file that grew since the check is still refused without being read whole.
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path).and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| format!("Could not read {name}: {e}"))?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("{name} is larger than {} KB", MAX_BYTES / 1024));
     }
@@ -104,6 +127,47 @@ mod tests {
         for bad in ["", ".css", "a.txt", "a.CSS.bak", "../a.css", "a/b.css", "a\\b.css", ".hidden.css", "a..b.css", "c:a.css", "a\0.css"] {
             assert!(!valid_name(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn windows_device_names_are_refused() {   // D10
+        for bad in ["NUL.css", "con.css", "COM1.css", "Lpt9.css", "aux.css"] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+        assert!(valid_name("console.css") && valid_name("com10.css"));
+    }
+
+    #[test]
+    fn normalize_keeps_valid_names_once_up_to_the_cap() {   // D04
+        let names: Vec<String> = ["a.css", "../x.css", "a.css", "NUL.css", "b.css"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(normalize(&names), vec!["a.css".to_string(), "b.css".to_string()]);
+        let many: Vec<String> = (0..MAX_FILES + 20).map(|i| format!("s{i:03}.css")).collect();
+        let kept = normalize(&many);
+        assert_eq!((kept.len(), kept[0].as_str(), kept[MAX_FILES - 1].as_str()), (MAX_FILES, "s000.css", "s099.css"));
+    }
+
+    /// Make a file link if this account may; None when it may not (Windows needs developer mode or admin).
+    fn link(target: &Path, at: &Path) -> Option<()> {
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(target, at);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, at);
+        made.ok()
+    }
+
+    #[test]
+    fn a_link_is_neither_listed_nor_read() {   // D01
+        let dir = temp("link");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("snippets")).unwrap();
+        std::fs::write(dir.join("secret.css"), "p{}").unwrap();
+        if link(&dir.join("secret.css"), &dir.join("snippets").join("l.css")).is_none() {
+            eprintln!("symlinks are not allowed here; skipped");
+        } else {
+            assert!(list(&dir.join("snippets")).unwrap().is_empty());
+            assert!(read(&dir.join("snippets"), "l.css").unwrap_err().contains("link"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
