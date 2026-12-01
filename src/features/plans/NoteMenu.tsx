@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
+import { useBookmarked } from "../../lib/bookmarks";
 import { useRestoreEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { archiveNote, deleteNote, domainOf, reopenNote, resolveNote, restoreNote, supersedeNote, type NoteRow, type Receipt } from "../../lib/lm";
@@ -18,6 +19,7 @@ import { noteQuery } from "../viewer/NoteView";
 import { MergeComposer } from "./MergeComposer";
 import { NotePicker } from "./NotePicker";
 import { SeenDialog, type Seen } from "./DirectDialog";
+import { toggleBookmark } from "../notes/bookmarkActions";
 
 /** Lifecycle actions for a note: direct, journaled writes, each confirmed in a dialog and undoable from the toast or Activity. */
 export function NoteMenu({ refId, paper }: { refId: string; paper?: { white: boolean; flip: () => void } }) {
@@ -27,6 +29,8 @@ export function NoteMenu({ refId, paper }: { refId: string; paper?: { white: boo
   const client = useQueryClient();
   const types = useNoteTypes();
   const [dialog, setDialog] = useState<ReactNode>(null);
+  const mark = { kind: "note" as const, title: note.data?.title ?? refId, ref: refId };
+  const marked = useBookmarked(mark);
   // The note as the page shows it now, for the supersede dialog the picker opens.
   const shown = useRef(note.data);
   shown.current = note.data;
@@ -78,6 +82,7 @@ export function NoteMenu({ refId, paper }: { refId: string; paper?: { white: boo
     } },
     { label: paper?.white ? "Theme background" : "White background", show: !!paper, act: () => { paper?.flip(); } },
     { label: "Export PDF…", show: pdfOn, act: () => openPdfDialog({ template: "notes", domain: n.domain, refs: [refId] }) },
+    { label: marked ? "Remove bookmark" : "Bookmark", show: true, act: () => void toggleBookmark(client, mark, marked) },
     { label: "Copy reference", show: true, act: () => { navigator.clipboard.writeText(refId).then(() => toast(`Copied ${refId}`)); } },
     { label: "Delete…", show: true, danger: true, act: () => confirm("Delete", deleteNote, (title) => ({ title: `Delete “${title}”`, done: `Deleted “${title}”.`,
       intro: <p>The note file is removed.</p> }), { danger: true, onApplied: () => closeTabsOf(refId) }) },

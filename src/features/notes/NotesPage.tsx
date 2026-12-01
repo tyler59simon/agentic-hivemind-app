@@ -25,6 +25,7 @@ import { newPageHere, openPage } from "./actions";
 import { NewFromTemplate } from "./DailyViews";
 import { ImportDialog } from "../import/ImportDialog";
 import { NotebookSettings } from "./NotebookSettings";
+import { BookmarksSection } from "./Bookmarks";
 import { MemoryTree, useMemoryTree } from "./MemoryTree";
 import { NotebookTree } from "./NotebookTree";
 import { PageEdits } from "./PageEdits";
@@ -123,6 +124,7 @@ export function NotesPage() {
           <button type="button" className={`link-row${route.page === "notes" && route.view === "people" ? " on" : ""}`} onClick={() => go({ page: "notes", view: "people" })}><Users size="1em" aria-hidden /> People</button>
           {docsOn && (pendingEdits > 0 || !!edits.error) && <button type="button" className={`link-row${route.page === "notes" && route.view === "edits" ? " on" : ""}`} onClick={() => openPageEdits()}><FilePen size="1em" aria-hidden /> Agent edits <span className="nav-count">{pendingEdits}</span></button>}
         </div>
+        <BookmarksSection />
         <MemoryTree tree={memory} />
         {notebooks.isLoading && <p className="muted small pad" role="status">Loading notebooks…</p>}
         {notebooks.error && <p className="error small pad">{classify(notebooks.error).message}</p>}

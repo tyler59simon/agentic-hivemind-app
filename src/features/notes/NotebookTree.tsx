@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, ChevronDown, ChevronRight, Ellipsis, File, FileText, Folder, FolderPlus, GitBranch, Image as ImageIcon, Inbox, LayoutPanelTop, Plus, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { clean, sameBookmark, useTreeReveal, type Bookmark } from "../../lib/bookmarks";
 import { classify } from "../../lib/errors";
 import { fileManager } from "../../lib/platform";
 import { treeQuery } from "../../documents/io";
@@ -11,6 +12,7 @@ import { toast } from "../../ui/toast";
 import { activeTab, useWorkspace } from "../../workspace/store";
 import { dropOnBoard } from "../canvas/treeDrop";
 import { convertToRich, movePath, newCanvas, newDocx, newDrawio, newMermaid, newPage, newPdf, newRichPage, newSection, newSvg, openPage, renamed, trashPath } from "./actions";
+import { toggleBookmark } from "./bookmarkActions";
 import { openToday } from "./dailyActions";
 import { useTemplateIntent } from "./DailyViews";
 import { useImportIntent } from "../import/ImportDialog";
@@ -119,6 +121,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
     return map;
   }, [nodes]);
   const rows = visibleRows(nodes, open);
+  const marks = useMemo(() => clean(meta.data?.bookmarks), [meta.data]);
   const tabbable = rows.find((r) => r.node.path === focusPath)?.node.path ?? rows.find((r) => r.node.path === current)?.node.path ?? rows[0]?.node.path;
   const rowEl = (path: string) => [...(treeBox.current?.querySelectorAll<HTMLElement>("[role=treeitem]") ?? [])].find((el) => el.dataset.treePath === path) ?? null;
   const focusRow = (path: string) => { setFocusPath(path); requestAnimationFrame(() => { const el = rowEl(path); el?.focus(); el?.scrollIntoView({ block: "nearest" }); }); };
@@ -138,6 +141,16 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
     if (!need.length) return;
     setOpen((was) => { const next = new Set([...was, ...need]); saveOpen(notebook.id, next); return next; });
   }, [current]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A bookmark of a folder asks the tree to show it.
+  const reveal = useTreeReveal((s) => (s.target?.notebook === notebook.id ? s.target : null));
+  useEffect(() => {
+    if (!reveal) return;
+    setCollapsed(false);
+    setOpen((was) => { const next = new Set([...was, ...ancestors(reveal.path), low(reveal.path)]); saveOpen(notebook.id, next); return next; });
+    focusRow(reveal.path);
+    useTreeReveal.setState({ target: null });
+  }, [reveal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const drop = (from: string, target: Node | null) => {
     const to = dropTarget(from, target);
@@ -334,6 +347,11 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
                 {n.kind === "dir" && item("Import from OneNote here…", () => useImportIntent.getState().open(notebook.id, n.path))}
                 {n.kind === "dir" && item("New section here", () => { toggle(n.path, true); setNaming({ folder: n.path, value: "" }); })}
                 {n.kind === "dir" && item("Find in files…", () => openFindInFiles({ notebook: notebook.id, sub: n.path }))}
+                {(() => {
+                  const mark: Bookmark = { kind: n.kind === "dir" ? "folder" : "file", title: label(n), notebook: notebook.id, path: n.path };
+                  const has = marks.some((x) => sameBookmark(x, mark));
+                  return item(has ? "Remove bookmark" : "Bookmark", () => void toggleBookmark(client, mark, has));
+                })()}
                 {item("Rename", () => setRenaming({ path: n.path, value: label(n) }))}
                 {item("Move to…", () => moveTo(n))}
                 {n.kind === "other" && item("Open with default app", () => revealFile(notebook.id, n.path, true).catch(fail))}

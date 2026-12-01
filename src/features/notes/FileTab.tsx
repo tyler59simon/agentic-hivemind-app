@@ -5,6 +5,7 @@ import { convertToUtf8, discardKept, edit, isArriving, isDeleting, keyOf, open, 
 import { isUnsaved, mergeable, type DocState } from "../../documents/session";
 import { viewerOf } from "../../documents/viewer";
 import { isZoomableTab, useShownZoom } from "../../lib/docZoom";
+import { useBookmarked } from "../../lib/bookmarks";
 import { classify } from "../../lib/errors";
 import { baseName, fileManager, joinPath, parentFolder } from "../../lib/platform";
 import { treeQuery } from "../../documents/io";
@@ -29,6 +30,7 @@ import { FileHistory } from "../history/FileHistory";
 import { PageMergeDialog } from "../editor/MergeDialog";
 import { useFollowLink } from "../links/follow";
 import { linkStyleOf, linkTo } from "../links/linkStyle";
+import { bookmarkOfTab, toggleBookmark } from "./bookmarkActions";
 import { convertToRich, movePath, openPage, renamed, saveBothVersions, saveCopy, trashPath } from "./actions";
 import { DeleteConfirm } from "./DeleteConfirm";
 import { forgetRecent } from "./opening";
@@ -300,6 +302,8 @@ function TextFileTab({ tab }: { tab: Tab }) {
   const [drawioIssue, setDrawioIssue] = useState<string | null>(null);
   const loose = isLoose(ref);
   const full = useLoosePath(ref);
+  const mark = bookmarkOfTab(tab);
+  const marked = useBookmarked(mark);
   // Pictures load from the notebook's root (a page's folder inside it) or a loose file's folder.
   // Every mount asks again, and nothing is kept once the page closes: a grant withdrawn meanwhile gets a new id (Codex
   // review of 52051c8, A3, and its re-review: the app's 30-second staleTime would otherwise reuse the old one).
@@ -432,6 +436,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
                 return (
                   <>
                     {editable && item("Open in the editor", () => updateTab(tab.id, { mode: markdown ? "live" : "source" }))}
+                    {mark && item(marked ? "Remove bookmark" : "Bookmark", () => void toggleBookmark(client, mark, marked))}
                     {item(`Show in ${fileManager()}`, () => revealFile(ref.notebook, ref.path).catch((e) => toast(classify(e).message, "error")))}
                     {item("Open with default app", () => revealFile(ref.notebook, ref.path, true).catch((e) => toast(classify(e).message, "error")))}
                     {item("Copy path", () => {
@@ -497,6 +502,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
               const paper = item(white ? "Theme background" : "White background", () => updateTab(tab.id, { paper: !white }));
               return (
                 <>
+                  {mark && item(marked ? "Remove bookmark" : "Bookmark", () => void toggleBookmark(client, mark, marked))}
                   {item(`Show in ${fileManager()}`, () => revealFile(ref.notebook, ref.path).catch((e) => toast(classify(e).message, "error")))}
                   {item("Open with default app", () => revealFile(ref.notebook, ref.path, true).catch((e) => toast(classify(e).message, "error")))}
                   {item("Copy path", () => {

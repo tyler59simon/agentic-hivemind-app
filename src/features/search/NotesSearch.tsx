@@ -1,9 +1,10 @@
 // One search box on every page with grouped results (NS-4A, CON-11): Memory notes first, then This notebook, Other
 // notebooks / Notebooks. Supports project scoping, status/type filters for memory notes,
 // page filters, semantic Meaning toggle, and keyboard navigation (arrows, Enter, Ctrl+Enter, Escape).
-import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Bookmark, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useBookmarked } from "../../lib/bookmarks";
 import { useConnection, useProjectsEnabled } from "../../lib/connection";
 import { domains, list, search, taxonomy } from "../../lib/lm";
 import { notebooksQuery } from "../../lib/notebooks";
@@ -13,6 +14,7 @@ import { isLoose } from "../../lib/opens";
 import { useApp } from "../../store";
 import { activeTab, useWorkspace } from "../../workspace/store";
 import { openPage } from "../notes/actions";
+import { searchBookmark, toggleBookmark } from "../notes/bookmarkActions";
 import { projectsQuery, useCurrentProject } from "../projects/useProject";
 import { SemanticHint } from "./SemanticHint";
 import { buildGroups, flatRows, MODIFIED, moveActive, type ResultRow } from "./groups";
@@ -120,6 +122,19 @@ function Filters({ notebooks, projectName }: { notebooks: { id: string; title: s
       </select>
       {filtered(filters) && <button type="button" className="ghost" onClick={() => set(NO_FILTERS)}>Clear filters</button>}
     </div>
+  );
+}
+
+/** Bookmarks the words in the box (DOCOS-1H B); a bookmarked search opens the box with them. */
+function BookmarkSearch({ query }: { query: string }) {
+  const client = useQueryClient();
+  const mark = query.trim() ? searchBookmark(query) : null;
+  const marked = useBookmarked(mark);
+  if (!mark) return null;
+  return (
+    <button type="button" className="ghost" aria-pressed={marked} onClick={() => void toggleBookmark(client, mark, marked)}>
+      <Bookmark size="1em" aria-hidden />{marked ? "Remove search bookmark" : "Bookmark this search"}
+    </button>
   );
 }
 
@@ -247,6 +262,7 @@ export function NotesSearchBox({ inputRef }: { inputRef: RefObject<HTMLInputElem
       {open && (
         <div className="search-panel" id="notes-search-results" onMouseDown={(e) => { if (!(e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement)) e.preventDefault(); }}>
           <Filters notebooks={notebooks.data ?? []} projectName={project?.name} />
+          <BookmarkSearch query={query} />
           {scanning && <p className="muted small pad">Still indexing, so some pages may be missing.</p>}
           {meaning && <SemanticHint state={how ?? "off"} />}
           {!asked && <p className="muted small pad">Type to search memory notes and notebook pages, or pick a filter.</p>}

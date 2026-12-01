@@ -1,6 +1,6 @@
 # DOCOS-1H: Obsidian parity
 
-Read [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. This document covers five features Obsidian users expect: block transclusion, bookmarks, named workspaces, CSS snippets and Bases. It holds the decisions, what each stage ships and what stays out. Stage A is built; B to E are planned.
+Read [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. This document covers five features Obsidian users expect: block transclusion, bookmarks, named workspaces, CSS snippets and Bases. It holds the decisions, what each stage ships and what stays out. Stages A and B are built; C to E are planned.
 
 ## Decisions
 
@@ -23,9 +23,19 @@ The user decided these on 2026-12-01.
 - **Refresh:** `watchPage` in `src/documents/watch.ts` calls back, after a 300 ms pause, when the page's unsaved text changes in the documents store or when `files-changed` names the page or a folder holding it. `RichContext.watchEmbed` resolves an embed's target and uses it. A Live embed asks the editor to redraw with `richRefresh`; a Reading embed reads the page again. Each embed holds one subscription and drops it when it is removed. A page that embeds itself is not watched. The recursion guard is unchanged: an embed inside an embed shows as a link.
 - **Completion:** after `[[Page#` the editor offers that page's headings, and after `[[Page#^` its block ids. It reads the page the way an embed does. No index changed.
 
-### B. Bookmarks (planned)
+### B. Bookmarks (built)
 
-A bookmarks section in the sidebar for notebook pages, folders, memory notes, memory searches and loose files, stored as decided above.
+A Bookmarks section in the Notes sidebar, between the Tasks/Views/Tags rows and the memory tree. It looks like a notebook section, collapses, and is hidden while there are no bookmarks.
+
+- **Kinds:** `file`, `folder`, `heading`, `block`, `search` and `note`. A bookmark is `{ kind, title, notebook?, path?, sub?, query?, ref? }` (`src/lib/bookmarks.ts`): `sub` is the heading text or the block id, `query` the search words and `ref` a memory note (`domain:id`). Two bookmarks are the same when everything but the title matches, so adding twice keeps one.
+- **Where they live:** items of a notebook go in that notebook's sidecar under `bookmarks` (`.hivemind/notebook.json`), so they travel with the folder. Memory notes, searches and loose files go in `app_data/bookmarks.json`, `{ "version": 1, "items": [...] }`, written atomically and capped at 1 MB (`src-tauri/src/bookmarks.rs`, commands `bookmarks_get` and `bookmarks_set`). An unreadable file reads as an empty list and is left alone until the next explicit save, as the recent files list does. Settings stay out of `settings.json`, which drops keys it does not know.
+- **Loose files:** the brief named an absolute path. The webview never holds one, so a loose file is bookmarked by its recent-list grant (`notebook: "@<grant>"`, `path` the file name). If the grant leaves the recent list the row shows as missing.
+- **Order:** the list is the app's bookmarks first, then each notebook's in the order the notebooks are listed. Move up and Move down act inside one store, so the first row of a group cannot move up and the last cannot move down. There is no dragging (WCAG 2.5.7).
+- **Rows:** click opens the target (a file or note tab; a heading or block opens the page and puts the cursor on it when the heading or `^id` is still there; a folder is expanded and focused in its tree; a search fills the search box). Ctrl or Cmd click and the menu's Open in split open beside the current tab. The menu also has Rename bookmark (title only), Move up, Move down and Remove bookmark.
+- **Missing:** a file or folder that is not in the notebook's tree (or a loose file that is not in the recent list) shows dimmed with a "missing" badge. Clicking it explains; the menu still removes it. A heading or block counts as present while its page is. Nothing is checked while a tree is still loading or was cut short. Trashing a page leaves its bookmark, which then shows as missing.
+- **Renames:** `movePath` rewrites the paths of the notebook's bookmarks after a rename or move through Hivemind, including everything inside a renamed folder. Changes made outside Hivemind are not tracked.
+- **Entry points:** Bookmark or Remove bookmark in the file tab's Page actions menu, the notebook tree's context menu (files and folders) and the memory note's Note actions menu; Bookmark this search in the search panel; palette commands Bookmark current tab, Show bookmarks, and Bookmark heading or block at cursor (a Markdown file in an editor; it takes the `^id` ending the paragraph or list item under the cursor, else the heading above it). The Word, PDF and drawing tabs have their own headers and no bookmark item; use the tree menu or the palette for them.
+- **Not done:** renaming a heading or block id does not update its bookmark (the page still opens, without moving the cursor).
 
 ### C. Named workspaces (planned)
 

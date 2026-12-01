@@ -5,6 +5,7 @@ mod automations;
 mod architecture;
 mod archsuite;
 mod bigfile;
+mod bookmarks;
 mod bridge;
 mod capture;
 mod conductor;
@@ -97,6 +98,8 @@ struct AppState {
     open_queue: Arc<opens::OpenQueue>,
     /// Loose files the user opened, newest first (`open-files.json`).
     grants: opens::Grants,
+    /// Bookmarks of memory notes, searches and loose files (`bookmarks.json`).
+    bookmarks: bookmarks::Bookmarks,
     /// Folders pages may load pictures from (`hmfile`).
     assets: assets::AssetGrants,
     /// Folders dropped on the window, by token, for "Add as a notebook".
@@ -2094,6 +2097,7 @@ pub fn run() {
                 store_root: Mutex::new(None),
                 open_queue: state_queue.clone(),
                 grants: opens::Grants::new(app.path().app_data_dir()?.join("open-files.json")),
+                bookmarks: bookmarks::Bookmarks::new(app.path().app_data_dir()?.join("bookmarks.json")),
                 assets: assets::AssetGrants::default(),
                 dropped_folders: Mutex::new(Vec::new()),
                 dropped_files: opens::DroppedFiles::default(),
@@ -2191,7 +2195,7 @@ pub fn run() {
             studio::notebooks_list, studio::notebook_add, studio::notebook_remove, studio::notebook_rename, studio::notebook_tree, studio::notebook_meta_get,
             studio::notebook_meta_set, studio::notebook_append, studio::obsidian_setting, studio::notebook_vault_info, studio::file_read, studio::file_reopen, studio::file_save, studio::file_create, studio::file_mkdir, studio::file_rename, studio::file_delete,
             studio::file_reveal, studio::asset_base, studio::notebook_add_dropped, studio::file_attach_bytes, studio::file_attach_dropped, opens::open_dropped, opens::claim_drop, opens::unclaimed_drops, studio::notebook_reach_record, lm_body, opens::open_dialog, opens::open_pending, opens::open_recent,
-            opens::open_forget, opens::file_save_as, opens::file_save_bytes_as, opens::page_export_pdf, opens::page_print, bigfile::bigfile_open, bigfile::bigfile_lines, bigfile::bigfile_search, bigfile::bigfile_bytes, bigfile::bigfile_find_bytes, bigfile::bigfile_close, replace::replace_preview, replace::replace_apply, replace::replace_undo, history::history_list, history::history_read, history::history_pin, history::history_snapshot, history::git_file_log, history::git_file_commit,
+            bookmarks::bookmarks_get, bookmarks::bookmarks_set, opens::open_forget, opens::file_save_as, opens::file_save_bytes_as, opens::page_export_pdf, opens::page_print, bigfile::bigfile_open, bigfile::bigfile_lines, bigfile::bigfile_search, bigfile::bigfile_bytes, bigfile::bigfile_find_bytes, bigfile::bigfile_close, replace::replace_preview, replace::replace_apply, replace::replace_undo, history::history_list, history::history_read, history::history_pin, history::history_snapshot, history::git_file_log, history::git_file_commit,
             notes_index::commands::index_search, notes_index::commands::index_links, notes_index::commands::index_incoming, notes_index::commands::index_pages,
             notes_index::commands::index_tags, notes_index::commands::index_graph, notes_index::commands::index_tasks, notes_index::commands::index_query, notes_index::commands::index_status, notes_index::commands::index_rebuild, notes_index::commands::index_related,
             docx::commands::docx_read, docx::commands::docx_raw, docx::commands::docx_save, docx::commands::docx_create, docx::commands::binary_restore,

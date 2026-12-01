@@ -932,6 +932,10 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 .memory-row { min-width: 0; padding-top: var(--sp-2); padding-bottom: var(--sp-2); padding-right: var(--sp-7); }
 .memory-chevron { flex: none; color: var(--muted); }
 .memory-row[aria-expanded="true"] > .memory-chevron { transform: rotate(90deg); }
+.bookmark-list { list-style: none; margin: 0; padding: 0 0 var(--sp-8); display: flex; flex-direction: column; }
+.bookmark-row { padding-left: var(--sp-2); }
+.bookmark-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-5); min-height: var(--tree-row-h); border: none; background: none; color: inherit; font: inherit; text-align: left; padding: 0 var(--sp-4); cursor: pointer; }
+.bookmark-row.missing .bookmark-open { opacity: .6; }
 .tree-input { flex: 1; min-width: 0; font: inherit; padding: var(--sp-2) var(--sp-6); margin: var(--sp-2) 0; }
 .add-notebook { align-self: flex-start; display: flex; align-items: center; gap: var(--sp-6); margin-top: var(--sp-6); }
 .notebook-toggle .badge { flex: none; font-weight: 400; }

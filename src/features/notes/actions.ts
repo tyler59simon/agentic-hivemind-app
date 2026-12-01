@@ -4,6 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { movedPath, type FileRef } from "../../documents/keys";
 import { beforeMove, discard, edit, hold, keyOf, open, refresh, unsavedUnder, useDocuments } from "../../documents/store";
 import { retargetAll } from "../../documents/sync";
+import { retargetBookmarks } from "../../lib/bookmarks";
 import { classify } from "../../lib/errors";
 import { adoptLooseZoom } from "../../lib/docZoom";
 import { forgetMoved } from "../../lib/drafts";
@@ -223,6 +224,7 @@ export async function movePath(client: QueryClient, notebook: string, from: stri
     await moveDoc(notebook, from, to);
     forgetMoved(notebook, from);
     retargetAll(notebook, from, to);
+    await retargetBookmarks(client, notebook, from, to);
   } finally {
     done();
     doneTo();

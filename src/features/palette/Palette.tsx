@@ -11,12 +11,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMaintenanceEnabled, useProjectsEnabled, useSystemsEnabled, useWikiEnabled } from "../../lib/connection";
 import { copyDiagnostics, openLogsFolder, reportProblem } from "../../lib/diagnostics";
 import { useAboutDialog } from "../help/AboutDialog";
+import { addBookmark, useBookmarked } from "../../lib/bookmarks";
 import { domains, list } from "../../lib/lm";
 import { folderOf, isMarkdown, isRichDoc, notebooksQuery, pageTitle, treeQuery } from "../../lib/notebooks";
 import { pagesQuery } from "../../lib/noteindex";
 import { recentQuery, recentRef } from "../../lib/opens";
 import { openFromDisk } from "../notes/opening";
 import { currentNotebook, firstNotebook, newPageHere, openPage } from "../notes/actions";
+import { anchorAt, bookmarkOfTab, toggleBookmark } from "../notes/bookmarkActions";
 import { openToday } from "../notes/dailyActions";
 import { usePrintIntent } from "../notes/printPage";
 import { useTemplateIntent } from "../notes/DailyViews";
@@ -79,6 +81,10 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
   // The rail only draws beside an open note on the Notes page, so only there is there a rail to show or hide.
   const railHere = app.route.page === "notes" && !app.route.view && hasTabs(ws);
   const keys = useShortcutVersion(); // the entries show the keys as they are now
+  // The tab on screen, for the bookmark commands.
+  const onTab = app.palette === "commands" ? activeTab(ws) : undefined;
+  const tabMark = useMemo(() => bookmarkOfTab(onTab), [onTab?.id, onTab?.title, onTab?.file?.notebook, onTab?.file?.path, onTab?.ref]); // eslint-disable-line react-hooks/exhaustive-deps
+  const tabMarked = useBookmarked(tabMark);
   useEffect(() => { setQuery(""); setIndex(0); }, [app.palette]);
   // What had the focus before the palette opened, for the sheet it may open: the palette's own controls are gone by then.
   const before = useRef<Element | null>(null);
@@ -145,6 +151,17 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "doc-zoom-actual", label: "Document actual size", run: () => { close(); stepTabZoom(tab, 0); } },
       { key: "doc-zoom-fit", label: "Fit document to width", run: () => { close(); setDocZoomOf(tab, "fit-width"); } },
     ] : [];
+    // Bookmarks (DOCOS-1H B).
+    const marks: Entry[] = [
+      ...(tabMark ? [{ key: "bookmark-tab", label: tabMarked ? "Remove bookmark of current tab" : "Bookmark current tab", run: () => { close(); void toggleBookmark(client, tabMark, tabMarked); } }] : []),
+      ...(editor && tab?.kind === "file" && tab.file && isMarkdown(tab.file.path) ? [{ key: "bookmark-anchor", label: "Bookmark heading or block at cursor", run: () => {
+        close();
+        const mark = anchorAt(tab.file!, editor.state.doc.toString(), editor.state.selection.main.head);
+        if (!mark) { toast("Put the cursor in a block with a ^id, or under a heading.", "warn"); return; }
+        addBookmark(client, mark).then(() => toast(`Bookmarked ${mark.title}`), (e) => toast(classify(e).message, "error"));
+      } }] : []),
+      { key: "show-bookmarks", label: "Show bookmarks", section: "notes" as Page, run: () => { close(); app.go({ page: "notes" }); setTimeout(() => document.querySelector<HTMLElement>(".bookmarks .notebook-toggle")?.focus(), 50); } },
+    ];
     const all: Entry[] = [
       { key: "go", label: "Go to note…", detail: format("palette.notes"), run: () => app.setPalette("notes") },
       { key: "new", label: "New note", detail: format("note.new"), run: () => { close(); ws.openTab({ kind: "new-note" }); } },
@@ -160,6 +177,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "focus", label: focusMode ? "Exit focus mode" : "Focus mode", detail: format("focus.toggle"), run: () => { close(); toggleFocusMode(); } },
       { key: "fullscreen", label: "Full screen", detail: format("fullscreen.toggle"), run: () => { close(); void toggleFullscreen(); } },
       ...power,
+      ...marks,
       { key: "home", label: "Home", run: page({ page: "home" }) },
       { key: "notes", label: "Notes", section: "notes" as Page, run: page({ page: "notes" }) },
       { key: "new-page", label: "New page", detail: `${format("note.new")} on Notes`, section: "notes" as Page, run: () => { close(); void newPageHere(client); } },
@@ -217,7 +235,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       })),
     ];
     return all.filter((e) => !e.section || !hidden.includes(e.section));
-  }, [app, ws, notes.data, known.data, registry.data, projectsOn, systems.data, systemsOn, wikiOn, pdfOn, maintenanceOn, hidden, client, onSettings, onReconnect, notebooks.data, trees, indexed.data, addNotebook, recent.data, keys, collapsed, focusMode, overlay, railHere]);
+  }, [app, ws, notes.data, known.data, registry.data, projectsOn, systems.data, systemsOn, wikiOn, pdfOn, maintenanceOn, hidden, client, onSettings, onReconnect, notebooks.data, trees, indexed.data, addNotebook, recent.data, keys, collapsed, focusMode, overlay, railHere, tabMark, tabMarked]);
 
   const shown = useMemo(() => {
     const best = entries
