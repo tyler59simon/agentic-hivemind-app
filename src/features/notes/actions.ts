@@ -10,6 +10,7 @@ import { adoptLooseZoom } from "../../lib/docZoom";
 import { forgetMoved } from "../../lib/drafts";
 import { createDoc, createSection, deleteDoc, moveDoc, readDoc } from "../../documents/io";
 import { NEW_CANVAS_TEXT } from "../canvas/model";
+import { NEW_BASE_TEXT } from "./bases";
 import { NEW_DRAWIO_TEXT } from "../drawio/starter";
 import { NEW_MERMAID_TEXT } from "../mermaid/starter";
 import { NEW_SVG_TEXT } from "../svg/svg";
@@ -19,7 +20,7 @@ import { createDocx } from "../../lib/docx";
 import { createPdfBytes } from "../../lib/pdf";
 import { discardDocxUnder, docxKey, unsavedDocxUnder, useDocxStore, waitDocxSaves } from "../docx/store";
 import { discardPdfUnder, pdfKey, unsavedPdfUnder, usePdfStore, waitPdfSaves } from "../pdf/store";
-import { fileName, folderOf, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle } from "../../lib/notebooks";
+import { fileName, folderOf, isBase, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle } from "../../lib/notebooks";
 import { isLoose, saveAs, saveBytesAs } from "../../lib/opens";
 import { refuseWhenOpenElsewhere } from "../../lib/windows";
 import { untitledText } from "./untitled";
@@ -31,7 +32,7 @@ const join = (folder: string, name: string) => (folder ? `${folder}/${name}` : n
 /** Open a page in the focused pane (or beside it with `split`). Markdown opens for editing with a live preview. */
 export function openPage(ref: FileRef, opts: { split?: boolean } = {}) {
   const mode = isMarkdown(ref.path) ? "live"
-    : isCanvas(ref.path) || isDrawio(ref.path) ? "board"
+    : isCanvas(ref.path) || isDrawio(ref.path) || isBase(ref.path) ? "board"
     : isSvg(ref.path) || isDocx(ref.path) || isPdf(ref.path) ? "preview"
     : isMermaid(ref.path) ? "split"
     : "source";
@@ -82,6 +83,14 @@ export async function newRichPage(client: QueryClient, notebook: string, folder 
 /** A new canvas board (NS-7C): `Untitled.canvas` with no cards, under a free name. */
 export async function newCanvas(client: QueryClient, notebook: string, folder = "", title = "Untitled") {
   const path = await createUnique(notebook, folder, title, NEW_CANVAS_TEXT, "canvas");
+  client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
+  openPage({ notebook, path });
+  return path;
+}
+
+/** A new Base (DOCOS-1H E): `Untitled.base` with one table view. */
+export async function newBase(client: QueryClient, notebook: string, folder = "", title = "Untitled") {
+  const path = await createUnique(notebook, folder, title, NEW_BASE_TEXT, "base");
   client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
   openPage({ notebook, path });
   return path;

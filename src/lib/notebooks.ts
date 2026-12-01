@@ -99,6 +99,8 @@ export function fromFolder(path: string, folder: string): string | null {
 export const isRichDoc = (path: string) => /\.hmdoc$/i.test(path);
 /** A canvas board (NS-7C): a JSON Canvas file, drawn as a board with its own editor and shown as source on request. */
 export const isCanvas = (path: string) => /\.canvas$/i.test(path);
+/** A Base (DOCOS-1H E): an Obsidian Bases YAML file, drawn as a table or cards over the notebook's pages. */
+export const isBase = (path: string) => /\.base$/i.test(path);
 /** An SVG image/XML file: rendered safely in Preview/Split and editable as XML source. */
 export const isSvg = (path: string) => /\.svg$/i.test(path);
 /** A standalone Mermaid diagram file: live Split/Preview editor backed by `mermaid`. */

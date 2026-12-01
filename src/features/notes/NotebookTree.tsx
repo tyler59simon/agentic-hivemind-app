@@ -11,7 +11,7 @@ import { Menu } from "../../ui/Menu";
 import { toast } from "../../ui/toast";
 import { activeTab, useWorkspace } from "../../workspace/store";
 import { dropOnBoard } from "../canvas/treeDrop";
-import { convertToRich, movePath, newCanvas, newDocx, newDrawio, newMermaid, newPage, newPdf, newRichPage, newSection, newSvg, openPage, renamed, trashPath } from "./actions";
+import { convertToRich, movePath, newBase, newCanvas, newDocx, newDrawio, newMermaid, newPage, newPdf, newRichPage, newSection, newSvg, openPage, renamed, trashPath } from "./actions";
 import { toggleBookmark } from "./bookmarkActions";
 import { openToday } from "./dailyActions";
 import { useTemplateIntent } from "./DailyViews";
@@ -188,6 +188,10 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
     const folder = folderFor(node);
     newCanvas(client, notebook.id, folder).then(() => { if (node) toggle(node.path, true); }, fail);
   };
+  const createBase = (node: Node | null) => {
+    const folder = folderFor(node);
+    newBase(client, notebook.id, folder).then(() => { if (node) toggle(node.path, true); }, fail);
+  };
   const createMermaid = (node: Node | null) => {
     const folder = folderFor(node);
     newMermaid(client, notebook.id, folder).then(() => { if (node) toggle(node.path, true); }, fail);
@@ -267,6 +271,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
               <li><button role="menuitem" onClick={() => { close(); useTemplateIntent.getState().open(notebook.id); }}>New page from template…</button></li>
               {<li><button role="menuitem" onClick={() => { close(); createRich(null); }}>New rich page</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createCanvas(null); }}>New canvas</button></li>}
+              {<li><button role="menuitem" onClick={() => { close(); createBase(null); }}>New base</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createMermaid(null); }}>New Mermaid diagram</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createDrawio(null); }}>New Draw.io diagram</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createSvg(null); }}>New SVG</button></li>}
@@ -344,6 +349,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
                 {n.kind !== "other" && !sharesFolder(n) && item(n.kind === "dir" ? "New page here" : "New subpage", () => create(n))}
                 {n.kind !== "other" && !sharesFolder(n) && item(n.kind === "dir" ? "New rich page here" : "New rich subpage", () => createRich(n))}
                 {n.kind === "dir" && item("New canvas here", () => createCanvas(n))}
+                {n.kind === "dir" && item("New base here", () => createBase(n))}
                 {n.kind === "dir" && item("New Mermaid diagram here", () => createMermaid(n))}
                 {n.kind === "dir" && item("New Draw.io diagram here", () => createDrawio(n))}
                 {n.kind === "dir" && item("New SVG here", () => createSvg(n))}

@@ -1,6 +1,6 @@
 # DOCOS-1H: Obsidian parity
 
-Read [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. This document covers five features Obsidian users expect: block transclusion, bookmarks, named workspaces, CSS snippets and Bases. It holds the decisions, what each stage ships and what stays out. Stages A to D are built; E is planned.
+Read [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. This document covers five features Obsidian users expect: block transclusion, bookmarks, named workspaces, CSS snippets and Bases. It holds the decisions, what each stage ships and what stays out. Stages A to E are built.
 
 ## Decisions
 
@@ -71,11 +71,25 @@ These are kept stable; other class names may change.
 - **Typography variables** (set inline on `<html>` from Settings, so a `:root` rule does not beat them; set them on a descendant such as `.doc-column`, or use `!important`): `--font-ui`, `--font-doc`, `--font-mono`, `--doc-line-height`, `--doc-width`, `--doc-size`.
 - **Example:** the Emerald themes set the tokens on `:root[data-theme="emerald"]` and `:root[data-theme="emerald-light"]`, which are more specific than `:root`, so a plain `:root { --accent: ... }` loses there. Match them: `:root, :root[data-theme="emerald"], :root[data-theme="emerald-light"] { --accent: #f59e0b; }`. A document on white paper takes light tokens from `[data-paper]`, so add `[data-paper]` to the list to change those too. Typography: `.doc-column { --doc-width: 44rem; }`
 
-### E. Bases (planned)
+### E. Bases (built)
 
-Open and edit `.base` files as tables and boards over the notebook's pages, using the YAML subset decided above.
+A `.base` file opens as a table or cards over the pages of its own notebook. The file is Obsidian Bases YAML, so the same file works in both apps. It has Base, Source and History modes like a canvas. New base (notebook menu, or "New base here" on a folder) makes `Untitled.base` with one table view. The code is `src/features/notes/bases.ts` (read, compile, run, edit) and `BaseView.tsx`; `Table` and the new `Cards` live in `QueryView.tsx`. The only Rust change is adding `base` to the text file extensions so the tree lists it.
+
+- **Shape read:** top-level `filters`, `formulas`, `properties` (`displayName` only) and `views`. A view reads `type`, `name`, `limit`, `filters`, `order`, `sort` (`property`, `direction`) and `groupBy` (a property id, or `{ property, direction }`). The base's filters and the view's filters both apply. Other keys are kept untouched.
+- **View types:** `table` and `cards`. Any other type is kept and the view names it as not supported.
+- **Property ids:** a bare name or `note.<name>` is a frontmatter property. `file.name`, `file.path`, `file.folder`, `file.ext` and `file.mtime` are read from the row (`file.name` includes the extension, as in Obsidian). `file.ctime`, `file.size` and `file.tags` are not in the index: as a column they show empty and are named. `formula.<name>` is an empty column named as a formula that is not computed.
+- **Filters computed:**
+  - `file.hasTag("t")`: one tag at the top level goes to the index (`from.tag`).
+  - `file.inFolder("path")`: the first one at the top level goes to the index (`from.folder`). Others are tested on the row's path.
+  - `<prop> <op> <literal>` with `== != > < >= <=`. Literals are double or single quoted strings, numbers, `true`, `false` and `date("YYYY-MM-DD")`. `file.mtime` compares only with `date(...)`, at local midnight.
+  - `and`, `or` and `not` (a list; true when none of its filters is true), nested.
+- **Not computed (kept, named in the view):** formulas, `file.hasLink(...)` (links are not read from the index), `file.hasTag` with several tags or anywhere but one top-level filter, a comparison on `file.ctime`, `file.size`, `file.tags` or a formula, function calls, arithmetic, `this`, method chains and regex. An unsupported filter is not applied and the view says "Filter not applied: ..." and that the results can be wider than in Obsidian. It is decided per leaf: an unsupported test inside an `and`, `or` or `not` counts as unknown, so a page is dropped only when the rest of the filter rules it out. A result is never narrower than Obsidian's for this reason. An unsupported sort or grouping key is not applied and is named. A `limit` over 1,000 is capped at 1,000.
+- **Differences from Obsidian:** text comparison ignores case and numbers compare as numbers when both sides are numbers (the index rules, `structured.rs`), where Obsidian compares text exactly. `file.inFolder` and tags match what the index matches.
+- **How it runs:** what the index can answer goes to `index_query` (notebook, first tag, first folder, up to 10 property conditions, a sort when every key is a frontmatter property, the limit). When a client filter or a file-property sort remains, the index returns up to 1,000 pages unsorted, and the filter, sort and limit are applied in the webview. The view then says that only the first 1,000 pages were checked, if it reached the cap.
+- **Display:** columns come from `order` (none: the properties the view filters and sorts on). Headers use `properties.<id>.displayName`. Table cells for frontmatter properties edit in place as in a saved query. `groupBy` makes a heading per value (ordered by the key's direction, pages without a value last), for tables and cards. A card shows the title and one label and value line per non-empty column, opens its page on click or Enter and is reachable with Tab.
+- **Editing:** Edit view in the base's header has name, columns (comma list), sort (`prop asc, prop desc`) and filter rows (remove, or add `property op value` to the view's `and` list), and Add view. Each edit changes only the bytes of its node and copies the rest of the file as written, using the positions the `yaml` Document reports, so comments, spacing, quoting, key order and unknown keys survive. A view filter that is `or`, `not` or another shape is not edited by the controls: they say to use Source. The edit goes through the tab's text edit path, so drafts, Save and undo work. A text that is not valid YAML shows the error with Open Source and is not written.
 
 ## Out of scope
 
-- Formulas are not computed. A Base keeps its formulas and shows them as text.
+- Formulas are not computed. A Base keeps its formulas and names a view's formula columns as not computed.
 - Renaming a heading or a block id does not rewrite the links to it. Renaming a page still keeps the `#heading` and `^id` part of its links.

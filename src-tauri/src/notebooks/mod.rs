@@ -13,7 +13,7 @@ use std::sync::Mutex;
 const PAGE_EXT: &[&str] = &["md", "markdown", "hmdoc"];
 const TEXT_EXT: &[&str] = &[
     "txt", "log", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "csv", "tsv", "xml", "svg", "html", "css", "js", "ts", "tsx", "jsx", "py", "rs", "go",
-    "java", "c", "h", "cpp", "cs", "ps1", "sh", "bat", "sql", "env", "canvas", "mmd", "mermaid", "drawio", "dio",
+    "java", "c", "h", "cpp", "cs", "ps1", "sh", "bat", "sql", "env", "canvas", "base", "mmd", "mermaid", "drawio", "dio",
 ];
 const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 12;

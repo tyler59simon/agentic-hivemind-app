@@ -9,7 +9,7 @@ import { useBookmarked } from "../../lib/bookmarks";
 import { classify } from "../../lib/errors";
 import { baseName, fileManager, joinPath, parentFolder } from "../../lib/platform";
 import { treeQuery } from "../../documents/io";
-import { fileName, folderOf, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle, revealFile, vaultQuery, type Notebook } from "../../lib/notebooks";
+import { fileName, folderOf, isBase, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle, revealFile, vaultQuery, type Notebook } from "../../lib/notebooks";
 import { assetBase, isLoose, recentQuery, recentRef } from "../../lib/opens";
 import { useWhitePaper } from "../../lib/paper";
 import { announce } from "../../ui/announce";
@@ -43,6 +43,7 @@ import { isPicture } from "../editor/rich/parse";
 import { oversizeReason } from "../hmdoc/envelope";
 import { exportText } from "../hmdoc/toMarkdown";
 import { canvasProblem } from "../canvas/model";
+import { BaseView } from "./BaseView";
 import { DayNav } from "./DailyViews";
 import { runExport } from "./richActions";
 import { useComparePicker } from "../power/ComparePicker";
@@ -54,6 +55,8 @@ const TEXT_MODES: { id: Mode; label: string }[] = [{ id: "source", label: "Sourc
 const RICH_MODES: { id: Mode; label: string }[] = [{ id: "live", label: "Page" }, HISTORY];
 /** A canvas (NS-7C) is a board, its JSON source and its history. */
 const CANVAS_MODES: { id: Mode; label: string }[] = [{ id: "board", label: "Board" }, { id: "source", label: "Source" }, HISTORY];
+/** A base (DOCOS-1H E) is its table or cards, its YAML source and its history. */
+const BASE_MODES: { id: Mode; label: string }[] = [{ id: "board", label: "Base" }, { id: "source", label: "Source" }, HISTORY];
 /** An SVG file: isolated image preview, side-by-side XML split, source and history. */
 const SVG_MODES: { id: Mode; label: string }[] = [{ id: "preview", label: "Preview" }, { id: "split", label: "Split" }, { id: "source", label: "Source" }, HISTORY];
 /** A Mermaid file: live split editor, full preview, source and history. */
@@ -297,6 +300,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
   // A canvas board (NS-7C): a JSON Canvas file with Board, Source and History modes; a file it cannot hold opens as Source.
   const canvas = isCanvas(ref.path);
   const drawio = isDrawio(ref.path);
+  const base = isBase(ref.path);
   const svg = isSvg(ref.path);
   const mermaid = isMermaid(ref.path);
   const [drawioIssue, setDrawioIssue] = useState<string | null>(null);
@@ -310,7 +314,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
   const pictures = useQuery({ queryKey: ["asset-base", ref.notebook, ref.path], queryFn: () => assetBase(ref.notebook, ref.path), refetchOnMount: "always", gcTime: 0, enabled: markdown || richDoc || canvas });
   const mode: Mode = tab.mode === "history" ? "history"
     : markdown ? (MARKDOWN_MODES.some((m) => m.id === tab.mode) ? tab.mode! : "live")
-    : canvas || drawio ? (tab.mode === "source" ? "source" : "board")
+    : canvas || drawio || base ? (tab.mode === "source" ? "source" : "board")
     : svg ? (tab.mode === "split" || tab.mode === "source" ? tab.mode : "preview")
     : mermaid ? (tab.mode === "preview" || tab.mode === "source" ? tab.mode : "split")
     : "source";
@@ -484,8 +488,8 @@ function TextFileTab({ tab }: { tab: Tab }) {
   );
   return (
     <div className="note-page file-page">
-      <DocumentHeader modes={markdown ? MODES : richDoc ? RICH_MODES : canvas || drawio ? CANVAS_MODES : svg ? SVG_MODES : mermaid ? MERMAID_MODES : TEXT_MODES}
-        mode={!markdown && !canvas && !drawio && !svg && !mermaid && mode !== "history" ? (richDoc ? "live" : "source") : mode === "board" && (canvasIssue || (drawio && drawioIssue)) ? "source" : mode}
+      <DocumentHeader modes={markdown ? MODES : richDoc ? RICH_MODES : base ? BASE_MODES : canvas || drawio ? CANVAS_MODES : svg ? SVG_MODES : mermaid ? MERMAID_MODES : TEXT_MODES}
+        mode={!markdown && !canvas && !drawio && !base && !svg && !mermaid && mode !== "history" ? (richDoc ? "live" : "source") : mode === "board" && (canvasIssue || (drawio && drawioIssue)) ? "source" : mode}
         label="Page view" onMode={(v) => updateTab(tab.id, { mode: v })} top={<>
           <PageName tab={tab} notebook={notebook} />
           <span className="fill" />
@@ -541,6 +545,13 @@ function TextFileTab({ tab }: { tab: Tab }) {
               <CanvasEditor key={key} text={doc.text} readOnly={doc.status === "readOnly" || arriving} onChange={(text) => edit(key, text)}
                 ctx={rich} pictures={boardPictures} notebook={ref.notebook} onOpenFile={openFileCard} />
             </Suspense>
+          </div>
+        )
+        : base && mode === "board"
+        ? (
+          <div className="note file-editor">
+            <BaseView text={doc.text} notebook={ref.notebook} readOnly={doc.status === "readOnly" || arriving} onChange={(text) => edit(key, text)}
+              onSource={() => updateTab(tab.id, { mode: "source" })} />
           </div>
         )
         : drawio && mode === "board"

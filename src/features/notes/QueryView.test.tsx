@@ -37,13 +37,14 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { QueryBlock } = await import("./QueryView");
+const { QueryBlock, Cards } = await import("./QueryView");
 const { PageView } = await import("./PageView");
 const { useConnection } = await import("../../lib/connection");
 const { useToasts } = await import("../../ui/toast");
 const { useWorkspace } = await import("../../workspace/store");
 const { useApp } = await import("../../store");
 const docs = await import("../../documents/store");
+const { newSpec } = await import("./queries");
 
 let root: Root | null = null;
 const settle = async () => { for (let i = 0; i < 3; i++) await act(async () => { await new Promise((r) => setTimeout(r, 30)); }); };
@@ -143,6 +144,30 @@ describe("editing a table cell", () => {
     expect(files.get("B.md")).toBe(page("B", "doing", "\nowner: someone"));
     expect(calls.some((c) => c.cmd === "file_save")).toBe(false);
     expect(useToasts.getState().items.map((t) => t.text)).toEqual([expect.stringMatching(/B\.md changed since it was read/)]);
+  });
+});
+
+describe("cards", () => {
+  const rows = () => indexed.map((r) => ({ notebook: r.notebook, path: r.path, title: r.title, hash: r.sha256, props: r.props }));
+  const spec = () => ({ ...newSpec(), columns: ["status", "owner", "file.size"] });
+  const shape = { label: (c: string) => (c === "status" ? "Status" : c), read: (_: unknown, c: string) => (c === "file.size" ? "12" : null) };
+
+  it("draws one card for each page, with its title and the columns as label and value lines, leaving out an empty value", async () => {
+    await render(<Cards spec={spec()} rows={rows()} {...shape} />);
+    const items = [...document.querySelectorAll(".query-card")];
+    expect(items.map((c) => c.querySelector("strong")!.textContent)).toEqual(["A", "B", "C"]);
+    expect(items[0].textContent).toBe("AStatus todoowner anafile.size 12");
+    expect(items[1].textContent).toBe("BStatus doingfile.size 12");
+  });
+
+  it("is reached with the keyboard and opens the page on Enter or a click", async () => {
+    await render(<Cards spec={spec()} rows={rows()} {...shape} />);
+    const items = [...document.querySelectorAll<HTMLElement>(".query-card")];
+    expect(items.every((c) => c.tabIndex === 0 && c.getAttribute("role") === "link")).toBe(true);
+    await act(async () => { items[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(useWorkspace.getState().panes[0].tabs.map((t) => t.file?.path)).toEqual(["B.md"]);
+    await act(async () => { items[2].click(); });
+    expect(useWorkspace.getState().panes[0].tabs.map((t) => t.file?.path)).toEqual(["B.md", "C.md"]);
   });
 });
 

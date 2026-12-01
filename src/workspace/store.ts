@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { movedPath, sameDoc, type FileRef } from "../documents/keys";
-import { isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isSvg, pageTitle } from "../lib/notebooks";
+import { isBase, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isSvg, pageTitle } from "../lib/notebooks";
 import type { NoteType } from "../lib/lm";
 import { defaultMode } from "../lib/appearance";
 import { emitTo } from "@tauri-apps/api/event";
@@ -100,7 +100,7 @@ const splitMode = (tab: Tab): Mode => {
   if (tab.kind === "file" && tab.file) {
     const p = tab.file.path;
     if (isMarkdown(p)) return "reading";
-    if (isCanvas(p) || isDrawio(p)) return "board";
+    if (isCanvas(p) || isDrawio(p) || isBase(p)) return "board";
     if (isSvg(p) || isMermaid(p)) return tab.mode === "source" ? "preview" : "source";
     if (isDocx(p) || isPdf(p)) return "preview";
     return "source";

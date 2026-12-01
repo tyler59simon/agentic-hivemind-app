@@ -135,6 +135,8 @@ export function specOf(form: QueryForm) {
  *  write checks. Every value is text, or a list of text for a key with several. */
 export interface QueryRow {
   notebook: string; path: string; title: string; hash: string; props: Record<string, string | string[]>;
+  /** When the page was last indexed as changed, in milliseconds; a Base reads `file.mtime` from it. */
+  mtimeMs?: number;
 }
 
 interface RustRow { notebook: string; path: string; title: string; sha256: string; mtimeMs: number; props: Record<string, string | string[]> }
@@ -147,7 +149,7 @@ export const forIndex = (spec: QuerySpec) => ({
   where: spec.where, sort: spec.sort, limit: spec.limit,
 });
 
-const folderRow = (r: RustRow): QueryRow => ({ notebook: r.notebook, path: r.path, title: r.title, hash: r.sha256, props: r.props });
+const folderRow = (r: RustRow): QueryRow => ({ notebook: r.notebook, path: r.path, title: r.title, hash: r.sha256, props: r.props, mtimeMs: r.mtimeMs });
 
 const NUMBER = /^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/;
 const number = (v: string) => (NUMBER.test(v) ? Number(v) : null);

@@ -18,7 +18,7 @@ const keyOfRow = (r: QueryRow) => `${r.notebook}:${r.path}`;
 const NONE = "";
 
 /** Writes one property of one page and says what a person needs to hear: a refusal, or that an open page is not saved. */
-function useWriteProp() {
+export function useWriteProp() {
   const client = useQueryClient();
   return async (row: QueryRow, key: string, value: PropValue | null) => {
     const page = { notebook: row.notebook, path: row.path, hash: row.hash };
@@ -49,9 +49,15 @@ function valueOfCell(row: QueryRow, key: string, raw: string): PropValue | null 
   return Array.isArray(row.props[key]) ? text.split(",").map((s) => s.trim()).filter(Boolean) : fromText(text);
 }
 
-function Cell({ row, column, write }: { row: QueryRow; column: string; write: (row: QueryRow, key: string, value: PropValue | null) => Promise<boolean> }) {
+/** How a Base draws a column: its header, and the text of a cell it fixes itself (a file property or a formula), or null for a
+ *  property of the page that the table edits. */
+export interface Shape { label?: (column: string) => string; read?: (row: QueryRow, column: string) => string | null }
+
+function Cell({ row, column, write, read }: { row: QueryRow; column: string; write: (row: QueryRow, key: string, value: PropValue | null) => Promise<boolean>; read?: Shape["read"] }) {
   const [editing, setEditing] = useState(false);
   const text = shown(row, column);
+  const fixed = read?.(row, column) ?? null;
+  if (fixed !== null) return <td className="muted">{fixed}</td>;
   if (PSEUDO.includes(column)) return <td className="muted">{text}</td>;
   if (!editing) return <td><button type="button" className="cell" title="Edit" onClick={() => setEditing(true)}>{text || <span className="muted">-</span>}</button></td>;
   const done = (raw: string, save: boolean) => {
@@ -67,23 +73,44 @@ function Cell({ row, column, write }: { row: QueryRow; column: string; write: (r
   );
 }
 
-function Table({ spec, rows, names, write }: { spec: QuerySpec; rows: QueryRow[]; names: (r: QueryRow) => string; write: (row: QueryRow, key: string, value: PropValue | null) => Promise<boolean> }) {
+export function Table({ spec, rows, names, write, label, read }: { spec: QuerySpec; rows: QueryRow[]; names: (r: QueryRow) => string; write: (row: QueryRow, key: string, value: PropValue | null) => Promise<boolean> } & Shape) {
   const columns = columnsOf(spec);
   return (
     <div className="query-scroll">
       <table className="query-table">
-        <thead><tr><th>Page</th>{columns.map((c) => <th key={c}>{c}</th>)}<th>Notebook</th></tr></thead>
+        <thead><tr><th>Page</th>{columns.map((c) => <th key={c}>{label ? label(c) : c}</th>)}<th>Notebook</th></tr></thead>
         <tbody>
           {rows.map((r) => (
             <tr key={keyOfRow(r)}>
               <td><button type="button" className="link" onClick={() => openPage({ notebook: r.notebook, path: r.path })}>{r.title || pageTitle(r.path)}</button></td>
-              {columns.map((c) => <Cell key={c} row={r} column={c} write={write} />)}
+              {columns.map((c) => <Cell key={c} row={r} column={c} write={write} read={read} />)}
               <td className="muted small">{names(r)}</td>
             </tr>
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** One card for each page: its title and the columns as label and value lines. A card opens its page on a click or Enter. */
+export function Cards({ spec, rows, label, read }: { spec: QuerySpec; rows: QueryRow[] } & Shape) {
+  const columns = columnsOf(spec).filter((c) => c !== "title");
+  return (
+    <ul className="query-cards">
+      {rows.map((r) => {
+        const open = () => openPage({ notebook: r.notebook, path: r.path });
+        return (
+          <li key={keyOfRow(r)}>
+            <div className="query-card" role="link" tabIndex={0} onClick={open}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); open(); } }}>
+              <strong>{r.title || pageTitle(r.path)}</strong>
+              {columns.map((c) => { const v = read?.(r, c) ?? shown(r, c); return v && <div key={c} className="small"><span className="muted">{label ? label(c) : c}</span> {v}</div>; })}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
