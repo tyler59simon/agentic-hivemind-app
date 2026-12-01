@@ -3,9 +3,9 @@
 // (edits go through the yaml Document, so comments, key order and unknown keys survive) and is named in the view as not
 // supported. An expression the subset does not cover is never guessed: it matches every page, so a result is never narrower
 // than Obsidian's, and the view says that it can be wider.
-import { Document, isMap, isScalar, isSeq, parseDocument, type Pair, type YAMLMap, type YAMLSeq } from "yaml";
+import { Document, isAlias, isMap, isScalar, isSeq, parseDocument, type Pair, type YAMLMap, type YAMLSeq } from "yaml";
 import { folderOf } from "../../lib/notebooks";
-import { MAX_LIMIT, MAX_SORT, MAX_WHERE, compareValues, newSpec, runQuery, valueOf, type Cond, type Op, type QueryResult, type QueryRow, type QuerySpec } from "./queries";
+import { MAX_LIMIT, MAX_SORT, MAX_WHERE, compareValues, newSpec, runQuery, type Cond, type Op, type QueryResult, type QueryRow, type QuerySpec } from "./queries";
 
 export const NEW_BASE_TEXT = "views:\n  - type: table\n    name: Table\n";
 
@@ -40,8 +40,18 @@ const FILE_PROPS = ["name", "path", "folder", "ext", "mtime", "ctime", "size", "
 const FILE_KNOWN = ["name", "path", "folder", "ext", "mtime"];
 
 export type PropRef = { k: "note"; key: string } | { k: "file"; name: string } | { k: "formula"; name: string };
-/** What a property id names: a frontmatter property, a file property or a formula. */
+/** The keys the saved-query index treats as the page's own (title, path, notebook). In a base they are plain frontmatter keys
+ *  when written as properties, so they are never sent to the index and are read from the row's properties. */
+export const PSEUDO_KEYS = ["title", "path", "notebook"];
+const BRACKET = /^(note|file|formula)\[(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\]$/;
+/** What a property id names: a frontmatter property, a file property or a formula. `note["a b"]` names a property whose
+ *  name is not a plain word. */
 export function propRef(id: string): PropRef {
+  const b = BRACKET.exec(id);
+  if (b) {
+    const name = unescape(b[2] ?? b[3]);
+    return b[1] === "file" ? { k: "file", name } : b[1] === "formula" ? { k: "formula", name } : { k: "note", key: name };
+  }
   if (id.startsWith("file.")) return { k: "file", name: id.slice(5) };
   if (id.startsWith("formula.")) return { k: "formula", name: id.slice(8) };
   return { k: "note", key: id.startsWith("note.") ? id.slice(5) : id };
@@ -58,7 +68,7 @@ function parseLiteral(s: string): Lit | null {
   const str = STRING.exec(t);
   if (str) return { t: "str", v: unescape(str[1] ?? str[2]) };
   const date = DATE.exec(t);
-  if (date) return { t: "date", v: date[1] ?? date[2] };
+  if (date) return validDate(date[1] ?? date[2]) ? { t: "date", v: date[1] ?? date[2] } : null;
   if (/^-?\d+(\.\d+)?$/.test(t)) return { t: "num", v: Number(t) };
   if (t === "true" || t === "false") return { t: "bool", v: t === "true" };
   return null;
@@ -80,7 +90,7 @@ function parseStrings(inner: string): string[] | null {
   return out.length ? out : null;
 }
 
-const CMP = /^([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)?)\s*(==|!=|>=|<=|>|<)\s*([\s\S]+)$/;
+const CMP = /^((?:note|file|formula)\[(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\]|[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)?)\s*(==|!=|>=|<=|>|<)\s*([\s\S]+)$/;
 const WHY = "outside the supported subset";
 
 /** The expression a filter string says, or why it is not one the subset computes. */
@@ -102,7 +112,7 @@ export function parseExpr(source: string): { expr: Expr } | { reason: string } {
   const [, prop, op, rest] = m;
   const lit = parseLiteral(rest);
   if (!lit) return { reason: WHY };
-  if (prop.includes(".") && !/^(note|file|formula)\./.test(prop)) return { reason: WHY };
+  if (!prop.includes("[") && prop.includes(".") && !/^(note|file|formula)\./.test(prop)) return { reason: WHY };
   const ref = propRef(prop);
   if (ref.k === "formula") return { reason: "formulas are not computed" };
   if (ref.k === "file") {
@@ -117,16 +127,22 @@ const leaf = (source: string): FilterNode => {
   const r = parseExpr(source);
   return "expr" in r ? { kind: "leaf", source, expr: r.expr } : { kind: "leaf", source, expr: null, reason: r.reason };
 };
-const lost = (raw: unknown): FilterNode => ({ kind: "leaf", source: typeof raw === "string" ? raw : JSON.stringify(raw), expr: null, reason: WHY });
+const MAX_DEPTH = 64;
+const lost = (raw: unknown): FilterNode => {
+  let source: string;
+  try { source = typeof raw === "string" ? raw : JSON.stringify(raw); } catch { source = "(a filter that refers to itself)"; }
+  return { kind: "leaf", source, expr: null, reason: WHY };
+};
 
 /** A filter: a string, or an object with one of and, or, not holding a list of filters. */
-export function parseFilter(raw: unknown): FilterNode {
+export function parseFilter(raw: unknown, depth = 0): FilterNode {
+  if (depth > MAX_DEPTH) throw new Error("A filter nests too deeply or refers to itself");
   if (typeof raw === "string") return leaf(raw);
   if (isObject(raw)) {
     const keys = Object.keys(raw);
     const key = keys[0];
     if (keys.length === 1 && (key === "and" || key === "or" || key === "not") && Array.isArray(raw[key])) {
-      return { kind: key, items: (raw[key] as unknown[]).map(parseFilter) };
+      return { kind: key, items: (raw[key] as unknown[]).map((i) => parseFilter(i, depth + 1)) };
     }
   }
   return lost(raw);
@@ -154,7 +170,14 @@ function parseView(raw: unknown, n: number): BaseView {
 export function parseBase(source: string): BaseRead {
   const doc = parseDocument(source);
   if (doc.errors.length) return { ok: false, error: `The file is not valid YAML (${doc.errors[0].message.split("\n")[0]})` };
-  const raw = doc.toJS({ maxAliasCount: 100 }) as unknown;
+  try {
+    return readBase(doc.toJS({ maxAliasCount: 100 }) as unknown);
+  } catch (e) {
+    return { ok: false, error: `The file cannot be read (${(e instanceof Error ? e.message : String(e)).split("\n")[0]})` };
+  }
+}
+
+function readBase(raw: unknown): BaseRead {
   if (raw === null || raw === undefined) return { ok: true, base: { filters: null, formulas: {}, names: {}, views: [] } };
   if (!isObject(raw)) return { ok: false, error: "A base is a map with filters, formulas, properties and views" };
   if (raw.views !== undefined && !Array.isArray(raw.views)) return { ok: false, error: "\"views\" is a list" };
@@ -205,13 +228,29 @@ export function fileValue(row: QueryRow, name: string): string | undefined {
   }
 }
 
-const dayStart = (iso: string) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
+/** Whether `iso` (YYYY-MM-DD) is a day of the calendar: 2024-02-30 is not. */
+export function validDate(iso: string): boolean {
+  const [y, m, d] = iso.split("-").map(Number);
+  const t = new Date(Date.UTC(2000, 0, 1));
+  t.setUTCFullYear(y, m - 1, d);
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+}
+/** Local midnight of a day; `setFullYear` keeps years 0 to 99 from being read as 1900 to 1999. */
+const dayStart = (iso: string) => {
+  const [y, m, d] = iso.split("-").map(Number);
+  const t = new Date(2000, 0, 1);
+  t.setFullYear(y, m - 1, d);
+  t.setHours(0, 0, 0, 0);
+  return t.getTime();
+};
 const present = (row: QueryRow, key: string) => { const v = row.props[key]; return v === undefined ? [] : Array.isArray(v) ? v : [v]; };
 
 type Tri = boolean | null;
+/** The index matches a folder with SQLite LIKE, which ignores the case of ASCII letters only. */
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 function evalExpr(e: Expr, row: QueryRow): Tri {
-  if (e.k === "folder") return !e.folder || row.path.startsWith(`${e.folder}/`);
+  if (e.k === "folder") return !e.folder || asciiLower(row.path).startsWith(`${asciiLower(e.folder)}/`);
   // A tag test reaches this point only when it could not go to the index; it is not guessed.
   if (e.k === "tag") return null;
   const ref = propRef(e.prop);
@@ -254,6 +293,10 @@ function withoutTags(n: FilterNode): FilterNode {
 
 export interface BaseColumn { id: string; ref: PropRef; label: string }
 
+/** The name a column goes by in the table: its frontmatter key, but `note["title"]` for a key the saved-query index reads as
+ *  the page's own, so that column is drawn from the row's properties. */
+export const columnKey = (c: BaseColumn) => (c.ref.k !== "note" ? c.id : PSEUDO_KEYS.includes(c.ref.key) ? `note[${JSON.stringify(c.ref.key)}]` : c.ref.key);
+
 export interface Compiled {
   /** The part the index answers: the notebook, the first tag and folder, the property conditions and, when it can, the sort. */
   spec: QuerySpec;
@@ -285,14 +328,16 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
   const display = view.type === "table" ? "table" : view.type === "cards" ? "cards" : false;
   if (!display) unsupported.push(`View "${view.name}" is of type ${view.type}, which is not supported`);
 
-  // Filters: the top-level tests the index can answer go to it; the rest is evaluated over the rows it returns.
+  // Filters: the top-level tests the index can answer go to it; the rest is evaluated over the rows it returns. A property
+  // named like one of the saved query's own keys (title, path, notebook) is a frontmatter key here, so it is not pushed.
   const rest: FilterNode[] = [];
   for (const c of [...conjuncts(base.filters), ...conjuncts(view.filters)]) {
     const e = c.kind === "leaf" ? c.expr : null;
+    const ref = e?.k === "cmp" ? propRef(e.prop) : null;
     if (e?.k === "tag" && e.tags.length === 1 && !spec.from.tag) spec.from.tag = e.tags[0];
     else if (e?.k === "folder" && e.folder && spec.from.folder === null) spec.from.folder = e.folder;
-    else if (e?.k === "cmp" && propRef(e.prop).k === "note" && spec.where.length < MAX_WHERE) {
-      const cond: Cond = { prop: (propRef(e.prop) as { key: string }).key, op: OP_OF[e.op], value: wantText(e.lit) };
+    else if (e?.k === "cmp" && ref?.k === "note" && !PSEUDO_KEYS.includes(ref.key) && spec.where.length < MAX_WHERE) {
+      const cond: Cond = { prop: ref.key, op: OP_OF[e.op], value: wantText(e.lit) };
       spec.where.push(cond);
     } else rest.push(withoutTags(c));
   }
@@ -300,11 +345,20 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
   const dropped = unsupportedLeaves(residual);
   for (const d of dropped) unsupported.push(`Filter not applied: ${d}`);
   if (dropped.length) wider = true;
-  // A residual made only of unsupported tests changes nothing: it keeps every page.
-  const clientFilter = residual && rest.some((r) => r.kind !== "leaf" || r.expr) ? residual : null;
+  // Only a test that can be false for some page needs the rows: one that is unknown for every page keeps them all.
+  const needed = rest.filter(canBeFalse);
+  const clientFilter: FilterNode | null = needed.length ? { kind: "and", items: needed } : null;
 
-  // Columns, with the ones that cannot be shown named.
-  const columns: BaseColumn[] = view.order.map((id) => {
+  // Sort and grouping: a key that is a formula or a file property the index lacks is not applied.
+  const sortable = (p: string) => { const r = propRef(p); return r.k === "note" || (r.k === "file" && FILE_KNOWN.includes(r.name)); };
+  const sort = view.sort.filter((s) => { if (sortable(s.property)) return true; unsupported.push(`Sort by ${s.property} is not applied`); return false; });
+  let groupBy = view.groupBy;
+  if (groupBy && !sortable(groupBy.property)) { unsupported.push(`Grouping by ${groupBy.property} is not applied`); groupBy = null; }
+
+  // Columns: `order`, or, with none, the properties the base's filters, the sort and the grouping ask about, so that display
+  // names and file properties are resolved the same way.
+  const asked = view.order.length ? view.order : [...new Set([...filterProps(base.filters), ...filterProps(view.filters), ...sort.map((s) => s.property), ...(groupBy ? [groupBy.property] : [])])];
+  const columns: BaseColumn[] = asked.map((id) => {
     const ref = propRef(id);
     const norm = ref.k === "note" ? ref.key : id;
     return { id, ref, label: base.names[id] ?? base.names[norm] ?? norm };
@@ -314,19 +368,35 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
     else if (c.ref.k === "file" && !FILE_KNOWN.includes(c.ref.name)) unsupported.push(`Column ${c.id} is empty: the index does not have it`);
   }
 
-  // Sort and grouping: a key that is a formula or a file property the index lacks is not applied.
-  const sortable = (p: string) => { const r = propRef(p); return r.k === "note" || (r.k === "file" && FILE_KNOWN.includes(r.name)); };
-  const sort = view.sort.filter((s) => { if (sortable(s.property)) return true; unsupported.push(`Sort by ${s.property} is not applied`); return false; });
-  let groupBy = view.groupBy;
-  if (groupBy && !sortable(groupBy.property)) { unsupported.push(`Grouping by ${groupBy.property} is not applied`); groupBy = null; }
-  const notes = sort.every((s) => propRef(s.property).k === "note") && sort.length <= MAX_SORT;
-  spec.sort = notes ? sort.map((s) => ({ prop: (propRef(s.property) as { key: string }).key, dir: s.dir })) : [];
+  const index = sort.every((s) => { const r = propRef(s.property); return r.k === "note" && !PSEUDO_KEYS.includes(r.key); }) && sort.length <= MAX_SORT;
+  spec.sort = index ? sort.map((s) => ({ prop: (propRef(s.property) as { key: string }).key, dir: s.dir })) : [];
 
   let limit = view.limit ?? MAX_LIMIT;
   if (limit > MAX_LIMIT) { unsupported.push(`The limit of ${limit} rows is capped at ${MAX_LIMIT}`); limit = MAX_LIMIT; }
   spec.limit = limit;
-  spec.columns = columns.map((c) => (c.ref.k === "note" ? c.ref.key : c.id));
+  spec.columns = columns.map(columnKey);
   return { spec, clientFilter, unsupported, wider, type: view.type, name: view.name, display, columns, sort, groupBy, limit };
+}
+
+/** Whether a test can be false for some page (it can be true for some page): a test that is unknown can be neither. */
+function canBeFalse(n: FilterNode): boolean {
+  if (n.kind === "leaf") return n.expr !== null;
+  if (n.kind === "and") return n.items.some(canBeFalse);
+  if (n.kind === "or") return n.items.length > 0 && n.items.every(canBeFalse);
+  return n.items.some(canBeTrue);
+}
+function canBeTrue(n: FilterNode): boolean {
+  if (n.kind === "leaf") return n.expr !== null;
+  if (n.kind === "and") return n.items.every(canBeTrue);
+  if (n.kind === "or") return n.items.some(canBeTrue);
+  return n.items.every(canBeFalse);
+}
+
+/** The properties the comparisons of a filter ask about, in order. */
+function filterProps(n: FilterNode | null, out: string[] = []): string[] {
+  if (!n) return out;
+  if (n.kind === "leaf") { if (n.expr?.k === "cmp") out.push(n.expr.prop); } else n.items.forEach((i) => filterProps(i, out));
+  return out;
 }
 
 // ---- running a compiled view -----------------------------------------------------------------------------------------
@@ -334,7 +404,8 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
 /** A property of a row as text to sort and group by: the first value of a frontmatter property, or a file property. */
 export function sortValue(row: QueryRow, id: string): string | undefined {
   const r = propRef(id);
-  return r.k === "note" ? valueOf(row, r.key) : r.k === "file" ? fileValue(row, r.name) : undefined;
+  if (r.k === "note") { const v = row.props[r.key]; return Array.isArray(v) ? v[0] : v; }
+  return r.k === "file" ? fileValue(row, r.name) : undefined;
 }
 
 /** What a cell shows for a property of a row; the modified time is a date and time. */
@@ -362,35 +433,55 @@ export function sortBase(rows: QueryRow[], sort: SortBy[]): QueryRow[] {
   return out;
 }
 
+export interface BaseResult extends QueryResult {
+  /** The index returned its cap of rows and a filter or sort was applied here, so pages past the cap were not looked at. */
+  incomplete: boolean;
+}
+
 /** Run the view. The index answers it whole when it can; otherwise it returns up to 1,000 pages, and the filter, the sort and
  *  the limit are applied here (the cap on rows is then the cap on what the filter sees). */
-export async function runBase(c: Compiled): Promise<QueryResult> {
+export async function runBase(c: Compiled): Promise<BaseResult> {
   const clientWork = c.clientFilter !== null || (c.sort.length > 0 && c.spec.sort.length === 0);
-  if (!clientWork) return runQuery(c.spec);
+  if (!clientWork) return { ...(await runQuery(c.spec)), incomplete: false };
   const got = await runQuery({ ...c.spec, sort: [], limit: MAX_LIMIT });
   const rows = sortBase(got.rows.filter((r) => keeps(c.clientFilter, r)), c.sort).slice(0, c.limit);
-  return { rows, problems: got.problems };
+  return { rows, problems: got.problems, incomplete: got.rows.length >= MAX_LIMIT };
+}
+
+/** The values a property of a row holds, as the group key: a list by its items (so it differs from one text with commas), a
+ *  modified time by its exact value; none when the row has no value. */
+function groupKey(row: QueryRow, id: string): string[] | undefined {
+  const r = propRef(id);
+  const v = r.k === "note" ? row.props[r.key] : r.k === "file" ? fileValue(row, r.name) : undefined;
+  const list = Array.isArray(v) ? v : v === undefined ? [] : [v];
+  return list.length ? list : undefined;
 }
 
 /** `rows` in groups by a property, the groups ordered by its value, those without a value last; rows keep their order. */
-export function groupRows(rows: QueryRow[], by: SortBy): { name: string; rows: QueryRow[] }[] {
-  const groups = new Map<string, QueryRow[]>();
+export function groupRows(rows: QueryRow[], by: SortBy): { name: string; key: string; rows: QueryRow[] }[] {
+  const groups = new Map<string, { name: string; first: string | undefined; rows: QueryRow[] }>();
   for (const r of rows) {
-    const name = cellText(r, by.property);
-    groups.set(name, [...(groups.get(name) ?? []), r]);
+    const values = groupKey(r, by.property);
+    const key = values ? JSON.stringify(values) : "";
+    const g = groups.get(key) ?? { name: values ? cellText(r, by.property) : "", first: values?.[0], rows: [] };
+    g.rows.push(r);
+    groups.set(key, g);
   }
-  const names = [...groups.keys()].filter(Boolean).sort((a, b) => (by.dir === "desc" ? -1 : 1) * compareValues(a, b));
-  if (groups.has("")) names.push("");
-  return names.map((name) => ({ name, rows: groups.get(name)! }));
+  const keys = [...groups.keys()].filter((k) => k !== "").sort((a, b) => (by.dir === "desc" ? -1 : 1) * (compareValues(groups.get(a)!.first!, groups.get(b)!.first!) || (a < b ? -1 : a > b ? 1 : 0)));
+  if (groups.has("")) keys.push("");
+  return keys.map((key) => ({ name: groups.get(key)!.name, key, rows: groups.get(key)!.rows }));
 }
 
 // ---- edits -----------------------------------------------------------------------------------------------------------
 // The yaml Document says where each node is; an edit then changes only the bytes of the node it is about and copies every
 // other byte of the file, so comments, spacing, quoting, flow lists, key order and keys the app does not know stay as written.
 // Writing the Document out again would restyle all of them.
+// Token surgery is not trusted blindly: an edit that would replace or remove a node holding comments, anchors or aliases, a key
+// the app does not know in a sort entry, or explicit `? key` syntax is refused with a reason (the text is left as it was), and
+// every edit is read back: the new text must parse, convert and say what the edit meant, with the rest of the base unchanged.
 
-const IN_SOURCE = "That part of the file has a shape the controls do not edit, so edit it in Source";
 const FILTER_SHAPE = "This view's filter uses or, not or another shape, so edit it in Source";
+const refuse = (why: string) => new Error(`${why}, so edit it in Source`);
 const eolOf = (s: string) => (s.includes("\r\n") ? "\r\n" : "\n");
 const pad = (n: number) => " ".repeat(n);
 const lineStart = (s: string, pos: number) => s.lastIndexOf("\n", pos - 1) + 1;
@@ -405,9 +496,13 @@ function contentEnd(s: string, node: unknown, floor: number) {
   while (e > floor && /\s/.test(s[e - 1])) e--;
   return Math.max(e, floor);
 }
+/** A scalar for a block context (a line of a map or list): the yaml package's own quoting. */
 const scalarText = (v: string) => new Document(v.replace(/\r?\n/g, " ")).toString({ lineWidth: 0 }).trimEnd();
+/** A scalar for a flow context (between brackets or braces): a plain word, else double quoted, since `[`, `]`, `,` and `:`
+ *  end or split a plain scalar there. */
+const flowText = (v: string) => (/^[A-Za-z_][\w.-]*$/.test(v) && !/^(true|false|null|yes|no|on|off|y|n)$/i.test(v) ? v : JSON.stringify(v.replace(/\r?\n/g, " ")));
 const quoted = (v: string) => `'${v.replace(/'/g, "''")}'`;
-const flowList = (items: string[]) => `[${items.map(scalarText).join(", ")}]`;
+const flowList = (items: string[]) => `[${items.map(flowText).join(", ")}]`;
 
 function insertLines(s: string, at: number, lines: string[]) {
   const eol = eolOf(s);
@@ -420,8 +515,40 @@ function openDoc(source: string): { top: YAMLMap | null } {
   if (doc.errors.length) throw new Error(`The file is not valid YAML (${doc.errors[0].message.split("\n")[0]})`);
   if (doc.contents === null) return { top: null };
   if (!isMap(doc.contents)) throw new Error("A base is a map with filters, formulas, properties and views");
-  if (doc.contents.flow) throw new Error(IN_SOURCE);
+  if (doc.contents.flow) throw refuse("The file is written as one map in braces");
   return { top: doc.contents };
+}
+
+// What an edit may not touch.
+function hasAnchor(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (isAlias(node) || (node as { anchor?: string }).anchor) return true;
+  if (isMap(node)) return node.items.some((p) => hasAnchor(p.key) || hasAnchor(p.value));
+  if (isSeq(node)) return node.items.some(hasAnchor);
+  return false;
+}
+function hasComment(node: unknown, self: boolean): boolean {
+  if (!node || typeof node !== "object") return false;
+  const n = node as { comment?: string | null; commentBefore?: string | null };
+  if (self && (n.comment || n.commentBefore)) return true;
+  if (isMap(node)) return node.items.some((p) => hasComment(p.key, true) || hasComment(p.value, true));
+  if (isSeq(node)) return node.items.some((i) => hasComment(i, true));
+  return false;
+}
+/** A map the controls may add to or change a key of: not anchored, with no `? key` entries. */
+function guardMap(s: string, map: YAMLMap) {
+  if ((map as { anchor?: string }).anchor) throw refuse("This part of the file has an anchor (&name) that other parts may refer to");
+  for (const p of map.items) {
+    const at = rangeOf(p.key)?.[0];
+    if (at !== undefined && s.slice(lineStart(s, at), at).includes("?")) throw refuse("This part of the file uses explicit keys (? key)");
+  }
+}
+/** The value of `pair` about to be replaced or removed: no anchor or alias inside it, and no comment that would be lost. */
+function guardNode(pair: Pair, whole: boolean) {
+  const v = pair.value;
+  if (hasAnchor(v) || hasAnchor(pair.key)) throw refuse("This part of the file has an anchor (&name) or an alias (*name)");
+  const block = (isMap(v) || isSeq(v)) && !v.flow;
+  if (hasComment(pair.key, true) || hasComment(v, whole || block)) throw refuse("This part of the file has comments the controls would lose");
 }
 
 const pairOf = (map: YAMLMap, key: string) => map.items.find((p) => isScalar(p.key) && p.key.value === key);
@@ -429,16 +556,26 @@ const pairEnd = (s: string, pair: Pair) => contentEnd(s, pair.value, rangeOf(pai
 
 type Put = { inline: string } | { lines: string[] };
 
-/** The key of a block map set to a value on its line, or to the lines under it; added after the last key when it is not there. */
-function putKey(s: string, map: YAMLMap, key: string, v: Put): string {
-  if (map.flow || !map.items.length) throw new Error(IN_SOURCE);
+/** The key of a map set to a value on its line, or to the lines under it; added after the last key when it is not there. A flow
+ *  map (`{ type: table }`) takes inline values only. `whole` refuses a comment anywhere on the replaced value. */
+function putKey(s: string, map: YAMLMap, key: string, v: Put, whole = false): string {
+  guardMap(s, map);
+  if (!map.items.length && !map.flow) throw refuse("That part of the file is empty");
   const pair = pairOf(map, key);
+  if (map.flow && !("inline" in v)) throw refuse("This view is written in braces");
   const col = (r: [number, number]) => r[0] - lineStart(s, r[0]);
   if (!pair) {
+    if (map.flow) {
+      const close = rangeOf(map)![1] - 1;
+      if (!map.items.length) return s.slice(0, close) + `${key}: ${(v as { inline: string }).inline}` + s.slice(close);
+      const at = pairEnd(s, map.items[map.items.length - 1]);
+      return s.slice(0, at) + `, ${key}: ${(v as { inline: string }).inline}` + s.slice(at);
+    }
     const c = col(rangeOf(map.items[0].key)!);
     const at = nextLine(s, pairEnd(s, map.items[map.items.length - 1]));
     return insertLines(s, at, "inline" in v ? [`${pad(c)}${key}: ${v.inline}`] : [`${pad(c)}${key}:`, ...v.lines.map((l) => pad(c + 2) + l)]);
   }
+  guardNode(pair, whole);
   const keyRange = rangeOf(pair.key)!;
   const colon = s.indexOf(":", keyRange[1]) + 1;
   const end = Math.max(colon, pairEnd(s, pair));
@@ -450,15 +587,18 @@ function putKey(s: string, map: YAMLMap, key: string, v: Put): string {
 function removeKey(s: string, map: YAMLMap, key: string): string {
   const pair = pairOf(map, key);
   if (!pair) return s;
-  if (map.flow) throw new Error(IN_SOURCE);
+  guardMap(s, map);
+  if (map.flow) throw refuse("This view is written in braces");
+  guardNode(pair, true);
   const at = rangeOf(pair.key)![0];
   const start = lineStart(s, at);
-  if (s.slice(start, at).trim()) throw new Error(IN_SOURCE);
+  if (s.slice(start, at).trim()) throw refuse("This key shares its line with a list dash");
   return s.slice(0, start) + s.slice(nextLine(s, pairEnd(s, pair)));
 }
 
 /** An item added to the end of a list: in the brackets of a flow list, or as lines after the last item of a block list. */
 function appendItem(s: string, seq: YAMLSeq, lines: string[], inline: string): string {
+  if ((seq as { anchor?: string }).anchor) throw refuse("This list has an anchor (&name) that other parts may refer to");
   if (seq.flow) {
     const close = rangeOf(seq)![1] - 1;
     if (!seq.items.length) return s.slice(0, close) + inline + s.slice(close);
@@ -467,7 +607,7 @@ function appendItem(s: string, seq: YAMLSeq, lines: string[], inline: string): s
   }
   const first = rangeOf(seq.items[0])![0];
   const dash = s.slice(lineStart(s, first), first).lastIndexOf("-");
-  if (dash < 0) throw new Error(IN_SOURCE);
+  if (dash < 0) throw refuse("This list has its dash on a line of its own");
   return insertLines(s, nextLine(s, contentEnd(s, seq, 0)), lines.map((l, i) => pad(dash) + (i === 0 ? "- " : "  ") + l));
 }
 
@@ -476,6 +616,8 @@ function removeItem(s: string, seq: YAMLSeq, n: number): string {
   const item = seq.items[n];
   const range = rangeOf(item);
   if (!range) return s;
+  if ((seq as { anchor?: string }).anchor || hasAnchor(item)) throw refuse("This list has an anchor (&name) or an alias (*name)");
+  if (hasComment(item, true)) throw refuse("This item has a comment the controls would lose");
   const [a, b] = range;
   if (seq.flow) {
     if (seq.items.length === 1) return s.slice(0, a) + s.slice(b);
@@ -489,63 +631,119 @@ function viewAt(source: string, i: number): YAMLMap {
   const { top } = openDoc(source);
   const views: unknown = top?.get("views", true);
   const view = isSeq(views) ? views.get(i, true) : undefined;
-  if (!isMap(view)) throw new Error("That view is not a map, so edit it in Source");
+  if (!isMap(view)) throw refuse("That view is not a map");
   return view;
+}
+
+/** `next` when it reads back as the edit meant: it parses and converts, `check` finds what was changed, and the rest of the base
+ *  (every other view, the filters, formulas and names) is as it was. `check` returns a reason when the edit did not take. */
+function verified(before: string, next: string, edited: number | null, check: (b: Base) => string | null): string {
+  const after = parseBase(next);
+  if (!after.ok) throw new Error(`The edit would make the file invalid (${after.error}), so nothing was changed`);
+  const why = check(after.base);
+  if (why) throw new Error(`The edit would not read back as intended (${why}), so nothing was changed`);
+  const was = parseBase(before);
+  if (was.ok) {
+    const n = was.base.views.length;
+    const rest = (x: Base) => JSON.stringify([x.filters, x.formulas, x.names, edited === null ? x.views.slice(0, n) : x.views.filter((_, j) => j !== edited)]);
+    if (rest(after.base) !== rest(was.base)) throw new Error("The edit would change more than it was meant to, so nothing was changed");
+  }
+  return next;
 }
 
 export function addView(source: string, name: string, type = "table"): string {
   const { top } = openDoc(source);
   const lines = [`type: ${scalarText(type)}`, `name: ${scalarText(name)}`];
-  if (!top) return insertLines(source, source.length, ["views:", `  - ${lines[0]}`, `    ${lines[1]}`]);
+  const was = parseBase(source);
+  const count = was.ok ? was.base.views.length : 0;
+  const check = (b: Base) => (b.views.length === count + 1 && b.views[count].name === name && b.views[count].type === type ? null : "the new view is not there");
+  if (!top) return verified(source, insertLines(source, source.length, ["views:", `  - ${lines[0]}`, `    ${lines[1]}`]), null, check);
+  guardMap(source, top);
   const views: unknown = top.get("views", true);
-  if (isSeq(views) && !views.flow) return appendItem(source, views, lines, "");
-  if (views === undefined || views === null || (isScalar(views) && views.value === null) || (isSeq(views) && views.flow && !views.items.length)) {
-    return putKey(source, top, "views", { lines: [`- ${lines[0]}`, `  ${lines[1]}`] });
+  if (isSeq(views)) {
+    if (!views.items.length && views.flow) return verified(source, putKey(source, top, "views", { lines: [`- ${lines[0]}`, `  ${lines[1]}`] }, true), null, check);
+    return verified(source, appendItem(source, views, lines, `{ type: ${flowText(type)}, name: ${flowText(name)} }`), null, check);
   }
-  throw new Error(IN_SOURCE);
+  if (views === undefined || views === null || (isScalar(views) && views.value === null)) {
+    return verified(source, putKey(source, top, "views", { lines: [`- ${lines[0]}`, `  ${lines[1]}`] }, true), null, check);
+  }
+  throw refuse("The views are not a list");
 }
 
-export const renameView = (source: string, i: number, name: string) => putKey(source, viewAt(source, i), "name", { inline: scalarText(name) });
+export function renameView(source: string, i: number, name: string): string {
+  const view = viewAt(source, i);
+  const next = putKey(source, view, "name", { inline: view.flow ? flowText(name) : scalarText(name) });
+  return verified(source, next, i, (b) => (b.views[i]?.name === name ? null : "the name is different"));
+}
 
 export function setOrder(source: string, i: number, ids: string[]): string {
   const view = viewAt(source, i);
-  return ids.length ? putKey(source, view, "order", { inline: flowList(ids) }) : removeKey(source, view, "order");
+  const old = pairOf(view, "order")?.value;
+  if (isSeq(old) && old.items.some((x) => !isScalar(x))) throw refuse("This view's columns are not all plain names");
+  const next = ids.length ? putKey(source, view, "order", { inline: flowList(ids) }) : removeKey(source, view, "order");
+  return verified(source, next, i, (b) => (JSON.stringify(b.views[i]?.order) === JSON.stringify(ids) ? null : "the columns are different"));
 }
 
 export function setSort(source: string, i: number, sort: SortBy[]): string {
   const view = viewAt(source, i);
-  if (!sort.length) return removeKey(source, view, "sort");
-  return putKey(source, view, "sort", { lines: sort.flatMap((k) => [`- property: ${scalarText(k.property)}`, `  direction: ${k.dir === "desc" ? "DESC" : "ASC"}`]) });
+  const old = pairOf(view, "sort")?.value;
+  // A sort entry may hold keys the app does not keep, so the list is only rebuilt when every entry is just a property and a direction.
+  if (old !== undefined && old !== null && !(isScalar(old) && old.value === null)) {
+    const plain = isSeq(old) && old.items.every((e) => isMap(e) && e.items.every((p) => isScalar(p.key) && (p.key.value === "property" || p.key.value === "direction")));
+    if (!plain) throw refuse("This view's sort has entries with fields the controls do not keep");
+  }
+  const next = !sort.length ? removeKey(source, view, "sort")
+    : putKey(source, view, "sort", { lines: sort.flatMap((k) => [`- property: ${scalarText(k.property)}`, `  direction: ${k.dir === "desc" ? "DESC" : "ASC"}`]) });
+  return verified(source, next, i, (b) => (JSON.stringify(b.views[i]?.sort) === JSON.stringify(sort) ? null : "the sort is different"));
+}
+
+/** The id a person's text names: a plain word, a `note.`, `file.` or `formula.` property, or `note["..."]`; any other text is the
+ *  name of a frontmatter property that is not a plain word, so it is written in brackets. */
+export function idOf(text: string): string {
+  const t = text.trim();
+  return /^(?:(?:note|file|formula)\.)?[A-Za-z_][\w-]*$/.test(t) || BRACKET.test(t) ? t : `note[${JSON.stringify(t)}]`;
 }
 
 /** The expression text of a simple filter row: `status == "done"`, `year >= 2020`, `file.mtime > date("2024-01-01")`. */
 export function filterText(prop: string, op: Cmp, value: string): string {
   const v = value.trim();
-  const ref = propRef(prop.trim());
-  const lit = ref.k === "file" && ref.name === "mtime" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? `date("${v}")`
+  const id = idOf(prop);
+  const ref = propRef(id);
+  const dated = ref.k === "file" && ref.name === "mtime" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  if (dated && !validDate(v)) throw new Error(`${v} is not a day of the calendar`);
+  const lit = dated ? `date("${v}")`
     : /^-?\d+(\.\d+)?$/.test(v) || v === "true" || v === "false" ? v
     : JSON.stringify(v);
-  return `${prop.trim()} ${op} ${lit}`;
+  return `${id} ${op} ${lit}`;
 }
 
 /** The `and` list a view's filter is, when it is one: `and:` alone as its only key. */
 const andSeq = (filters: unknown): YAMLSeq | null => {
   if (!isMap(filters) || filters.items.length !== 1) return null;
+  if ((filters as { anchor?: string }).anchor) throw refuse("This filter has an anchor (&name) that other parts may refer to");
   const [pair] = filters.items;
   return isScalar(pair.key) && pair.key.value === "and" && isSeq(pair.value) ? pair.value : null;
 };
 
+const rowsOf = (b: Base, i: number) => filterRows(b.views[i]).map((r) => r.source.trim());
+
 export function addFilterRow(source: string, i: number, row: { prop: string; op: Cmp; value: string }): string {
   const view = viewAt(source, i);
-  const item = quoted(filterText(row.prop, row.op, row.value));
+  const text = filterText(row.prop, row.op, row.value);
+  const item = quoted(text);
+  const was = parseBase(source);
+  const before = was.ok ? rowsOf(was.base, i) : [];
+  const check = (b: Base) => (JSON.stringify(rowsOf(b, i)) === JSON.stringify([...before, text]) ? null : "the filter rows are different");
   const old: unknown = view.get("filters", true);
   const seq = andSeq(old);
-  if (seq) return appendItem(source, seq, [item], item);
-  if (old === undefined || old === null || (isScalar(old) && old.value === null)) return putKey(source, view, "filters", { lines: ["and:", `  - ${item}`] });
+  if (seq) return verified(source, appendItem(source, seq, [item], item), i, check);
+  if (old === undefined || old === null || (isScalar(old) && old.value === null)) return verified(source, putKey(source, view, "filters", { lines: ["and:", `  - ${item}`] }, true), i, check);
   // A filter that is one string becomes the first item of the list.
   if (isScalar(old) && typeof old.value === "string") {
     const [a, b] = rangeOf(old)!;
-    return putKey(source, view, "filters", { lines: ["and:", `  - ${source.slice(a, b)}`, `  - ${item}`] });
+    const plain = old.type === "PLAIN" || old.type === "QUOTE_SINGLE" || old.type === "QUOTE_DOUBLE";
+    const first = plain && !source.slice(a, b).includes("\n") ? source.slice(a, b) : quoted(old.value.trim());
+    return verified(source, putKey(source, view, "filters", { lines: ["and:", `  - ${first}`, `  - ${item}`] }, true), i, check);
   }
   throw new Error(FILTER_SHAPE);
 }
@@ -553,10 +751,13 @@ export function addFilterRow(source: string, i: number, row: { prop: string; op:
 /** Remove item `n` of the view's `and` list (the only item of a filter that is one string); the filter goes with its last one. */
 export function removeFilterRow(source: string, i: number, n: number): string {
   const view = viewAt(source, i);
+  const was = parseBase(source);
+  const before = was.ok ? rowsOf(was.base, i) : [];
+  const check = (b: Base) => (JSON.stringify(rowsOf(b, i)) === JSON.stringify(before.filter((_, j) => j !== n)) ? null : "the filter rows are different");
   const old: unknown = view.get("filters", true);
   const seq = andSeq(old);
-  if (seq) return seq.items.length <= 1 ? removeKey(source, view, "filters") : removeItem(source, seq, n);
-  if (isScalar(old) && typeof old.value === "string" && n === 0) return removeKey(source, view, "filters");
+  if (seq) return verified(source, seq.items.length <= 1 ? removeKey(source, view, "filters") : removeItem(source, seq, n), i, check);
+  if (isScalar(old) && typeof old.value === "string" && n === 0) return verified(source, removeKey(source, view, "filters"), i, check);
   throw new Error(FILTER_SHAPE);
 }
 

@@ -17,6 +17,8 @@ export interface PageChange {
   expected?: string;
   /** The new text for the page's text (LF line endings), or null when what the change is about is no longer there. */
   change: (text: string) => string | null;
+  /** Run on the text of an open page that has unsaved edits, before `change`; it throws to refuse the write. */
+  check?: (text: string) => void;
 }
 
 /** What happened to a page: written, or changed in an open page that has unsaved edits and so stays unsaved. */
@@ -26,10 +28,10 @@ const MOVED = "changed since it was read, so nothing was written";
 const gone = (path: string) => new Error(`${path} ${MOVED}: what you changed is no longer there. The list was refreshed`);
 const stale = (path: string) => new Error(`${path} ${MOVED}. The list was refreshed`);
 
-export async function changePage({ ref, expected, change }: PageChange): Promise<Written> {
+export async function changePage({ ref, expected, change, check }: PageChange): Promise<Written> {
   const key = keyOf(ref);
   const open = useDocuments.getState().docs[key];
-  if (open) return changeOpen(ref, key, open, expected, change);
+  if (open) return changeOpen(ref, key, open, expected, change, check);
   const loaded = await readDoc(ref);
   if (loaded.readOnly || loaded.binary) throw new Error(`${ref.path} cannot be edited here: ${loaded.readOnly ?? "it is not a text file"}. Nothing was written`);
   if (expected && loaded.sha256 !== expected) throw stale(ref.path);
@@ -41,13 +43,14 @@ export async function changePage({ ref, expected, change }: PageChange): Promise
   return "saved";
 }
 
-async function changeOpen(ref: FileRef, key: string, doc: DocState, expected: string | undefined, change: (text: string) => string | null): Promise<Written> {
+async function changeOpen(ref: FileRef, key: string, doc: DocState, expected: string | undefined, change: (text: string) => string | null, check?: (text: string) => void): Promise<Written> {
   if ((doc.status !== "clean" && doc.status !== "dirty") || !doc.base) {
     const why = doc.status === "readOnly" ? "is read-only" : doc.status === "stale" ? "has edits that conflict with the file; resolve them first" : "is busy; try again in a moment";
     throw new Error(`${ref.path} is open and ${why}, so it was not changed`);
   }
   // What the open page was last known to hold on disk is what the list has to match.
   if (expected && doc.base.stamp.sha256 !== expected) throw stale(ref.path);
+  if (doc.status === "dirty") check?.(doc.text);
   const next = change(doc.text);
   if (next === null) throw gone(ref.path);
   if (next === doc.text) return doc.status === "clean" ? "saved" : "unsaved";

@@ -1,12 +1,13 @@
 // A `.base` file drawn as a table or cards over a notebook's pages (DOCOS-1H Stage E). The controls change the file's text
-// through `onChange`, the tab's normal edit path, so save, drafts and undo work as for any text file.
+// through `onChange`, the tab's normal edit path, so drafts and Save work as for any text file. The controls have no undo of
+// their own: History and Source are the way back. An edit the controls refuse (a shape they do not keep, or one that would
+// not read back as meant) leaves the text as it was and says why, with Open Source.
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { classify } from "../../lib/errors";
 import { notebooksQuery } from "../../lib/notebooks";
 import { INDEX_KEY } from "../../lib/noteindex";
-import { toast } from "../../ui/toast";
-import { addFilterRow, addView, cellText, compileView, filterRows, groupRows, parseBase, removeFilterRow, renameView, runBase, setOrder, setSort, type Base, type Cmp, type SortBy } from "./bases";
+import { PSEUDO_KEYS, addFilterRow, addView, cellText, columnKey, compileView, filterRows, groupRows, idOf, parseBase, removeFilterRow, renameView, runBase, setOrder, setSort, type Base, type Cmp, type SortBy } from "./bases";
 import { Cards, Table, useWriteProp, type Shape } from "./QueryView";
 import type { QueryRow } from "./queries";
 
@@ -16,20 +17,41 @@ const sortText = (sort: SortBy[]) => sort.map((s) => `${s.property} ${s.dir}`).j
 function parseSort(raw: string): SortBy[] {
   return raw.split(",").map((part) => part.trim().split(/\s+/).filter(Boolean)).filter((t) => t.length).map((t) => {
     const last = t[t.length - 1].toLowerCase();
-    return t.length > 1 && (last === "asc" || last === "desc") ? { property: t.slice(0, -1).join(" "), dir: last } : { property: t.join(" "), dir: "asc" };
+    const named = t.length > 1 && (last === "asc" || last === "desc");
+    return { property: idOf((named ? t.slice(0, -1) : t).join(" ")), dir: named ? (last as "asc" | "desc") : "asc" };
   });
 }
 
-/** A text input that applies its value when it loses focus or gets Enter. */
-function Field({ label, value, onCommit, wide }: { label: string; value: string; onCommit: (v: string) => void; wide?: boolean }) {
-  const done = (v: string) => { if (v.trim() !== value.trim()) onCommit(v); };
+// Fields with a value typed but not applied, by the key of the document they edit: Save applies them first (Ctrl+S does not
+// blur a field), and a save is not done when one is refused.
+const pending = new Map<string, Set<() => boolean>>();
+/** Apply what is typed in the open Base controls of a document; false when an edit was refused. */
+export function flushBase(docKey: string): boolean {
+  let ok = true;
+  for (const f of [...(pending.get(docKey) ?? [])]) if (!f()) ok = false;
+  return ok;
+}
+
+/** A text input that applies its value when it loses focus or gets Enter. `onCommit` says whether the edit was made. */
+function Field({ docKey, label, value, onCommit, wide }: { docKey: string; label: string; value: string; onCommit: (v: string) => boolean; wide?: boolean }) {
+  const input = useRef<HTMLInputElement>(null);
+  const done = (v: string) => (v.trim() === value.trim() ? true : onCommit(v));
+  const commit = useRef(done);
+  commit.current = done;
+  useEffect(() => {
+    const flush = () => (input.current ? commit.current(input.current.value) : true);
+    const set = pending.get(docKey) ?? new Set();
+    set.add(flush);
+    pending.set(docKey, set);
+    return () => { set.delete(flush); };
+  }, [docKey]);
   return (
-    <label>{label} <input key={value} defaultValue={value} style={wide ? { minWidth: "16rem" } : undefined} onBlur={(e) => done(e.target.value)}
+    <label>{label} <input ref={input} key={value} defaultValue={value} style={wide ? { minWidth: "16rem" } : undefined} onBlur={(e) => done(e.target.value)}
       onKeyDown={(e) => { if (e.key === "Enter") done((e.target as HTMLInputElement).value); }} /></label>
   );
 }
 
-function AddFilter({ onAdd }: { onAdd: (row: { prop: string; op: Cmp; value: string }) => void }) {
+function AddFilter({ onAdd }: { onAdd: (row: { prop: string; op: Cmp; value: string }) => boolean }) {
   const [prop, setProp] = useState("");
   const [op, setOp] = useState<Cmp>("==");
   const [value, setValue] = useState("");
@@ -38,13 +60,17 @@ function AddFilter({ onAdd }: { onAdd: (row: { prop: string; op: Cmp; value: str
       <input aria-label="Filter property" placeholder="property" value={prop} onChange={(e) => setProp(e.target.value)} />
       <select aria-label="Filter operator" value={op} onChange={(e) => setOp(e.target.value as Cmp)}>{OPS.map((o) => <option key={o}>{o}</option>)}</select>
       <input aria-label="Filter value" placeholder="value" value={value} onChange={(e) => setValue(e.target.value)} />
-      <button type="button" disabled={!prop.trim()} onClick={() => { onAdd({ prop, op, value }); setProp(""); setValue(""); }}>Add filter</button>
+      <button type="button" disabled={!prop.trim()} onClick={() => { if (onAdd({ prop, op, value })) { setProp(""); setValue(""); } }}>Add filter</button>
     </div>
   );
 }
 
-function BaseBody({ text, base, notebook, readOnly, onChange }: { text: string; base: Base; notebook: string; readOnly: boolean; onChange: (text: string) => void }) {
+function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource }: { docKey: string; text: string; base: Base; notebook: string; readOnly: boolean; onChange: (text: string) => void; onSource: () => void }) {
   const [picked, setPicked] = useState(0);
+  const [issue, setIssue] = useState<string | null>(null);
+  // Several fields can be applied in one go (Save), so each edit builds on the text the one before made.
+  const latest = useRef(text);
+  latest.current = text;
   const index = Math.min(picked, Math.max(0, base.views.length - 1));
   const compiled = useMemo(() => (base.views.length ? compileView(base, index, notebook) : null), [base, index, notebook]);
   const write = useWriteProp();
@@ -58,19 +84,33 @@ function BaseBody({ text, base, notebook, readOnly, onChange }: { text: string; 
     queryFn: () => runBase(compiled!),
     enabled: !!compiled?.display,
   });
-  const edit = (change: (text: string) => string) => {
-    try { onChange(change(text)); } catch (e) { toast(e instanceof Error ? e.message : classify(e).message, "error"); }
+  /** Make an edit of the text; a refusal leaves the text as it was, says why, and offers Source. */
+  const edit = (change: (text: string) => string): boolean => {
+    try {
+      const next = change(latest.current);
+      latest.current = next;
+      onChange(next);
+      setIssue(null);
+      return true;
+    } catch (e) {
+      setIssue(e instanceof Error ? e.message : classify(e).message);
+      return false;
+    }
   };
-  const addNew = () => { edit((t) => addView(t, `View ${base.views.length + 1}`)); setPicked(base.views.length); };
+  const addNew = () => { if (edit((t) => addView(t, `View ${base.views.length + 1}`))) setPicked(base.views.length); };
+  const problem = issue && (
+    <div className="banner warn note-banner" role="alert">{issue}. Nothing was changed. <button type="button" onClick={onSource}>Open Source</button></div>
+  );
 
   if (!compiled) {
-    return <div className="base-view"><p className="muted pad">This base has no views.</p>{!readOnly && <div className="base-bar"><button type="button" onClick={addNew}>Add view</button></div>}</div>;
+    return <div className="base-view">{problem}<p className="muted pad">This base has no views.</p>{!readOnly && <div className="base-bar"><button type="button" onClick={addNew}>Add view</button></div>}</div>;
   }
   const view = base.views[index];
-  const byKey = new Map(compiled.columns.map((c) => [c.ref.k === "note" ? c.ref.key : c.id, c]));
+  const byKey = new Map(compiled.columns.map((c) => [columnKey(c), c]));
   const shape: Shape = {
     label: (c) => byKey.get(c)?.label ?? c,
-    read: (row, c) => { const col = byKey.get(c); return col && col.ref.k !== "note" ? cellText(row, col.id) : null; },
+    // A file property, a formula, or a frontmatter key the saved-query index reads as the page's own is drawn from the row.
+    read: (row, c) => { const col = byKey.get(c); return col && (col.ref.k !== "note" || PSEUDO_KEYS.includes(col.ref.key)) ? cellText(row, col.id) : null; },
   };
   const rows = result.data?.rows ?? [];
   const show = (list: QueryRow[]): ReactNode => compiled.display === "cards"
@@ -89,9 +129,9 @@ function BaseBody({ text, base, notebook, readOnly, onChange }: { text: string; 
       {!readOnly && (
         <details className="base-edit">
           <summary>Edit view</summary>
-          <Field label="Name" value={view.name} onCommit={(v) => v.trim() && edit((t) => renameView(t, index, v.trim()))} />
-          <Field label="Columns" wide value={view.order.join(", ")} onCommit={(v) => edit((t) => setOrder(t, index, v.split(",").map((s) => s.trim()).filter(Boolean)))} />
-          <Field label="Sort" wide value={sortText(view.sort)} onCommit={(v) => edit((t) => setSort(t, index, parseSort(v)))} />
+          <Field docKey={docKey} label="Name" value={view.name} onCommit={(v) => !v.trim() || edit((t) => renameView(t, index, v.trim()))} />
+          <Field docKey={docKey} label="Columns" wide value={view.order.join(", ")} onCommit={(v) => edit((t) => setOrder(t, index, v.split(",").map(idOf).filter((s) => s !== 'note[""]')))} />
+          <Field docKey={docKey} label="Sort" wide value={sortText(view.sort)} onCommit={(v) => edit((t) => setSort(t, index, parseSort(v)))} />
           <div>
             {filterRows(view).map((f) => (
               <div key={f.index} className="row"><code>{f.source}</code>
@@ -101,6 +141,7 @@ function BaseBody({ text, base, notebook, readOnly, onChange }: { text: string; 
           </div>
         </details>
       )}
+      {problem}
       {!!compiled.unsupported.length && (
         <div className="banner warn note-banner" role="note">
           Kept in the file but not supported here: {compiled.unsupported.join("; ")}.
@@ -112,11 +153,11 @@ function BaseBody({ text, base, notebook, readOnly, onChange }: { text: string; 
           {result.isLoading && <p className="muted pad">Running the view…</p>}
           {result.error && <p className="error pad">{classify(result.error).message}</p>}
           {result.data?.problems.map((p) => <p key={p} className="error small pad">{p}</p>)}
+          {result.data?.incomplete && <p className="muted small pad" role="note">Only the first 1,000 pages of the notebook were checked against the filters and sort, so the results may be incomplete.</p>}
           {result.data && !rows.length && <p className="muted pad">No page matches this view.</p>}
-          {result.data && rows.length >= 1000 && compiled.clientFilter && <p className="muted small pad">Only the first 1,000 pages of the notebook were checked against the filters.</p>}
           {!!rows.length && (compiled.groupBy
             ? groupRows(rows, compiled.groupBy).map((g) => (
-              <section key={g.name} className="base-group" aria-label={g.name || "No value"}>
+              <section key={g.key} className="base-group" aria-label={g.name || "No value"}>
                 <h3>{g.name || `No ${compiled.groupBy!.property}`} <span className="muted small">{g.rows.length}</span></h3>
                 {show(g.rows)}
               </section>
@@ -129,7 +170,7 @@ function BaseBody({ text, base, notebook, readOnly, onChange }: { text: string; 
 }
 
 /** The base `text` holds, drawn; a text that is not a base shows why and offers Source. */
-export function BaseView({ text, notebook, readOnly, onChange, onSource }: { text: string; notebook: string; readOnly: boolean; onChange: (text: string) => void; onSource: () => void }) {
+export function BaseView({ docKey, text, notebook, readOnly, onChange, onSource }: { docKey: string; text: string; notebook: string; readOnly: boolean; onChange: (text: string) => void; onSource: () => void }) {
   const parsed = useMemo(() => parseBase(text), [text]);
   if (!parsed.ok) {
     return (
@@ -139,5 +180,5 @@ export function BaseView({ text, notebook, readOnly, onChange, onSource }: { tex
       </div>
     );
   }
-  return <BaseBody text={text} base={parsed.base} notebook={notebook} readOnly={readOnly} onChange={onChange} />;
+  return <BaseBody docKey={docKey} text={text} base={parsed.base} notebook={notebook} readOnly={readOnly} onChange={onChange} onSource={onSource} />;
 }

@@ -137,6 +137,14 @@ describe("editing a table cell", () => {
     expect(files.get("A.md")).toBe(page("A", "todo"));
   });
 
+  it("keeps a one-item list a list, though the index holds it as one value, and splits only outside quotes", async () => {
+    files.set("A.md", page("A", "todo", "\ntags: [x]"));
+    indexed[0] = { ...indexed[0], sha256: sha(files.get("A.md")!), props: { ...indexed[0].props, tags: "x" } };
+    await render(<QueryBlock source={JSON.stringify({ version: 1, columns: ["tags"], sort: [{ prop: "title" }] })} />);
+    await edit(0, 1, '"a, b", c');
+    expect(files.get("A.md")).toBe(page("A", "todo", '\ntags: ["a, b", c]'));
+  });
+
   it("refuses a page that changed since the table was drawn, and says so", async () => {
     await render(<QueryBlock source={TABLE} />);
     files.set("B.md", page("B", "doing", "\nowner: someone"));

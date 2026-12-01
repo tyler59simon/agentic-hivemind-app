@@ -18,6 +18,7 @@ const indexed = [
   { notebook: "nb-1", path: "Dune.md", title: "Dune", sha256: "h1", mtimeMs: 1_700_000_000_000, props: { status: "reading", price: "10" } },
   { notebook: "nb-1", path: "Emma.md", title: "Emma", sha256: "h2", mtimeMs: 1_600_000_000_000, props: { status: "later" } },
 ];
+let big: unknown[] | null = null;
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, a: Record<string, unknown>) => {
@@ -26,7 +27,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\nb", title: "Notebook", added: "" }];
       case "notebook_tree": return { entries: [...files.keys()].map((p) => ({ path: p, kind: /\.md$/.test(p) ? "page" : "text" })), truncated: false };
-      case "index_query": return indexed;
+      case "index_query": return big ?? indexed;
       case "file_read":
         if (!files.has(path)) throw new Error(`${path} not found`);
         return { text: files.get(path), sha256: sha(files.get(path)!), size: files.get(path)!.length, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf" }, readOnly: null, binary: false };
@@ -48,7 +49,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { FileTab } = await import("./FileTab");
+const { FileTab, saveFileTab } = await import("./FileTab");
 const actions = await import("./actions");
 const { useWorkspace } = await import("../../workspace/store");
 const { useApp } = await import("../../store");
@@ -78,6 +79,7 @@ async function until(what: () => unknown, label = "the page") {
 const click = (el: Element | null) => act(async () => { (el as HTMLElement).click(); });
 const button = (el: ParentNode, text: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.trim() === text) ?? null;
 const tabs = (el: ParentNode) => [...el.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
+const saves = () => calls.filter((c) => c.cmd === "file_save");
 const headers = (el: ParentNode) => [...el.querySelectorAll("thead th")].map((h) => h.textContent);
 
 const BASE = `# my reading list
@@ -110,7 +112,7 @@ async function open(path: string, mode?: "board" | "source") {
 }
 
 beforeEach(() => {
-  files.clear(); drafts.clear(); calls.length = 0;
+  files.clear(); drafts.clear(); calls.length = 0; big = null;
   useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
   useApp.setState({ route: { page: "notes" }, back: [] });
   docs.useDocuments.setState({ docs: {}, refs: {} });
@@ -240,5 +242,41 @@ describe("making and opening a base", () => {
     expect(files.get("Untitled.base")).toBe("views:\n  - type: table\n    name: Table\n");
     expect(ws().panes[0].tabs[0]).toMatchObject({ kind: "file", mode: "board", file: { notebook: "nb-1", path: "Untitled.base" } });
     expect(await actions.newBase(client, "nb-1")).toBe("Untitled 2.base");
+  });
+});
+
+describe("review fixes in the tab (E07, E12, E14)", () => {
+  const typeInto = (input: HTMLInputElement, value: string) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); };
+  const field = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLLabelElement>(".base-edit label")].find((l) => l.textContent?.startsWith(label))!.querySelector("input")!;
+
+  it("says the results may be incomplete when the index returned its cap and a filter ran here, also with no rows left", async () => {
+    big = Array.from({ length: 1000 }, (_, i) => ({ notebook: "nb-1", path: `P${i}.md`, title: `P${i}`, sha256: "h", mtimeMs: 1, props: { status: "x" } }));
+    files.set("Cap.base", "views:\n  - type: table\n    name: V\n    filters:\n      or:\n        - 'status == \"reading\"'\n        - 'status == \"zz\"'\n");
+    const el = await open("Cap.base");
+    await until(() => el.textContent?.includes("No page matches this view"), "the empty answer");
+    expect(el.textContent).toContain("Only the first 1,000 pages of the notebook were checked");
+  });
+
+  it("applies a value typed in a control when the tab is saved, before the save", async () => {
+    files.set("Reading.base", BASE);
+    const el = await open("Reading.base");
+    await until(() => el.querySelector("tbody tr"), "the rows");
+    typeInto(field(el, "Columns"), "status");
+    await act(async () => { await saveFileTab(key("Reading.base")); });
+    await until(() => saves().length === 1, "the save");
+    expect(files.get("Reading.base")).toBe(BASE.replace("[file.name, status, formula.ppu]", "[status]"));
+  });
+
+  it("does not save, and says why with Open Source, when a typed value is refused", async () => {
+    const withExtra = "views:\n  - type: table\n    name: V\n    sort:\n      - property: a\n        direction: ASC\n        extra: 1\n";
+    files.set("X.base", withExtra);
+    const el = await open("X.base");
+    typeInto(field(el, "Sort"), "b desc");
+    await act(async () => { await saveFileTab(key("X.base")); });
+    expect(saves()).toHaveLength(0);
+    expect(docs.useDocuments.getState().docs[key("X.base")].text).toBe(withExtra);
+    expect(el.querySelector('[role="alert"]')!.textContent).toContain("fields the controls do not keep");
+    await click(button(el.querySelector('[role="alert"]')!, "Open Source"));
+    expect(ws().panes[0].tabs[0].mode).toBe("source");
   });
 });

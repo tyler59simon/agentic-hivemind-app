@@ -11,19 +11,24 @@ import { openPage } from "./actions";
 import { fromText, type PropValue } from "./frontmatter";
 import { refreshLists } from "./pageWrite";
 import { columnsOf, parseSpecText, runQuery, valueOf, type QueryRow, type QuerySpec } from "./queries";
-import { clearPageProperty, setPageProperty } from "./writes";
+import { clearPageProperty, setPageCell, setPageProperty } from "./writes";
 
 const PSEUDO = ["title", "path", "notebook"];
 const keyOfRow = (r: QueryRow) => `${r.notebook}:${r.path}`;
 const NONE = "";
 
+/** What was typed into a cell, and what the cell showed; the write reads the property's kind from the page itself. */
+export interface CellInput { cell: string; was: string }
+
 /** Writes one property of one page and says what a person needs to hear: a refusal, or that an open page is not saved. */
 export function useWriteProp() {
   const client = useQueryClient();
-  return async (row: QueryRow, key: string, value: PropValue | null) => {
+  return async (row: QueryRow, key: string, value: PropValue | null | CellInput) => {
     const page = { notebook: row.notebook, path: row.path, hash: row.hash };
     try {
-      const out = value === null ? await clearPageProperty(page, key) : await setPageProperty(page, key, value);
+      const out = value === null ? await clearPageProperty(page, key)
+        : typeof value === "object" && !Array.isArray(value) ? await setPageCell(page, key, value.cell, value.was)
+        : await setPageProperty(page, key, value);
       if (out === "unsaved") toast(`Changed in the open page ${pageTitle(row.path)}. It has unsaved edits, so save it to keep the change.`, "info");
       return true;
     } catch (e) {
@@ -41,19 +46,11 @@ const shown = (row: QueryRow, key: string) => {
   return Array.isArray(v) ? v.join(", ") : v ?? "";
 };
 
-/** What typing `raw` into a property's cell means: a list when the property has several values, else its typed value; nothing
- *  at all clears the property. */
-function valueOfCell(row: QueryRow, key: string, raw: string): PropValue | null {
-  const text = raw.trim();
-  if (!text) return null;
-  return Array.isArray(row.props[key]) ? text.split(",").map((s) => s.trim()).filter(Boolean) : fromText(text);
-}
-
 /** How a Base draws a column: its header, and the text of a cell it fixes itself (a file property or a formula), or null for a
  *  property of the page that the table edits. */
 export interface Shape { label?: (column: string) => string; read?: (row: QueryRow, column: string) => string | null }
 
-function Cell({ row, column, write, read }: { row: QueryRow; column: string; write: (row: QueryRow, key: string, value: PropValue | null) => Promise<boolean>; read?: Shape["read"] }) {
+function Cell({ row, column, write, read }: { row: QueryRow; column: string; write: (row: QueryRow, key: string, value: CellInput) => Promise<boolean>; read?: Shape["read"] }) {
   const [editing, setEditing] = useState(false);
   const text = shown(row, column);
   const fixed = read?.(row, column) ?? null;
@@ -62,7 +59,7 @@ function Cell({ row, column, write, read }: { row: QueryRow; column: string; wri
   if (!editing) return <td><button type="button" className="cell" title="Edit" onClick={() => setEditing(true)}>{text || <span className="muted">-</span>}</button></td>;
   const done = (raw: string, save: boolean) => {
     setEditing(false);
-    if (save && raw.trim() !== text.trim()) void write(row, column, valueOfCell(row, column, raw));
+    if (save && raw.trim() !== text.trim()) void write(row, column, { cell: raw, was: text });
   };
   return (
     <td>
@@ -73,7 +70,7 @@ function Cell({ row, column, write, read }: { row: QueryRow; column: string; wri
   );
 }
 
-export function Table({ spec, rows, names, write, label, read }: { spec: QuerySpec; rows: QueryRow[]; names: (r: QueryRow) => string; write: (row: QueryRow, key: string, value: PropValue | null) => Promise<boolean> } & Shape) {
+export function Table({ spec, rows, names, write, label, read }: { spec: QuerySpec; rows: QueryRow[]; names: (r: QueryRow) => string; write: (row: QueryRow, key: string, value: CellInput) => Promise<boolean> } & Shape) {
   const columns = columnsOf(spec);
   return (
     <div className="query-scroll">

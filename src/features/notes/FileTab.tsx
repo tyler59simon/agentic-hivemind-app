@@ -43,7 +43,7 @@ import { isPicture } from "../editor/rich/parse";
 import { oversizeReason } from "../hmdoc/envelope";
 import { exportText } from "../hmdoc/toMarkdown";
 import { canvasProblem } from "../canvas/model";
-import { BaseView } from "./BaseView";
+import { BaseView, flushBase } from "./BaseView";
 import { DayNav } from "./DailyViews";
 import { runExport } from "./richActions";
 import { useComparePicker } from "../power/ComparePicker";
@@ -85,6 +85,8 @@ function usePages(notebook: string) {
 
 /** Save a page and say when it needs a merge first; Ctrl+S in any mode of a page tab comes here. */
 export async function saveFileTab(key: string) {
+  // Values typed in a Base's controls are applied first; when one is refused the page is not saved, and the refusal is on screen.
+  if (!flushBase(key)) return;
   if (useDocxStore.getState().sessions[key]) {
     const ok = await saveDocxSession(key);
     if (ok) toast("Saved .docx");
@@ -550,7 +552,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
         : base && mode === "board"
         ? (
           <div className="note file-editor">
-            <BaseView text={doc.text} notebook={ref.notebook} readOnly={doc.status === "readOnly" || arriving} onChange={(text) => edit(key, text)}
+            <BaseView docKey={key} text={doc.text} notebook={ref.notebook} readOnly={doc.status === "readOnly" || arriving} onChange={(text) => edit(key, text)}
               onSource={() => updateTab(tab.id, { mode: "source" })} />
           </div>
         )

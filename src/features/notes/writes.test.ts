@@ -39,7 +39,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 const { useWorkspace } = await import("../../workspace/store");
 const { useApp } = await import("../../store");
 const docs = await import("../../documents/store");
-const { setTaskDone, setPageProperty, clearPageProperty } = await import("./writes");
+const { setTaskDone, setPageProperty, clearPageProperty, setPageCell, splitList } = await import("./writes");
 
 const ref = (path: string) => ({ notebook: "nb-1", path });
 const key = (path: string) => docs.keyOf(ref(path));
@@ -186,5 +186,38 @@ describe("setting a property from a board or a table", () => {
     expect(await setPageProperty({ notebook: "nb-1", path: "B.md", hash: sha(PAGE) }, "status", "done")).toBe("unsaved");
     expect(state("B.md").text).toBe("---\nstatus: done # keep\ntags: [a]\n---\n# B\nmore text\n");
     expect(files.get("B.md")).toBe(PAGE);
+  });
+});
+
+describe("a table cell", () => {
+  const page = (front: string) => `---\n${front}\n---\n# C\n`;
+  const at = (path: string) => ({ notebook: "nb-1", path, hash: sha(files.get(path)!) });
+
+  it("keeps a list a list when the index holds a one-item list as a scalar, and writes one item as a list", async () => {
+    files.set("C.md", page("tags: [a]\nstatus: todo"));
+    await setPageCell(at("C.md"), "tags", "a2", "a");
+    expect(files.get("C.md")).toBe(page("tags: [a2]\nstatus: todo"));
+    await setPageCell(at("C.md"), "tags", "x, y", "a2");
+    expect(files.get("C.md")).toBe(page("tags: [x, y]\nstatus: todo"));
+  });
+
+  it("splits a list at commas outside quotes only, and a scalar with commas stays one text", async () => {
+    expect(splitList('"a, b", c, \'d\', don\'t')).toEqual(["a, b", "c", "d", "don't"]);
+    files.set("C.md", page('tags: [a, b]\ntitle: x'));
+    await setPageCell(at("C.md"), "tags", '"one, two", three', "a, b");
+    expect(files.get("C.md")).toBe(page('tags: ["one, two", three]\ntitle: x'));
+    await setPageCell(at("C.md"), "title", "Hello, world", "x");
+    expect(files.get("C.md")).toBe(page('tags: ["one, two", three]\ntitle: Hello, world'));
+  });
+
+  it("refuses to overwrite a newer unsaved value of the same key in an open page, and still merges other keys", async () => {
+    files.set("D.md", page("status: todo\nowner: ana"));
+    useWorkspace.getState().openTab({ kind: "file", file: ref("D.md") });
+    await docs.open(ref("D.md"));
+    docs.edit(key("D.md"), page("status: blocked\nowner: ana"));
+    await expect(setPageCell(at("D.md"), "status", "done", "todo")).rejects.toThrow(/unsaved edits that changed status/);
+    expect(state("D.md").text).toBe(page("status: blocked\nowner: ana"));
+    expect(await setPageCell(at("D.md"), "owner", "bo", "ana")).toBe("unsaved");
+    expect(state("D.md").text).toBe(page("status: blocked\nowner: bo"));
   });
 });

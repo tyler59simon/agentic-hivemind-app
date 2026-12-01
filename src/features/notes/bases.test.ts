@@ -1,6 +1,6 @@
 // DOCOS-1H Stage E: reading a `.base` file, compiling a view to a query, and the edits that keep the rest of the file.
 import { describe, expect, it } from "vitest";
-import { addFilterRow, addView, compileView, evalFilter, filterRows, groupRows, keeps, parseBase, parseExpr, removeFilterRow, renameView, setOrder, setSort, sortBase, type Base } from "./bases";
+import { addFilterRow, addView, columnKey, compileView, evalFilter, filterRows, filterText, groupRows, idOf, keeps, parseBase, parseExpr, removeFilterRow, renameView, setOrder, setSort, sortBase, type Base } from "./bases";
 import type { QueryRow } from "./queries";
 
 const EXAMPLE = `# Reading list, kept by hand
@@ -131,7 +131,7 @@ describe("compiling a view", () => {
     const c = compileView(base("views:\n  - type: cards\n    name: C\n    limit: 5000\n    order: [file.size]\n    sort:\n      - property: formula.x\n    groupBy: formula.y\n"), 0, "nb");
     expect(c.display).toBe("cards");
     expect(c.limit).toBe(1000);
-    expect(c.unsupported).toEqual(["Column file.size is empty: the index does not have it", "Sort by formula.x is not applied", "Grouping by formula.y is not applied", "The limit of 5000 rows is capped at 1000"]);
+    expect(c.unsupported).toEqual(["Sort by formula.x is not applied", "Grouping by formula.y is not applied", "Column file.size is empty: the index does not have it", "The limit of 5000 rows is capped at 1000"]);
   });
 
   it("sorts and groups rows", () => {
@@ -197,5 +197,143 @@ describe("editing a base", () => {
 
   it("refuses to edit text that is not YAML", () => {
     expect(() => renameView("views: [", 0, "x")).toThrow(/not valid YAML/);
+  });
+});
+
+const view = (extra: string) => `views:\n  - type: table\n    name: V\n${extra}`;
+
+describe("edits that must stay valid (E01, E02, E14)", () => {
+  it("quotes a column for the flow list it goes into", () => {
+    const out = setOrder(PLAIN, 0, ["note.a[b]", "x, y", "status"]);
+    expect(base(out).views[0].order).toEqual(["note.a[b]", "x, y", "status"]);
+    expect(out).toContain('order: ["note.a[b]", "x, y", status]');
+  });
+
+  it("re-indents a folded filter into the list instead of leaving it under a deeper item", () => {
+    const folded = view("    filters: >\n      a == 1\n");
+    const out = addFilterRow(folded, 0, { prop: "b", op: "<", value: "2" });
+    expect(filterRows(base(out).views[0]).map((r) => r.source)).toEqual(["a == 1", "b < 2"]);
+  });
+
+  it("refuses to touch an anchored or aliased node, and leaves the text alone", () => {
+    const anchored = view("    order: &cols [a, b]\n    sort: *cols\n");
+    expect(() => setOrder(anchored, 0, ["c"])).toThrow(/anchor/);
+    const view2 = "views:\n  - &v\n    type: table\n    name: V\n  - *v\n";
+    expect(() => renameView(view2, 0, "X")).toThrow(/anchor/);
+    expect(() => renameView(view2, 1, "X")).toThrow(/not a map/);
+    const list = view("    filters:\n      and: &f ['a == 1']\n");
+    expect(() => addFilterRow(list, 0, { prop: "b", op: "==", value: "1" })).toThrow(/anchor/);
+  });
+
+  it("refuses a sort with fields it does not keep, comments it would lose, and explicit keys", () => {
+    expect(() => setSort(view("    sort:\n      - property: a\n        direction: ASC\n        extra: 1\n"), 0, [{ property: "b", dir: "asc" }])).toThrow(/fields the controls do not keep/);
+    expect(() => setOrder(view("    order: # which columns\n      - a\n      - b\n"), 0, ["c"])).toThrow(/comments/);
+    expect(() => setOrder(view("    order:\n      - a # first\n      - b\n"), 0, ["c"])).toThrow(/comments/);
+    expect(() => addFilterRow(view("    filters: 'a == 1' # keep\n"), 0, { prop: "b", op: "==", value: "1" })).toThrow(/comments/);
+    expect(() => renameView("views:\n  - type: table\n    ? name\n    : V\n", 0, "X")).toThrow(/explicit keys/);
+  });
+
+  it("still edits a column list that has a trailing comment after it", () => {
+    expect(() => setOrder(EXAMPLE, 0, ["a"])).not.toThrow();
+  });
+
+  it("renames and adds views written in braces, and refuses what braces cannot hold", () => {
+    const flow = "views: [{type: table, name: Table}]\n";
+    expect(renameView(flow, 0, "Main")).toBe("views: [{type: table, name: Main}]\n");
+    expect(base(addView(flow, "Two")).views.map((v) => v.name)).toEqual(["Table", "Two"]);
+    expect(setOrder(flow, 0, ["a"])).toBe("views: [{type: table, name: Table, order: [a]}]\n");
+    expect(() => setSort(flow, 0, [{ property: "a", dir: "asc" }])).toThrow(/Source/);
+  });
+
+  it("refuses a list whose dash is alone on its line, naming the reason", () => {
+    expect(() => addView("views:\n  -\n    type: table\n    name: A\n", "B")).toThrow(/dash on a line of its own/);
+  });
+});
+
+describe("reading what cannot be converted (E03)", () => {
+  it("returns a parse error for an alias with no anchor and for a filter that refers to itself", () => {
+    expect(parseBase("views:\n  - type: table\n    name: V\n    order: *missing\n")).toMatchObject({ ok: false });
+    expect(parseBase("filters: &loop\n  and: [*loop]\nviews: []\n")).toMatchObject({ ok: false });
+    expect(parseBase("filters: &x {a: *x}\nviews: []\n")).toMatchObject({ ok: true });
+  });
+});
+
+describe("property names (E06, E09)", () => {
+  it("reads a property named title, path or notebook as frontmatter, not as the query's own key", () => {
+    const b = base(view("    order: [note.title, path]\n    filters: 'note.title == \"x\"'\n    sort:\n      - property: title\n"));
+    const c = compileView(b, 0, "nb");
+    expect(c.spec.where).toEqual([]);
+    expect(c.spec.sort).toEqual([]);
+    expect(c.spec.columns).toEqual(['note["title"]', 'note["path"]']);
+    expect(columnKey(c.columns[0])).toBe('note["title"]');
+    const r = (title: string, fm?: string) => ({ ...row("a.md", fm ? { title: fm } : {}), title });
+    expect(keeps(c.clientFilter, r("Page title", "x"))).toBe(true);
+    expect(keeps(c.clientFilter, r("x", "y"))).toBe(false);
+    expect(keeps(c.clientFilter, r("x"))).toBe(false);
+  });
+
+  it("parses bracket names and writes them for names that are not plain words", () => {
+    expect(parseExpr('note["project name"] == "a"')).toEqual({ expr: { k: "cmp", prop: 'note["project name"]', op: "==", lit: { t: "str", v: "a" } } });
+    expect(parseExpr("note['x.y'] > 3")).toMatchObject({ expr: { prop: "note['x.y']", op: ">" } });
+    const c = compileView(base(view("    filters: 'note[\"project name\"] != \"done\"'\n")), 0, "nb");
+    expect(c.spec.where).toEqual([{ prop: "project name", op: "ne", value: "done" }]);
+    expect(idOf("project name")).toBe('note["project name"]');
+    expect(idOf("file.name")).toBe("file.name");
+    expect(idOf("status")).toBe("status");
+    expect(filterText("project name", "==", "x")).toBe('note["project name"] == "x"');
+    const out = addFilterRow(PLAIN, 0, { prop: "project name", op: "==", value: "x" });
+    expect(base(out).views[0].filters).toMatchObject({ items: [{ source: 'note["project name"] == "x"' }] });
+    expect(base(setOrder(PLAIN, 0, [idOf("a b")])).views[0].order).toEqual(['note["a b"]']);
+  });
+});
+
+describe("compiling details (E08, E11, E16, E18)", () => {
+  it("does not make a client filter of a test that can never be false, so the native sort and limit stay", () => {
+    const b = base(view("    filters:\n      or:\n        - price * 2 > 4\n        - 'status == \"b\"'\n    sort:\n      - property: status\n"));
+    const c = compileView(b, 0, "nb");
+    expect(c.clientFilter).toBeNull();
+    expect(c.spec.sort).toEqual([{ prop: "status", dir: "asc" }]);
+    expect(c.wider).toBe(true);
+  });
+
+  it("takes fallback columns from the filters and sort, with display names", () => {
+    const b = base("filters: 'status == \"a\"'\nproperties:\n  status:\n    displayName: Status\nviews:\n  - type: table\n    name: V\n    filters: 'file.ext == \"md\"'\n    sort:\n      - property: owner\n");
+    const c = compileView(b, 0, "nb");
+    expect(c.columns.map((x) => [x.id, x.label])).toEqual([["status", "Status"], ["file.ext", "file.ext"], ["owner", "owner"]]);
+    expect(c.spec.columns).toEqual(["status", "file.ext", "owner"]);
+  });
+
+  it("matches a folder as the index does: ASCII letters in any case, other letters exactly", () => {
+    const f = compileView(base(view("    filters:\n      or:\n        - file.inFolder(\"Projects\")\n        - file.inFolder(\"Ärger\")\n")), 0, "nb").clientFilter!;
+    expect(keeps(f, row("projects/a.md"))).toBe(true);
+    expect(keeps(f, row("PROJECTS/x/a.md"))).toBe(true);
+    expect(keeps(f, row("ärger/a.md"))).toBe(false);
+    expect(keeps(f, row("Ärger/a.md"))).toBe(true);
+  });
+
+  it("rejects a day that is not on the calendar and reads years below 100 as written", () => {
+    expect(parseExpr('file.mtime > date("2024-02-30")')).toHaveProperty("reason");
+    expect(parseExpr('file.mtime > date("2024-02-29")')).toHaveProperty("expr");
+    expect(parseExpr('file.mtime > date("2023-02-29")')).toHaveProperty("reason");
+    const f = compileView(base(view("    filters: 'file.mtime >= date(\"0050-06-01\")'\n")), 0, "nb").clientFilter!;
+    const old = new Date(2000, 0, 1); old.setFullYear(50, 5, 2);
+    const older = new Date(2000, 0, 1); older.setFullYear(50, 4, 30);
+    expect(keeps(f, row("a.md", {}, old.getTime()))).toBe(true);
+    expect(keeps(f, row("a.md", {}, older.getTime()))).toBe(false);
+    expect(() => filterText("file.mtime", ">", "2024-02-30")).toThrow(/calendar/);
+  });
+});
+
+describe("grouping (E15)", () => {
+  it("keeps a list apart from a text with commas, a missing value apart from an empty list, and heads each group by its display", () => {
+    const rows = [row("a.md", { t: ["x", "y"] }), row("b.md", { t: "x, y" }), row("c.md", {}), row("d.md", { t: [] }), row("e.md", { t: ["x", "y"] })];
+    const groups = groupRows(rows, { property: "t", dir: "asc" });
+    expect(groups.map((g) => [g.name, g.rows.map((r) => r.path)])).toEqual([["x, y", ["a.md", "e.md"]], ["x, y", ["b.md"]], ["", ["c.md", "d.md"]]]);
+    expect(new Set(groups.map((g) => g.key)).size).toBe(3);
+  });
+
+  it("groups modified times by their exact value", () => {
+    const groups = groupRows([row("a.md", {}, 60_000), row("b.md", {}, 90_000)], { property: "file.mtime", dir: "asc" });
+    expect(groups.map((g) => g.rows.length)).toEqual([1, 1]);
   });
 });
