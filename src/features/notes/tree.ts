@@ -124,6 +124,24 @@ export function dropTarget(dragged: string, target: Node | null): string | null 
   return folder ? `${folder}/${name}` : name;
 }
 
+/** What shows `path` in the built tree: the row to focus and the rows to open (lower case, as the open set keeps them) to reach
+ *  it, from its real parent chain. A folder that a page of the same name holds the subpages of has no row of its own, so its
+ *  page stands for it. Null when the tree has neither. */
+export function revealPath(tree: Node[], path: string): { focus: string; open: string[] } | null {
+  const want = low(path);
+  const find = (nodes: Node[], hit: (n: Node) => boolean, chain: string[]): { node: Node; chain: string[] } | null => {
+    for (const node of nodes) {
+      if (hit(node)) return { node, chain };
+      const inner = find(node.children, hit, [...chain, low(node.path)]);
+      if (inner) return inner;
+    }
+    return null;
+  };
+  const found = find(tree, (n) => low(n.path) === want, []) ?? find(tree, (n) => n.kind === "page" && low(n.path.replace(PAGE, "")) === want, []);
+  if (!found) return null;
+  return { focus: found.node.path, open: found.node.children.length ? [...found.chain, low(found.node.path)] : found.chain };
+}
+
 /** The folders a section or page's subpages live in, opened so a revealed page is visible. */
 export function ancestors(path: string): string[] {
   const parts = path.split("/");

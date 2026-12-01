@@ -3,9 +3,14 @@
 use crate::files::{atomic, contain};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const REL: &str = ".hivemind/notebook.json";
 const MAX_BYTES: usize = 1024 * 1024;
+
+/// Held across a whole read, merge and replace, so two patches never start from the same old copy and lose one of them.
+/// One lock for every notebook: patches are small and rare.
+static WRITE: Mutex<()> = Mutex::new(());
 
 /// In the fallback only: the sha256 of the notebook copy it replaced ("none" when there was none). Kept inside the
 /// fallback's own JSON, so the two are always written together (Codex re-review of b82e9ab, P5b).
@@ -92,6 +97,7 @@ pub fn merge(current: Value, patch: &Value) -> Result<Value, String> {
 /// Write the merged settings: into the notebook when possible, else into `fallback`. Returns the settings and where
 /// they went.
 pub fn write(root: &Path, fallback: &Path, patch: &Value) -> Result<(Value, PathBuf), String> {
+    let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     // One read of the notebook copy decides both what is merged and which copy the fallback replaces.
     let (copy_path, copy_bytes) = notebook_copy(root);
     let merged = merge(Value::Object(current((copy_path.as_deref(), copy_bytes.as_deref()), fallback)), patch)?;
@@ -137,6 +143,32 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hm-sidecar-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn patches_from_many_threads_are_all_kept() {
+        let root = scratch();
+        let fallback = root.join("app").join("nb-1.json");
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let (root, fallback) = (root.clone(), fallback.clone());
+                std::thread::spawn(move || {
+                    for j in 0..5 {
+                        write(&root, &fallback, &json!({ format!("k{i}-{j}"): i })).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let saved = read(&root, &fallback);
+        for i in 0..16 {
+            for j in 0..5 {
+                assert!(saved.get(format!("k{i}-{j}")).is_some(), "k{i}-{j} was lost");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

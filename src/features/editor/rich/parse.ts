@@ -164,7 +164,7 @@ function dedent(text: string, column: number): string {
 }
 
 /** Every block of `parent` (and the lists and quotes in it) that carries an id, in order, with its text. */
-function collectBlocks(parent: SyntaxNode, text: string, out: { id: string; body: string }[]) {
+function collectBlocks(parent: SyntaxNode, text: string, out: { id: string; body: string; from: number; to: number }[]) {
   let prev: SyntaxNode | null = null; // the block before this node, not counting marks such as `>` and `-`
   let last: SyntaxNode | null = null;
   for (let node = parent.firstChild; node; last = node, node = node.nextSibling) {
@@ -174,12 +174,12 @@ function collectBlocks(parent: SyntaxNode, text: string, out: { id: string; body
         const cut = node.from + mark.index;
         if (mark.alone) {
           // `^id` alone on its line names the block before it (a table, quote or code block).
-          if (prev) out.push({ id: mark.id, body: text.slice(prev.from, prev.to) });
+          if (prev) out.push({ id: mark.id, body: text.slice(prev.from, prev.to), from: prev.from, to: node.to });
         } else if (parent.name === "ListItem" && last?.name === "ListMark") {
           // The first paragraph of a list item names the whole item, children included.
           const lineFrom = text.lastIndexOf("\n", parent.from - 1) + 1;
-          out.push({ id: mark.id, body: dedent(text.slice(parent.from, cut) + text.slice(node.to, parent.to), parent.from - lineFrom).trimEnd() });
-        } else out.push({ id: mark.id, body: text.slice(node.from, cut).trimEnd() });
+          out.push({ id: mark.id, body: dedent(text.slice(parent.from, cut) + text.slice(node.to, parent.to), parent.from - lineFrom).trimEnd(), from: parent.from, to: parent.to });
+        } else out.push({ id: mark.id, body: text.slice(node.from, cut).trimEnd(), from: node.from, to: node.to });
       }
     }
     if (node.firstChild && /^(BulletList|OrderedList|ListItem|Blockquote)$/.test(node.name)) collectBlocks(node, text, out);
@@ -189,9 +189,15 @@ function collectBlocks(parent: SyntaxNode, text: string, out: { id: string; body
 
 /** The blocks of `text` that have an id, as `block()` finds them. */
 function blocksOf(text: string) {
-  const out: { id: string; body: string }[] = [];
+  const out: { id: string; body: string; from: number; to: number }[] = [];
   collectBlocks(headingParser.parse(text).topNode, text, out);
   return out;
+}
+
+/** Every block `block()` can resolve, with its id and the range it covers in `text`: the paragraph or list item (children
+ *  included), or the block before an id that stands alone together with that id. */
+export function blockRanges(text: string): { id: string; from: number; to: number }[] {
+  return blocksOf(text).map(({ id, from, to }) => ({ id, from, to }));
 }
 
 /** Every block id `block()` can resolve, with the first line of its block; not ids in code or headings. */

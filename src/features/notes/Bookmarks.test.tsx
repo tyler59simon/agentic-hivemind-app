@@ -106,7 +106,7 @@ describe("the bookmarks section", () => {
     await click(gone.querySelector(".bookmark-open")!);
     expect(useWorkspace.getState().panes[0].tabs).toHaveLength(0);
     await choose("Old page", "Remove bookmark");
-    expect((sidecar.bookmarks as unknown[])).toEqual([file("Plans/Q1.md", "Q1 plan")]);
+    expect((sidecar.bookmarks as unknown[])).toEqual([{ kind: "file", title: "Q1 plan", path: "Plans/Q1.md" }]);
   });
 
   it("shows a loose file the recent list lost as missing", async () => {
@@ -145,5 +145,37 @@ describe("the bookmarks section", () => {
     await click(document.body);
     await choose("Launch plan", "Remove bookmark");
     expect((app as { title: string }[]).map((b) => b.title)).toEqual(["Search: tax"]);
+  });
+});
+
+describe("focus in the list (B14)", () => {
+  const menuButton = (title: string) => row(title).querySelector<HTMLElement>(".menu-button")!;
+
+  it("keeps the focus on the moved row's menu button", async () => {
+    await mount();
+    const before = row("Q1 plan");
+    await choose("Q1 plan", "Move down");
+    expect(row("Q1 plan")).toBe(before);
+    expect(document.activeElement).toBe(menuButton("Q1 plan"));
+  });
+
+  it("moves the focus to the next row when a bookmark is removed, else the one before, else the section toggle", async () => {
+    await mount();
+    await choose("Search: tax", "Remove bookmark");
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(document.activeElement).toBe(row("Q1 plan").querySelector(".bookmark-open"));
+    await choose("Old page", "Remove bookmark");
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(document.activeElement).toBe(row("Q1 plan").querySelector(".bookmark-open"));
+  });
+
+  it("returns the focus to the row's open button after a rename ends with Enter or Escape", async () => {
+    await mount();
+    for (const key of ["Enter", "Escape"]) {
+      await choose("Launch plan", "Rename bookmark");
+      const input = document.querySelector<HTMLInputElement>("input[aria-label='Bookmark name']")!;
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+      expect(document.activeElement).toBe(row("Launch plan").querySelector(".bookmark-open"));
+    }
   });
 });

@@ -17,7 +17,7 @@ import { openToday } from "./dailyActions";
 import { useTemplateIntent } from "./DailyViews";
 import { useImportIntent } from "../import/ImportDialog";
 import { runExport } from "./richActions";
-import { ancestors, buildTree, dropTarget, loadOpen, nodeLabel, saveOpen, treeMove, visibleRows, type Node } from "./tree";
+import { ancestors, buildTree, dropTarget, loadOpen, nodeLabel, revealPath, saveOpen, treeMove, visibleRows, type Node } from "./tree";
 import { MoveDialog } from "./MoveDialog";
 import { ContextMenu } from "../../ui/ContextMenu";
 import { contextMenuKey, menuPointFor } from "../../ui/focus";
@@ -121,7 +121,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
     return map;
   }, [nodes]);
   const rows = visibleRows(nodes, open);
-  const marks = useMemo(() => clean(meta.data?.bookmarks), [meta.data]);
+  const marks = useMemo(() => clean(meta.data?.bookmarks, notebook.id), [meta.data]);
   const tabbable = rows.find((r) => r.node.path === focusPath)?.node.path ?? rows.find((r) => r.node.path === current)?.node.path ?? rows[0]?.node.path;
   const rowEl = (path: string) => [...(treeBox.current?.querySelectorAll<HTMLElement>("[role=treeitem]") ?? [])].find((el) => el.dataset.treePath === path) ?? null;
   const focusRow = (path: string) => { setFocusPath(path); requestAnimationFrame(() => { const el = rowEl(path); el?.focus(); el?.scrollIntoView({ block: "nearest" }); }); };
@@ -142,15 +142,22 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
     setOpen((was) => { const next = new Set([...was, ...need]); saveOpen(notebook.id, next); return next; });
   }, [current]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A bookmark of a folder asks the tree to show it.
+  // A bookmark of a folder asks the tree to show it: open the rows above it, focus its row (or the page that holds it), and
+  // only then drop the request. It waits while the tree loads or the rows are drawn.
   const reveal = useTreeReveal((s) => (s.target?.notebook === notebook.id ? s.target : null));
   useEffect(() => {
     if (!reveal) return;
-    setCollapsed(false);
-    setOpen((was) => { const next = new Set([...was, ...ancestors(reveal.path), low(reveal.path)]); saveOpen(notebook.id, next); return next; });
-    focusRow(reveal.path);
-    useTreeReveal.setState({ target: null });
-  }, [reveal]); // eslint-disable-line react-hooks/exhaustive-deps
+    const hit = revealPath(nodes, reveal.path);
+    if (!hit) { if (tree.data) useTreeReveal.setState({ target: null }); return; }
+    if (collapsed) { setCollapsed(false); return; }
+    if (hit.open.some((k) => !open.has(k))) { setOpen((was) => { const next = new Set([...was, ...hit.open]); saveOpen(notebook.id, next); return next; }); return; }
+    const el = rowEl(hit.focus);
+    if (!el) return;
+    setFocusPath(hit.focus);
+    el.focus();
+    el.scrollIntoView?.({ block: "nearest" });
+    if (document.activeElement === el) useTreeReveal.setState({ target: null });
+  }, [reveal, nodes, open, collapsed, rows.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const drop = (from: string, target: Node | null) => {
     const to = dropTarget(from, target);

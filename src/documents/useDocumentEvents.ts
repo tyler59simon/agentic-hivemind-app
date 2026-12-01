@@ -4,6 +4,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
+import { onBookmarksChanged, type BookmarksChanged } from "../lib/bookmarks";
 import { invalidateWiki } from "../features/wiki/useWiki";
 import type { FilesChanged } from "../lib/notebooks";
 import { refreshStore } from "../lib/refresh";
@@ -27,6 +28,7 @@ export function useDocumentEvents(enabled = true) {
       }),
       listen<{ notebook: string; path: string }>("page-appended", (e) => onPageAppended(client, e.payload)),
       listen<FilesChanged>("files-changed", (e) => onFilesChanged(client, e.payload)),
+      listen<BookmarksChanged>("bookmarks-changed", (e) => onBookmarksChanged(client, e.payload)),
       listen<DocsChanged>("docs-changed", (e) => onDocsChanged(client, e.payload)),
     ];
     return () => { stops.forEach((stop) => stop.then((unlisten) => unlisten())); };

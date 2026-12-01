@@ -2,9 +2,9 @@
 // of memory notes, searches and loose files (kept by the app) as one list. Hidden when there are none.
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bookmark as BookmarkIcon, ChevronDown, ChevronRight, Ellipsis, File, FileText, Folder, Hash, Search, StickyNote, TextQuote } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { treeQuery } from "../../documents/io";
-import { moved, removeBookmark, retitled, sameBookmark, updateBookmarks, useBookmarkRows, isMissing, type Bookmark, type BookmarkKind, type Existence, type Row } from "../../lib/bookmarks";
+import { bookmarkKey, moved, removeBookmark, retitled, sameBookmark, updateBookmarks, useBookmarkRows, isMissing, type Bookmark, type BookmarkKind, type Existence, type Row } from "../../lib/bookmarks";
 import { classify } from "../../lib/errors";
 import { isMarkdown, isRichDoc } from "../../lib/notebooks";
 import { recentQuery } from "../../lib/opens";
@@ -44,16 +44,26 @@ export function BookmarksSection() {
   const [collapsed, setCollapsed] = useState(false);
   const [renaming, setRenaming] = useState<{ row: Row; value: string } | null>(null);
   const fail = (e: unknown) => toast(classify(e).message, "error");
+  const box = useRef<HTMLElement>(null);
+  // The row whose open button takes the focus once the list is drawn again (after a rename or a removal).
+  const focusKey = useRef<string | undefined>(undefined);
+  const [, redraw] = useState(0);
+  const focusRowKey = (key: string) => {
+    const el = [...(box.current?.querySelectorAll<HTMLElement>("[data-bookmark]") ?? [])].find((r) => r.dataset.bookmark === key);
+    (el?.querySelector<HTMLElement>(".bookmark-open") ?? box.current?.querySelector<HTMLElement>(".notebook-toggle") ?? document.querySelector<HTMLElement>("#notes-tree .notes-views button"))?.focus();
+  };
+  useEffect(() => { if (focusKey.current !== undefined) { focusRowKey(focusKey.current); focusKey.current = undefined; } });
   const change = (row: Row, fn: (list: Bookmark[], at: number) => Bookmark[]) =>
     updateBookmarks(client, row.store, (l) => fn(l, l.findIndex((x) => sameBookmark(x, row.bookmark)))).catch(fail);
   if (!rows.length) return null;
-  const commit = () => {
+  const commit = (refocus = false) => {
     const r = renaming;
     setRenaming(null);
+    if (r && refocus) focusKey.current = bookmarkKey(r.row.store, r.row.bookmark);
     if (r) void change(r.row, (l, at) => retitled(l, at, r.value));
   };
   return (
-    <section className="notebook bookmarks">
+    <section className="notebook bookmarks" ref={box}>
       <div className="notebook-head">
         <button className="notebook-toggle" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
           {collapsed ? <ChevronRight size="1.1em" aria-hidden /> : <ChevronDown size="1.1em" aria-hidden />}
@@ -68,11 +78,14 @@ export function BookmarksSection() {
             const missing = isMissing(b, known);
             const Icon = b.kind === "file" && b.path && !isMarkdown(b.path) && !isRichDoc(b.path) ? File : ICONS[b.kind];
             return (
-              <li key={`${row.store}:${row.index}:${b.kind}:${b.path ?? b.ref ?? b.query}:${b.sub ?? ""}`} className={`tree-row bookmark-row${missing ? " missing" : ""}`}>
+              <li key={bookmarkKey(row.store, b)} data-bookmark={bookmarkKey(row.store, b)} className={`tree-row bookmark-row${missing ? " missing" : ""}`}>
                 {renaming && renaming.row.store === row.store && sameBookmark(renaming.row.bookmark, b)
                   ? <input className="tree-input" autoFocus value={renaming.value} aria-label="Bookmark name"
-                    onChange={(e) => setRenaming({ row, value: e.target.value })} onBlur={commit}
-                    onKeyDown={(e) => { if (e.key === "Enter") commit(); else if (e.key === "Escape") setRenaming(null); }} />
+                    onChange={(e) => setRenaming({ row, value: e.target.value })} onBlur={() => commit()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commit(true);
+                      else if (e.key === "Escape") { focusKey.current = bookmarkKey(row.store, b); setRenaming(null); }
+                    }} />
                   : (
                     <button className="bookmark-open" title={b.path ?? b.query ?? b.ref ?? b.title}
                       onClick={(e) => { if (missing) toast(`${b.title} is missing. Remove the bookmark from its menu.`, "warn"); else openBookmark(b, { split: e.ctrlKey || e.metaKey }); }}>
@@ -92,7 +105,12 @@ export function BookmarksSection() {
                         {item("Rename bookmark", () => setRenaming({ row, value: b.title }))}
                         {item("Move up", () => void change(row, (l, at) => moved(l, at, -1)), { disabled: row.first })}
                         {item("Move down", () => void change(row, (l, at) => moved(l, at, 1)), { disabled: row.last })}
-                        {item("Remove bookmark", () => removeBookmark(client, b).catch(fail), { danger: true })}
+                        {item("Remove bookmark", () => {
+                          // Focus goes to the next row, else the one before it, else the section's toggle.
+                          const at = rows.indexOf(row);
+                          const near = rows[at + 1] ?? rows[at - 1];
+                          removeBookmark(client, b).then(() => { focusKey.current = near ? bookmarkKey(near.store, near.bookmark) : ""; redraw((n) => n + 1); }, fail);
+                        }, { danger: true })}
                       </>
                     );
                   }}

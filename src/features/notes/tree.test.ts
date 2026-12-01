@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../../lib/notebooks";
-import { ancestors, buildTree, dropTarget, treeMove, visibleRows, type Node } from "./tree";
+import { ancestors, buildTree, dropTarget, revealPath, treeMove, visibleRows, type Node } from "./tree";
 
 const e = (path: string, kind: Entry["kind"] = path.endsWith(".md") ? "page" : "dir"): Entry => ({ path, kind, size: 0, mtimeMs: 0 });
 const entries = [
@@ -79,5 +79,20 @@ describe("tree rows for the keyboard and screen readers (DESK-6)", () => {
     expect(treeMove(r, at("Plan/Step 10.md"), "ArrowLeft")).toEqual({ focus: at("Plan.md") });
     expect(treeMove(r, at("A.md"), "ArrowRight")).toBeNull();
     expect(treeMove(r, 0, "x")).toBeNull();
+  });
+});
+
+describe("revealing a path (B12)", () => {
+  const tree = buildTree([...entries, e("Alpha/deep"), e("Alpha/deep/y.md")]);
+  it("opens the real parents of a nested folder, and the folder itself", () => {
+    expect(revealPath(tree, "Alpha/deep")).toEqual({ focus: "Alpha/deep", open: ["alpha", "alpha/deep"] });
+    expect(revealPath(tree, "alpha")).toEqual({ focus: "Alpha", open: ["alpha"] });
+  });
+  it("shows a folder that a page of the same name holds through that page", () => {
+    expect(revealPath(tree, "Plan")).toEqual({ focus: "Plan.md", open: ["plan.md"] });
+    expect(revealPath(tree, "Plan/Step 2.md")).toEqual({ focus: "Plan/Step 2.md", open: ["plan.md"] });
+  });
+  it("is null for a path the tree does not have", () => {
+    expect(revealPath(tree, "Nowhere")).toBeNull();
   });
 });

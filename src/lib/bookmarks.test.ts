@@ -20,15 +20,20 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 
+const emitted: unknown[][] = [];
+vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(async (...args: unknown[]) => { emitted.push(args); }), listen: vi.fn(async () => () => undefined) }));
+
 const B = await import("./bookmarks");
 type Bookmark = import("./bookmarks").Bookmark;
 
 const page = (path: string, title = path): Bookmark => ({ kind: "file", title, notebook: "nb", path });
+/** As the sidecar keeps it: no notebook id. */
+const bare = (path: string, title = path) => ({ kind: "file", title, path });
 const note: Bookmark = { kind: "note", title: "Plan", ref: "work:abc" };
 const search: Bookmark = { kind: "search", title: "Search: tax", query: "tax" };
 const loose: Bookmark = { kind: "file", title: "todo.txt", notebook: "@a1b2", path: "todo.txt" };
 
-beforeEach(() => { sent.length = 0; sidecar = {}; app = []; });
+beforeEach(() => { emitted.length = 0; sent.length = 0; sidecar = {}; app = []; });
 
 describe("the list rules", () => {
   it("keeps bookmarks of a known kind with a title and drops the rest", () => {
@@ -111,10 +116,10 @@ describe("paths following a rename", () => {
     expect(B.retargeted(list, "x.md", "y.md")).toBe(list);
   });
   it("is written to the sidecar, and only when a bookmark moved", async () => {
-    sidecar = { order: { "": ["a"] }, bookmarks: [page("Docs/a.md", "A"), page("z.md", "Z")] };
+    sidecar = { order: { "": ["a"] }, bookmarks: [bare("Docs/a.md", "A"), bare("z.md", "Z")] };
     const client = new QueryClient();
     await B.retargetBookmarks(client, "nb", "Docs", "Notes");
-    expect(sidecar.bookmarks).toEqual([page("Notes/a.md", "A"), page("z.md", "Z")]);
+    expect(sidecar.bookmarks).toEqual([bare("Notes/a.md", "A"), bare("z.md", "Z")]);
     expect(sidecar.order).toEqual({ "": ["a"] });
     sent.length = 0;
     await B.retargetBookmarks(client, "nb", "Elsewhere", "Else");
@@ -132,7 +137,7 @@ describe("the two stores", () => {
     const client = new QueryClient();
     await B.addBookmark(client, page("a.md"));
     await B.addBookmark(client, page("a.md", "Again"));
-    expect(sidecar.bookmarks).toEqual([page("a.md")]);
+    expect(sidecar.bookmarks).toEqual([bare("a.md")]);
     expect(sent.filter((s) => s.cmd === "notebook_meta_set")).toHaveLength(1);
     await B.removeBookmark(client, page("a.md"));
     expect("bookmarks" in sidecar).toBe(false);
@@ -148,5 +153,61 @@ describe("the two stores", () => {
     expect(sent.some((s) => s.cmd === "notebook_meta_set")).toBe(false);
     await B.removeBookmark(client, search);
     expect(app).toEqual([note, loose]);
+  });
+});
+
+describe("quick changes in a row (B01)", () => {
+  it("keeps both of two adds started together, in both stores", async () => {
+    const client = new QueryClient();
+    await Promise.all([B.addBookmark(client, page("a.md")), B.addBookmark(client, page("b.md")), B.addBookmark(client, note), B.addBookmark(client, search)]);
+    expect((sidecar.bookmarks as { path: string }[]).map((b) => b.path)).toEqual(["a.md", "b.md"]);
+    expect(app).toEqual([note, search]);
+  });
+  it("goes on after a change that failed", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("busy"));
+    const client = new QueryClient();
+    const [first, second] = await Promise.allSettled([B.addBookmark(client, page("a.md")), B.addBookmark(client, page("b.md"))]);
+    expect(first.status).toBe("rejected");
+    expect(second.status).toBe("fulfilled");
+    expect((sidecar.bookmarks as { path: string }[]).map((b) => b.path)).toEqual(["b.md"]);
+  });
+});
+
+describe("a sidecar travels with the folder (B03)", () => {
+  it("takes the id of the notebook that holds the list, not one written in it", () => {
+    expect(B.clean([{ ...bare("a.md"), notebook: "old-machine-id" }], "nb")).toEqual([page("a.md")]);
+    expect(B.clean([{ ...bare("a.md"), notebook: "old-machine-id" }])[0].notebook).toBe("old-machine-id");
+  });
+  it("writes no notebook id into the sidecar, and finds a bookmark whose stored id is stale", async () => {
+    sidecar = { bookmarks: [{ ...bare("a.md"), notebook: "stale" }] };
+    const client = new QueryClient();
+    await B.addBookmark(client, page("b.md"));
+    expect(sidecar.bookmarks).toEqual([bare("a.md"), bare("b.md")]);
+    await B.removeBookmark(client, page("a.md"));
+    expect(sidecar.bookmarks).toEqual([bare("b.md")]);
+  });
+});
+
+describe("a rename onto a bookmarked path (B09)", () => {
+  it("keeps the first of the two bookmarks that now name one thing", () => {
+    const list = [page("A.md", "First"), page("B.md", "Second"), page("C.md")];
+    expect(B.retargeted(list, "A.md", "B.md").map((b) => [b.path, b.title])).toEqual([["B.md", "First"], ["C.md", "C.md"]]);
+  });
+});
+
+describe("other windows (B11a)", () => {
+  it("tells every window which list changed", async () => {
+    const client = new QueryClient();
+    await B.addBookmark(client, page("a.md"));
+    await B.addBookmark(client, note);
+    expect(emitted).toEqual([["bookmarks-changed", { store: "nb" }], ["bookmarks-changed", { store: null }]]);
+  });
+  it("reads the list that changed again", () => {
+    const client = new QueryClient();
+    const spy = vi.spyOn(client, "invalidateQueries");
+    B.onBookmarksChanged(client, { store: "nb" });
+    B.onBookmarksChanged(client, { store: null });
+    expect(spy.mock.calls.map((c) => c[0]?.queryKey)).toEqual([["notebook-meta", "nb"], ["bookmarks"]]);
   });
 });
