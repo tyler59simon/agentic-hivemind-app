@@ -700,14 +700,15 @@ export const docReject = (id: string, reason?: string) => run<DocReceipt>(propos
  *  what Living Memory holds: a folder registered again keeps the visibility and private flag kept for it, and a new one
  *  is searchable (Codex review of 32fee20, P1). `title` is the name agents see; it is sent only to a Living Memory with
  *  `docs.folder_policy` 3 (an older one has no `--title`). A null `domain` lets Living Memory pick the domain whose bound
- *  folder holds `path` (`--cwd`); it refuses with `unbound_project` when none does (`isUnboundFolder`), which is not logged. */
-export const docFolderSet = (path: string, domain: string | null, change: { visibility?: Visibility; private?: boolean; title?: string } = {}) =>
+ *  folder holds `path` (`--cwd`); it refuses with `unbound_project` when none does (`isUnboundFolder`), which is not logged.
+ *  `at`: the bridge generation the caller began in, so Rust refuses the write after a switch to another store. */
+export const docFolderSet = (path: string, domain: string | null, change: { visibility?: Visibility; private?: boolean; title?: string } = {}, at?: number) =>
   run<unknown>(doc(["folder", "set"], [path], [
     ...(domain === null ? [`--cwd=${path}`] : ["--domain", domain]),
     ...(change.visibility ? ["--visibility", change.visibility] : []),
     ...(change.private === undefined ? [] : [change.private ? "--private" : "--no-private"]),
     ...(change.title !== undefined && registryOnlyPolicy() ? [`--title=${change.title}`] : []),
-  ], { priv: false }), undefined, undefined, (e) => domain === null && isUnboundFolder(e));
+  ], { priv: false }), undefined, at, (e) => domain === null && isUnboundFolder(e));
 /** Living Memory found no bound domain for the folder of a `doc folder set` without `--domain`. */
 export const isUnboundFolder = (e: unknown) => e instanceof LmError && /^unbound_project\b/.test(e.message);
 /** Living Memory forgets a folder notebook; a hidden or private one stays out of reach. */

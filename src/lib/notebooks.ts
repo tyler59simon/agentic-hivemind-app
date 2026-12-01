@@ -42,6 +42,10 @@ export const renameNotebook = (id: string, title: string) => invoke<Notebook>("n
 export const notebookTree = (id: string) => invoke<Tree>("notebook_tree", { id });
 export const notebookMeta = (id: string) => invoke<NotebookMeta>("notebook_meta_get", { id });
 export const setNotebookMeta = (id: string, patch: NotebookMeta) => invoke<NotebookMeta>("notebook_meta_set", { id, patch });
+/** A notebook's own agent reach from its sidecar, for Living Memory's registry (DOCF-1): `visibility` and `private` as the
+ *  sidecar holds them, and `unreadable` when it is there but not a JSON object (Living Memory counted that as hidden). */
+export interface SidecarReach { visibility: unknown; private: unknown; unreadable: boolean }
+export const sidecarReach = (id: string) => invoke<SidecarReach | null>("notebook_sidecar_reach", { id });
 
 /** One of the Obsidian settings files at a notebook's root, read-only (NS-7A, NS-9A): `daily-notes.json`, `templates.json` or
  *  `app.json`. Null when the notebook has none; Rust refuses any other name. */

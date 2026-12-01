@@ -232,7 +232,8 @@ describe("Codex review of 32fee20", () => {
     const policy = await registerFolder(nb, null);
     expect(seen[1]).toEqual(["doc", "folder", "set", "--domain", "sandbox", "--", nb.path]);
     expect(policy).toEqual({ domain: "sandbox", visibility: "hidden", private: true });
-    expect(invoked().map(([cmd]) => cmd)).toEqual(["notebook_reach_record"]);
+    // The sidecar is read for what it restricts (Codex review of f63129e, P1), never written.
+    expect(invoked().map(([cmd]) => cmd)).toEqual(["notebook_sidecar_reach", "notebook_reach_record"]);
   });
 
   it("P3: a reach change sends and records only the fields the user changed", async () => {

@@ -7,7 +7,7 @@ import { useState, type ReactNode } from "react";
 import { pageBody, pageText, readFolderPage } from "../../documents/pageText";
 import { isMissing } from "../../documents/store";
 import { onFilesChanged } from "../../documents/sync";
-import { useAcceptEditedEnabled } from "../../lib/connection";
+import { anyFilePagesEnabled, useAcceptEditedEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { historySnapshot } from "../../lib/history";
 import { decodeBase, docAccept, docAcceptEdited, docProposal, docReject, LmError, type DocProposal, type DocProposalRow } from "../../lib/lm";
@@ -26,12 +26,16 @@ export interface Loaded { proposal: DocProposal; page: Page | null; proposed: Re
 /** A page that is not there: `readFolderPage` says so as "no page ...: it does not exist", the file service as its own error. */
 const gone = isMissing;
 
-/** A proposal's page is read by Hivemind's own file service when it has the folder as a notebook, else through Living Memory. */
+/** A proposal's page is read by Hivemind's own file service when it has the folder as a notebook, else through Living Memory.
+ *  A file that is not Markdown is read through Living Memory whenever it reads any file (`docs.files` 1), so the diff's base
+ *  is decoded as Living Memory decodes it (UTF-8 or cp1252) and its revision is the one the proposal names; the file history
+ *  around an accept is still kept through the notebook (Codex review of f63129e, P2). */
 async function loadOne(id: string, client: QueryClient, orphaned = false): Promise<Loaded> {
   const proposal = await docProposal(id);
   const nb = notebookForFolder(await client.fetchQuery({ ...notebooksQuery(), staleTime: 30_000 }), proposal.folder);
+  const native = nb && (isMarkdown(proposal.path) || !anyFilePagesEnabled());
   const reading = orphaned ? Promise.resolve(null)
-    : nb ? readFile(nb.id, proposal.path)
+    : native ? readFile(nb.id, proposal.path)
     : readFolderPage(`${proposal.folder.replace(/[\\/]+$/, "")}/${proposal.path}`);
   const page = await reading.catch((e) => { if (gone(e)) return null; throw e; });
   return { proposal, page, proposed: pageText(proposal.body), nb };

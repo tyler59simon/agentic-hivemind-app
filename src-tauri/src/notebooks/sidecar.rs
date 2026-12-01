@@ -45,9 +45,18 @@ fn notebook_copy(root: &Path) -> (Option<PathBuf>, Option<Vec<u8>>) {
 /// c496e1c, P5). A fallback from before the hash (c496e1c) keeps its old rule: it counts when it is at least as new as
 /// the notebook copy (Codex re-review of b82e9ab, P5a).
 fn current(copy: (Option<&Path>, Option<&[u8]>), fallback: &Path) -> Map<String, Value> {
+    let notebook = copy.1.and_then(parse_object);
+    match counted_fallback(copy, fallback) {
+        Some((saved, true)) => saved,
+        Some((saved, false)) => notebook.unwrap_or(saved),
+        None => notebook.unwrap_or_default(),
+    }
+}
+
+/// The fallback's settings and whether they count over the notebook copy (see `current`); None without a readable fallback.
+fn counted_fallback(copy: (Option<&Path>, Option<&[u8]>), fallback: &Path) -> Option<(Map<String, Value>, bool)> {
     let (copy_path, copy_bytes) = copy;
-    let notebook = copy_bytes.and_then(parse_object);
-    let Some(mut saved) = std::fs::read(fallback).ok().and_then(|b| parse_object(&b)) else { return notebook.unwrap_or_default() };
+    let mut saved = std::fs::read(fallback).ok().and_then(|b| parse_object(&b))?;
     let replaced = match saved.remove(BASE_KEY) {
         Some(Value::String(sha)) => Some(sha),
         _ => std::fs::read_to_string(old_base_of(fallback)).ok().map(|s| s.trim().to_string()),
@@ -62,7 +71,19 @@ fn current(copy: (Option<&Path>, Option<&[u8]>), fallback: &Path) -> Map<String,
             }
         }
     };
-    if counts { saved } else { notebook.unwrap_or(saved) }
+    Some((saved, counts))
+}
+
+/// Whether the notebook's settings are there but cannot be read as a JSON object: the notebook copy exists but cannot be
+/// read, is not JSON or is not an object, and no fallback Hivemind wrote replaces it. Living Memory counted such a folder as
+/// hidden while it read the sidecar (before its DOCF-1), so Hivemind's agent reach does too.
+pub fn unreadable(root: &Path, fallback: &Path) -> bool {
+    let (path, bytes) = notebook_copy(root);
+    let there = path.as_deref().is_some_and(|p| std::fs::symlink_metadata(p).is_ok());
+    if !there || bytes.as_deref().and_then(parse_object).is_some() {
+        return false;
+    }
+    !matches!(counted_fallback((path.as_deref(), bytes.as_deref()), fallback), Some((_, true)))
 }
 
 /// The settings of the notebook at `root`; `fallback` is its app-data copy (see `current`). An unreadable file reads
@@ -143,6 +164,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hm-sidecar-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_sidecar_that_is_there_but_not_an_object_is_unreadable_and_an_absent_one_is_not() {
+        let root = scratch();
+        let fallback = root.join("app").join("nb-1.json");
+        assert!(!unreadable(&root, &fallback), "no sidecar");
+        std::fs::create_dir_all(root.join(".hivemind")).unwrap();
+        for bad in ["{not json", "[1, 2]", "\"text\""] {
+            std::fs::write(root.join(REL), bad).unwrap();
+            assert!(unreadable(&root, &fallback), "{bad}");
+            assert_eq!(read(&root, &fallback), json!({}), "it still reads as empty for every other setting");
+        }
+        std::fs::write(root.join(REL), r#"{"visibility": "searchable"}"#).unwrap();
+        assert!(!unreadable(&root, &fallback));
+        // A fallback Hivemind wrote over these very bytes is what counts.
+        std::fs::write(root.join(REL), "{not json").unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let record = json!({ "private": true, BASE_KEY: sha_of(Some(b"{not json")) });
+        std::fs::write(&fallback, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(!unreadable(&root, &fallback));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

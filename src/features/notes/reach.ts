@@ -2,11 +2,11 @@
 // sidecar travels with the folder, and Hivemind's registry keeps a copy for its own AI features (NS-8). A change goes
 // to Living Memory first, then to the sidecar when it can be written, then to the copy.
 import type { QueryClient } from "@tanstack/react-query";
-import { invoke } from "@tauri-apps/api/core";
 import { folderPolicyEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { docFolderSet, docFolderUnset, domains, type DocProposalRow, type DomainInfo, type Visibility } from "../../lib/lm";
-import { metaQuery, setNotebookMeta, type Notebook } from "../../lib/notebooks";
+import { metaQuery, setNotebookMeta, sidecarReach, type Notebook } from "../../lib/notebooks";
+import { recordReach, sidecarRestriction, withFolderLock } from "./reachRules";
 import { scheduleReconcile } from "./reconcile";
 import { useApp } from "../../store";
 import { toast } from "../../ui/toast";
@@ -40,20 +40,23 @@ export function notebookForFolder<T extends { path: string }>(notebooks: T[], fo
 export const agentEdits = (rows: DocProposalRow[], notebook: { path: string }) =>
   rows.filter((r) => r.status === "pending" && !r.orphaned && notebookForFolder([notebook], r.folder)).length;
 
-/** Record Living Memory's answer in Hivemind's registry. */
-const record = (id: string, policy: FolderPolicy) => invoke<Notebook>("notebook_reach_record", { id, ...policy });
-
 /** What the user changed in a folder notebook's reach; a field left out keeps what Living Memory holds. */
 export interface ReachChange { visibility?: Visibility; private?: boolean }
 
 /** Set how far agents reach into a folder notebook: only the fields in `change` (Codex review of 32fee20, P3), so a
  *  dialog opened before a newer privacy decision cannot undo it. Returns the policy Living Memory now holds. */
-export async function setFolderReach(nb: Notebook, domain: string, change: ReachChange = {}): Promise<FolderPolicy> {
-  const reply = await docFolderSet(nb.path, domain, change) as { folder?: Partial<FolderPolicy> };
+export function setFolderReach(nb: Notebook, domain: string, change: ReachChange = {}): Promise<FolderPolicy> {
+  return withFolderLock(nb.path, () => applyReach(nb, domain, change));
+}
+
+/** `setFolderReach` inside the folder's lock. `restrict` is sent to Living Memory too, but only `change` (what the user changed)
+ *  is written to the sidecar, and a field of `change` wins over `restrict`. */
+async function applyReach(nb: Notebook, domain: string, change: ReachChange, restrict: ReachChange = {}): Promise<FolderPolicy> {
+  const reply = await docFolderSet(nb.path, domain, { ...restrict, ...change }) as { folder?: Partial<FolderPolicy> };
   const policy: FolderPolicy = {
     domain: reply.folder?.domain ?? domain,
-    visibility: reply.folder?.visibility ?? change.visibility ?? "searchable",
-    private: reply.folder?.private ?? !!change.private,
+    visibility: reply.folder?.visibility ?? change.visibility ?? restrict.visibility ?? "searchable",
+    private: reply.folder?.private ?? !!(change.private ?? restrict.private),
   };
   // The sidecar is a second opinion (Living Memory before docs.folder_policy 3 reads it; from 3, reconcile.ts copies it into
   // the registry), so it gets only what the user changed: a stricter value it holds is never written over with a looser one
@@ -62,18 +65,20 @@ export async function setFolderReach(nb: Notebook, domain: string, change: Reach
   if (change.visibility !== undefined) sidecar.visibility = policy.visibility;
   if (change.private !== undefined) sidecar.private = policy.private;
   if (Object.keys(sidecar).length) await setNotebookMeta(nb.id, sidecar).catch(() => {});
-  await record(nb.id, policy);
+  await recordReach(nb.id, policy);
   return policy;
 }
 
 /** A folder just added as a notebook: Living Memory registers it from its domain, keeping the visibility and private
  *  flag it kept for the folder (a tombstone of one removed before) and making a new one searchable. Its sidecar is left
- *  as it is; Living Memory reads it and the stricter of the two holds (Codex review of 32fee20, P1). */
+ *  as it is (Codex review of 32fee20, P1), but what it restricts (private, hidden, unreadable) goes with the registration,
+ *  so a private notebook is never searchable for a moment: a Living Memory with `docs.folder_policy` 3 does not read the
+ *  sidecar (Codex review of f63129e, P1). */
 export async function registerFolder(nb: Notebook, fallback: string | null): Promise<FolderPolicy> {
   const known = await domains();
   const domain = domainForFolder(nb.path, known.domains, fallback);
   if (!domain) throw new Error("Pick a memory domain for this notebook in its settings, so agents can search it.");
-  return setFolderReach(nb, domain);
+  return withFolderLock(nb.path, async () => applyReach(nb, domain, {}, sidecarRestriction(await sidecarReach(nb.id).catch(() => null))));
 }
 
 /** A folder notebook was just added (dialog or drop): Living Memory registers it so agents can search it. A failure
@@ -82,7 +87,7 @@ export async function announceAdded(client: QueryClient, nb: Notebook) {
   client.invalidateQueries({ queryKey: ["notebooks"] });
   if (!folderPolicyEnabled()) { toast(`Added ${nb.title}.`); return; }
   try {
-    const policy = await registerFolder(nb, useApp.getState().domain).finally(() => scheduleReconcile([nb.id]));
+    const policy = await registerFolder(nb, useApp.getState().domain).finally(() => scheduleReconcile([nb.id], client));
     client.invalidateQueries({ queryKey: ["notebooks"] });
     // Said as Living Memory judges it: the stricter of what it holds and the folder's own sidecar.
     const sidecar = await client.fetchQuery(metaQuery(nb.id)).catch(() => ({}));
@@ -96,7 +101,7 @@ export async function announceAdded(client: QueryClient, nb: Notebook) {
 }
 
 /** Living Memory forgets a folder notebook that was removed from Hivemind; a hidden or private one stays out of reach. */
-export const forgetFolder = (nb: Notebook) => docFolderUnset(nb.path);
+export const forgetFolder = (nb: Notebook) => withFolderLock(nb.path, () => docFolderUnset(nb.path));
 
 /** The stricter of two policies: private, then hidden, then searchable, then injectable (Living Memory's order). */
 export function stricter(a: { visibility?: Visibility; private?: boolean }, b: { visibility?: Visibility; private?: boolean }) {

@@ -290,6 +290,7 @@ export function useReconnect() {
 
 export default function App() {
   const app = useApp();
+  const client = useQueryClient();
   const settings = useSettingsScroll();
   const setSettings = (open: boolean) => (open ? openSettings() : closeSettings());
   const link = useQuery({ queryKey: ["connect"], queryFn: connect, retry: false, staleTime: Infinity });
@@ -316,8 +317,8 @@ export default function App() {
     setBridgeGeneration(link.data.generation);
     setLmStore(link.data.root);
     // Living Memory's folder registry as strict as each notebook's own privacy (docs.folder_policy 3), in the background.
-    scheduleReconcile();
-  }, [link.data]);
+    scheduleReconcile(undefined, client);
+  }, [link.data, client]);
 
   // Start on the largest bound domain once domains are known.
   useEffect(() => {

@@ -1,11 +1,15 @@
 // Living Memory's registry as strict as each notebook's own settings (DOCF-1, ALM backlog DOCF1A-C1). Since `docs.folder_policy`
 // 3 Living Memory no longer reads a notebook's `.hivemind/notebook.json`, so a private or hidden notebook it never registered
-// (one inside a bound repo, say) would be reachable by agents. Hivemind copies each notebook's privacy into the registry in the
-// background: on start, when a notebook is added or renamed, and when its sidecar changes on disk. It only ever makes the
-// registry stricter; the user's own reach changes (reach.ts `setFolderReach`) are what loosen it.
+// (one inside a bound repo, say) would be reachable by agents. Hivemind copies each notebook's restrictions into the registry in
+// the background: on start, when a notebook is added or renamed, and when its sidecar changes on disk. It only ever tightens:
+// it never sends a looser flag, and it never registers a notebook that restricts nothing (Codex review of f63129e, P1-b and
+// P2-e), so a bound source's own include and exclude rules keep deciding about that folder. The user's own reach changes
+// (reach.ts) are what loosen it.
+import type { QueryClient } from "@tanstack/react-query";
 import { registryOnlyPolicy } from "../../lib/connection";
-import { docFolderSet, isUnboundFolder } from "../../lib/lm";
-import { listNotebooks, notebookMeta, type Notebook } from "../../lib/notebooks";
+import { bridgeGeneration, docFolderSet, isUnboundFolder, type Visibility } from "../../lib/lm";
+import { listNotebooks, sidecarReach, type Notebook, type SidecarReach } from "../../lib/notebooks";
+import { recordReach, sidecarRestriction, withFolderLock } from "./reachRules";
 
 /** Living Memory's longest folder title. */
 const TITLE_MAX = 200;
@@ -13,34 +17,50 @@ const TITLE_MAX = 200;
 /** The `doc folder set` call for one notebook. `domain` null lets Living Memory pick the bound domain that holds the folder. */
 export interface ReconcileCall { domain: string | null; change: { visibility?: "hidden"; private?: true; title?: string } }
 
-/** What Living Memory's registry must hold for a notebook, from the notebook's sidecar: `--private` only when it is private,
- *  `--visibility hidden` only when it is hidden (or holds a visibility Living Memory does not know, which it counted as hidden),
- *  and otherwise neither, so Living Memory keeps what it holds (a new entry is searchable). Never a looser flag. */
-export function reconcileCall(nb: Pick<Notebook, "title" | "domain">, sidecar: Record<string, unknown>): ReconcileCall {
-  const change: ReconcileCall["change"] = {};
-  const visibility = sidecar.visibility;
-  if (visibility !== undefined && visibility !== null && visibility !== "searchable" && visibility !== "injectable") change.visibility = "hidden";
-  if (sidecar.private) change.private = true;
+/** What Living Memory's registry must hold for a notebook, or null when the reconcile leaves it alone. `--private` only when
+ *  the sidecar is private, `--visibility hidden` only when it is hidden, holds a visibility Living Memory does not know, or
+ *  cannot be read; never a looser flag. A notebook Hivemind has not registered (no recorded domain) is reconciled only when its
+ *  sidecar restricts something; a registered one also gets its title. */
+export function reconcileCall(nb: Pick<Notebook, "title" | "domain">, sidecar: Partial<SidecarReach> | null): ReconcileCall | null {
+  const change: ReconcileCall["change"] = sidecarRestriction(sidecar);
+  if (!nb.domain && !change.visibility && !change.private) return null;
   const title = nb.title.trim();
   if (title && title.length <= TITLE_MAX) change.title = title;
   return { domain: nb.domain || null, change };
 }
 
-/** Bring Living Memory's registry in line with these notebooks (all when `ids` is left out). One that fails is logged and the
- *  rest go on; one in no bound folder is skipped, since no source indexes it. Does nothing below `docs.folder_policy` 3. */
-export async function reconcileNotebooks(ids?: string[]): Promise<void> {
-  if (!registryOnlyPolicy()) return;
+/** Bring Living Memory's registry in line with these notebooks (all when `ids` is left out), in the bridge generation the run
+ *  began in: when the bridge reconnects (another store, another Living Memory) the run stops, and Rust refuses a write sent
+ *  after the switch. Each notebook's sidecar read, registry write and record happen in its folder's lock, so they never
+ *  interleave with the user's reach change. One that fails is logged and the rest go on; one in no bound folder is skipped,
+ *  since no source indexes it. Does nothing below `docs.folder_policy` 3. Returns whether Hivemind's registry changed. */
+export async function reconcileNotebooks(ids?: string[]): Promise<boolean> {
+  if (!registryOnlyPolicy()) return false;
+  const at = bridgeGeneration();
   const notebooks = (await listNotebooks()).filter((nb) => !ids || ids.includes(nb.id));
+  let recorded = false;
   for (const nb of notebooks) {
-    if (!registryOnlyPolicy()) return;   // reconnected to an older Living Memory meanwhile
+    if (bridgeGeneration() !== at || !registryOnlyPolicy()) return recorded;   // reconnected meanwhile
     try {
-      const { domain, change } = reconcileCall(nb, await notebookMeta(nb.id));
-      await docFolderSet(nb.path, domain, change);
+      recorded = (await withFolderLock(nb.path, () => reconcileOne(nb, at))) || recorded;
     } catch (e) {
       if (isUnboundFolder(e)) console.debug(`Notebook ${nb.id} is in no bound folder, so Living Memory has no domain for it; skipped`);
       else console.warn(`Could not bring Living Memory's folder registry in line with notebook ${nb.id}`, e);
     }
   }
+  return recorded;
+}
+
+async function reconcileOne(nb: Notebook, at: number | undefined): Promise<boolean> {
+  const call = reconcileCall(nb, await sidecarReach(nb.id));
+  if (!call) return false;
+  const reply = await docFolderSet(nb.path, call.domain, call.change, at) as { folder?: { domain?: string; visibility?: Visibility; private?: boolean } };
+  const held = reply?.folder;
+  if (!held?.domain) return false;
+  // What Living Memory now holds, as registerFolder records it: Notebook settings then treat the notebook as registered, and
+  // removing it forgets the folder in Living Memory too (Codex review of f63129e, P2).
+  await recordReach(nb.id, { domain: held.domain, visibility: held.visibility ?? call.change.visibility ?? "searchable", private: !!(held.private ?? call.change.private) });
+  return true;
 }
 
 /** Requests that arrive within this time are made in one run, and runs are at least this far apart. */
@@ -48,10 +68,13 @@ export const RECONCILE_DELAY_MS = 2000;
 let pending: Set<string> | "all" | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let running = false;
+let client: QueryClient | null = null;
 
 /** Ask for a reconcile of these notebooks (all when `ids` is left out), soon and in the background. Requests are coalesced, one
- *  run at a time; a failure is logged, never thrown. */
-export function scheduleReconcile(ids?: string[]) {
+ *  run at a time; a failure is logged, never thrown. `queries`: asked to read the notebook list again when a run records what
+ *  Living Memory holds. */
+export function scheduleReconcile(ids?: string[], queries?: QueryClient) {
+  if (queries) client = queries;
   pending = !ids || pending === "all" ? "all" : new Set([...(pending ?? []), ...ids]);
   if (!timer && !running) timer = setTimeout(() => void drain(), RECONCILE_DELAY_MS);
 }
@@ -63,7 +86,7 @@ async function drain() {
   if (!want) return;
   running = true;
   try {
-    await reconcileNotebooks(want === "all" ? undefined : [...want]);
+    if (await reconcileNotebooks(want === "all" ? undefined : [...want])) client?.invalidateQueries({ queryKey: ["notebooks"] });
   } catch (e) {
     console.warn("Could not bring Living Memory's folder registry in line with Hivemind's notebooks", e);
   } finally {
@@ -78,4 +101,5 @@ export function resetReconcile() {
   pending = null;
   timer = null;
   running = false;
+  client = null;
 }

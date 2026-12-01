@@ -145,7 +145,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
     try {
       if (title.trim() && title.trim() !== notebook.title) {
         await renameNotebook(notebook.id, title.trim());
-        scheduleReconcile([notebook.id]);   // the title agents see follows (docs.folder_policy 3)
+        scheduleReconcile([notebook.id], client);   // the title agents see follows (docs.folder_policy 3)
       }
       if (form) {
         const patch: NotebookMeta = {};

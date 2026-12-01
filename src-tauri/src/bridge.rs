@@ -321,23 +321,7 @@ impl Bridge {
                 launch.script.display()
             ));
         }
-        let mut command = Command::new(&launch.program);
-        command.args(&launch.args).arg(&launch.script);
-        if let Some(root) = &launch.root {
-            command.arg("--root").arg(root);
-        }
-        command
-            .args(["serve", "--stdio"])
-            .env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONUTF8", "1")
-            // The main actor starts the server; each request picks viewer or main.
-            .env_remove("LIVING_MEMORY_ACTOR")
-            // Living Memory refuses apply, undo and the direct writes (archive, rewrite, remap, promote, taxonomy add, source, project, system, change) when this is set (it marks an agent in a Hivemind terminal); the
-            // user's own actions run here, even when Hivemind itself was started from such a terminal.
-            .env_remove("HIVEMIND_SESSION")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut command = server_command(launch);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -466,6 +450,32 @@ impl Bridge {
     }
 }
 
+/// The `serve --stdio` command line and environment. The server acts for the user, never for an agent session of the terminal
+/// Hivemind may have been started from.
+fn server_command(launch: &Launch) -> Command {
+    let mut command = Command::new(&launch.program);
+    command.args(&launch.args).arg(&launch.script);
+    if let Some(root) = &launch.root {
+        command.arg("--root").arg(root);
+    }
+    command
+        .args(["serve", "--stdio"])
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        // The main actor starts the server; each request picks viewer or main.
+        .env_remove("LIVING_MEMORY_ACTOR")
+        // Living Memory refuses apply, undo and the direct writes (archive, rewrite, remap, promote, taxonomy add, source, project, system, change) when this is set (it marks an agent in a Hivemind terminal); the
+        // user's own actions run here, even when Hivemind itself was started from such a terminal.
+        .env_remove("HIVEMIND_SESSION")
+        // Living Memory's default session (`SESSION_ENV` in its core/cli.py): a command without --domain takes the domain the hooks
+        // pinned for that session, so a launching Claude Code terminal would pick the domain of Hivemind's own commands.
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
 /// Read reply lines from the server's stdout and hand them on, until it closes or sends a line over `limit` bytes.
 fn read_replies(mut out: BufReader<ChildStdout>, heard: mpsc::Sender<Heard>, limit: usize) {
     loop {
@@ -523,6 +533,16 @@ mod tests {
 
     fn reply(result: Value) -> Reply {
         Reply { exit_code: 0, result, error: Value::Null }
+    }
+
+    #[test]
+    fn the_server_never_inherits_an_agent_session() {
+        let launch = Launch { program: "py".into(), args: vec![], script: "living_memory.py".into(), root: None };
+        let command = server_command(&launch);
+        let removed: Vec<_> = command.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        for name in ["LIVING_MEMORY_ACTOR", "HIVEMIND_SESSION", "CLAUDE_CODE_SESSION_ID"] {
+            assert!(removed.iter().any(|k| k.eq_ignore_ascii_case(name)), "{name} is passed on: {removed:?}");
+        }
     }
 
     #[test]

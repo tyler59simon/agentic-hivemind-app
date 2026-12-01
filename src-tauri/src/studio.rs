@@ -290,6 +290,23 @@ pub async fn notebook_meta_get(state: State<'_, AppState>, id: String) -> Result
     blocking(move || Ok(sidecar::read(&root, &fallback))).await
 }
 
+/// The notebook's own agent reach, for Living Memory's registry: `visibility` and `private` as the sidecar holds them, and
+/// `unreadable` when the sidecar is there but is not a JSON object (counted as hidden; `sidecar::unreadable`).
+#[tauri::command]
+pub async fn notebook_sidecar_reach(state: State<'_, AppState>, id: String) -> Result<Value, String> {
+    let (root, _) = root_of(&state, &id)?;
+    let fallback = meta_fallback(&state, &id);
+    blocking(move || {
+        let meta = sidecar::read(&root, &fallback);
+        Ok(serde_json::json!({
+            "visibility": meta.get("visibility").cloned().unwrap_or(Value::Null),
+            "private": meta.get("private").cloned().unwrap_or(Value::Null),
+            "unreadable": sidecar::unreadable(&root, &fallback),
+        }))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn notebook_meta_set(state: State<'_, AppState>, id: String, patch: Value) -> Result<Value, String> {
     let (root, _) = root_of(&state, &id)?;

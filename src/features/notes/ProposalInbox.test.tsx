@@ -51,10 +51,11 @@ const button = (label: string) => [...document.querySelectorAll("button")].find(
 
 /** A proposal of a page in the folder notebook C:/Users/me/Wiki, shown through ProposalDetail. `books` is what Hivemind's notebook list
  *  holds; `page` is the file service's answer for A.md (null: not there). Every call is kept in `calls`, and the steps of the accept in `order`. */
-async function folderInbox(o: { books: unknown[]; page: { text: string; sha256: string } | null; accept?: { exit_code: number; error: unknown }; orphaned?: boolean; base?: string | null }) {
+async function folderInbox(o: { books: unknown[]; page: { text: string; sha256: string } | null; accept?: { exit_code: number; error: unknown }; orphaned?: boolean; base?: string | null; path?: string }) {
+  const path = o.path ?? "A.md";
   const row = {
-    id: "0123456789ab", domain: "demo", notebook: "nb-0123456789", path: "A.md", base_revision: "r1", note: null, created: new Date().toISOString(), status: "pending",
-    reason: null, settled: null, size: 4, folder: "C:/Users/me/Wiki", file: "C:/Users/me/Wiki/A.md", orphaned: !!o.orphaned, applied: false,
+    id: "0123456789ab", domain: "demo", notebook: "nb-0123456789", path, base_revision: "r1", note: null, created: new Date().toISOString(), status: "pending",
+    reason: null, settled: null, size: 4, folder: "C:/Users/me/Wiki", file: `C:/Users/me/Wiki/${path}`, orphaned: !!o.orphaned, applied: false,
   };
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   order.length = 0;
@@ -167,6 +168,25 @@ describe("a proposal for a page of a folder notebook", () => {
     await act(async () => button("Accept")!.click());
     await until(() => order.includes("settled"));
     expect(order).toEqual(["accept", "settled"]);
+  });
+
+  it("Codex review of f63129e: a file that is not Markdown is read as Living Memory decodes it, and its history is still kept", async () => {
+    useConnection.setState({ commands: ["doc"], capabilities: { docs: { version: 2, max_page_bytes: 1, accept_edited: true, files: 1 } } });
+    const { calls } = await folderInbox({ books: [wiki], page: { text: "one\n", sha256: "r1" }, path: "todo.txt" });
+    await until(() => !!button("Accept"));
+    expect(calls.some((c) => c.cmd === "file_read")).toBe(false);
+    expect(calls.find((c) => c.cmd === "lm" && (c.args.argv as string[])[1] === "read")?.args.argv)
+      .toEqual(["doc", "read", "--file=C:/Users/me/Wiki/todo.txt", "--include-private", "--actor", "viewer"]);
+    await act(async () => button("Accept")!.click());
+    await until(() => order.includes("settled"));
+    expect(order).toEqual(["snapshot:disk", "accept", "snapshot:agent", "refresh", "settled"]);
+    expect(calls.find((c) => c.cmd === "history_snapshot")?.args).toEqual({ notebook: "nb-1", path: "todo.txt", expect: "r1", source: "disk" });
+  });
+
+  it("a file that is not Markdown is read by the file service when Living Memory reads only Markdown pages", async () => {
+    const { calls } = await folderInbox({ books: [wiki], page: { text: "one\n", sha256: "r1" }, path: "todo.txt" });
+    await until(() => !!button("Accept"));
+    expect(calls.filter((c) => c.cmd === "file_read").map((c) => c.args)).toEqual([{ notebook: "nb-1", path: "todo.txt" }]);
   });
 
   it("an orphaned proposal (its folder is no longer registered) can only be rejected and never shows a gone-page banner", async () => {
