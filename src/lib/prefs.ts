@@ -11,7 +11,7 @@ const set = (key: string, value: string) => { try { localStorage.setItem(key, va
 /** What each appearance setting is when nothing was chosen (DESK-11): the getters below fall back to it, and so does a
  *  refused save when the settings file holds nothing for the key (lib/appearance). */
 export const APPEARANCE_DEFAULTS = {
-  theme: "purple" as ThemeChoice, document_background: "theme" as PaperDefault, document_size: 1, document_zoom: 1 as DocZoomDefault, default_mode: "reading" as Mode, spellcheck: true,
+  theme: "purple" as ThemeChoice, document_background: "theme" as PaperDefault, document_size: 1, document_zoom: 1 as DocZoomDefault, default_mode: "reading" as Mode, spellcheck: true, css_snippets: [] as string[],
   ...TYPE_DEFAULTS,
 };
 

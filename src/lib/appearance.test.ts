@@ -314,7 +314,7 @@ describe("a change the file refuses (C5)", () => {
     expect(w.toasts()).toHaveLength(5);   // the toast list keeps the last five, one for each of the six refused saves
     // What a refused save falls back to is what the first paint shows with no copy (Codex re-review F5).
     const { prefs, APPEARANCE_DEFAULTS } = w.prefs;
-    expect({ theme: prefs.theme(), document_background: prefs.paper(), document_size: prefs.docSize(), document_zoom: prefs.docZoom(), default_mode: prefs.defaultMode(), spellcheck: prefs.spellcheck(),
+    expect({ theme: prefs.theme(), document_background: prefs.paper(), document_size: prefs.docSize(), document_zoom: prefs.docZoom(), default_mode: prefs.defaultMode(), spellcheck: prefs.spellcheck(), css_snippets: [],
       ...Object.fromEntries(Object.keys(prefs.typeKeys).map((k) => [k, prefs.typeValue(k as keyof typeof prefs.typeKeys)])) }).toEqual(APPEARANCE_DEFAULTS);
   });
 

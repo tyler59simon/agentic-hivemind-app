@@ -29,6 +29,7 @@ export interface Appearance {
   doc_line_height: LineHeight | null;
   doc_width: DocWidth | null;
   density: Density | null;
+  css_snippets: string[] | null;
 }
 export type AppearanceKey = keyof Appearance;
 
@@ -40,11 +41,11 @@ const changed = (key: AppearanceKey) => { changes[key] = (changes[key] ?? 0) + 1
 const applies = new Map<AppearanceKey, (value: never) => void>();
 const NAMES: Record<AppearanceKey, string> = {
   theme: "theme", document_background: "document background", document_size: "document text size", document_zoom: "default document zoom", default_mode: "default note mode", spellcheck: "spelling check",
-  ui_font: "interface font", doc_font: "document font", mono_font: "code font", doc_line_height: "document line height", doc_width: "document width", density: "density",
+  ui_font: "interface font", doc_font: "document font", mono_font: "code font", doc_line_height: "document line height", doc_width: "document width", density: "density", css_snippets: "CSS snippets",
 };
 const COPIES: Record<AppearanceKey, string> = {
   theme: prefs.themeKey, document_background: prefs.paperKey, document_size: prefs.docSizeKey, document_zoom: prefs.docZoomKey, default_mode: prefs.defaultModeKey, spellcheck: prefs.spellcheckKey,
-  ...prefs.typeKeys,
+  ...prefs.typeKeys, css_snippets: "hivemind.cssSnippets",   // never written: snippets are read from the file, so there is no first-paint copy
 };
 
 // What each key shows while the file holds nothing for it: the same defaults the prefs getters use.

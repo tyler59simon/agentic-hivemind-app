@@ -1,6 +1,6 @@
 # DOCOS-1H: Obsidian parity
 
-Read [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. This document covers five features Obsidian users expect: block transclusion, bookmarks, named workspaces, CSS snippets and Bases. It holds the decisions, what each stage ships and what stays out. Stages A to C are built; D and E are planned.
+Read [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. This document covers five features Obsidian users expect: block transclusion, bookmarks, named workspaces, CSS snippets and Bases. It holds the decisions, what each stage ships and what stays out. Stages A to D are built; E is planned.
 
 ## Decisions
 
@@ -50,9 +50,26 @@ Save the main window's layout under a name, list the saved layouts and open one.
 - **UI:** palette commands Save workspace..., Open workspace..., Rename workspace... and Delete workspace... (the main window only), and a Workspaces list in Settings after Layout, with Open, Rename and Delete for each row (`src/features/workspaces/WorkspaceDialogs.tsx`, mounted once in `App.tsx`).
 - **Not done:** no keyboard shortcut, no ordering of the list beyond save order, and opening does not restore which tab had the focus inside a skipped pane.
 
-### D. CSS snippets (planned)
+### D. CSS snippets (built)
 
-Read `app_data/snippets/`, list the files in Settings > Appearance with a switch each, and inject the enabled ones.
+One app-wide folder, `app_data/snippets/`. Each `.css` file is a snippet the user switches on in Settings > Appearance. Switched-on snippets apply to every window (main, quick capture and pop-outs).
+
+- **Rust:** `src-tauri/src/snippets.rs`. `snippets_list` returns `{ name, size, modified }` for each `.css` file (sorted by name, at most 100) and makes the folder on first call. `snippet_read(name)` returns the text. A name must be a plain file name ending in `.css`: no `/`, `\`, `:`, `..` or leading dot; anything else is refused. A file over 256 KB is refused with an error that says so, as is a file that is not UTF-8. `snippets_open_folder` opens the folder with the opener plugin from Rust, so the webview's opener scope (`**/.views/**/*.html`) is unchanged.
+- **Setting:** `css_snippets` (the enabled file names) in `settings.json`, lenient like the other appearance fields, empty by default. It changes only through `appearance_set` (at most 100 distinct valid names; the list may be empty), and a Settings form save keeps it. A name that is not a valid snippet name reads as unset.
+- **Webview:** `src/lib/snippets.ts`. `applySnippets(names)` reads each enabled file and keeps one `<style data-snippet="name">` per file at the end of `<head>`, in name order, so snippets win over the app's own styles (the elements are moved to the end on every apply, so lazily loaded app styles do not end up after them). Styles of disabled or deleted files are removed. A file that cannot be read is skipped and reported once with a toast. A newer call wins over a read still on its way. `initSnippets()` runs at start in every window (`src/main.tsx`) and follows the setting with `followAppearance`, so a toggle in one window reaches the others. There is no first-paint copy in localStorage: snippets come from files, so they appear a moment after the first paint.
+- **Reload:** there is no file watcher. The Reload button emits `snippets-reload`, which every window hears and answers by reading the enabled files again; a window also reads them again when it gains focus. This is simpler than a second `notify` watcher and is reliable on every platform, at the cost of an edit showing on the next focus or Reload instead of at once.
+- **Settings:** `SnippetsSection` (`src/features/settings/SnippetsSection.tsx`) lists the files with a checkbox each, Open snippets folder, Reload, and a line saying where to put files when there are none. A snippet that is on but whose file is gone stays listed as "(file not found)" so it can be switched off. Changes apply at once and need no Save.
+- **Limits:** the CSP (`style-src 'self' 'unsafe-inline'`) allows inline `<style>` but not a `<link>` to the folder. `font-src 'self' data:` and the `img-src` list mean remote fonts and images in a snippet do not load; embed them as `data:` URLs or use the app's fonts. `@import` of a remote URL is blocked for the same reason.
+
+#### For snippet authors
+
+These are kept stable; other class names may change.
+
+- **Where:** `<html data-theme="purple | emerald | emerald-light">` (the first is the default), `data-density="compact | comfortable"`, `data-doc-width="narrow | normal | wide | full"`, and the `mac` class on `<html>` on macOS.
+- **Notes:** a page renders as `article.note.page-view.doc-column`. A document pane on white paper carries `[data-paper]`.
+- **Colour tokens** (set on `:root`, overridden per theme): `--bg`, `--bg-alt`, `--bg-hover`, `--bg-sidebar`, `--bg-topbar`, `--bg-input`, `--bg-code`, `--bg-active`, `--fg`, `--muted`, `--border`, `--border-soft`, `--border-strong`, `--accent`, `--accent-soft`, `--primary`, `--teal`, `--error`, `--warn`, `--success`, `--mark`.
+- **Typography variables** (set inline on `<html>` from Settings, so a `:root` rule does not beat them; set them on a descendant such as `.doc-column`, or use `!important`): `--font-ui`, `--font-doc`, `--font-mono`, `--doc-line-height`, `--doc-width`, `--doc-size`.
+- **Example:** `:root { --accent: #f59e0b; } .doc-column { --doc-width: 44rem; }`
 
 ### E. Bases (planned)
 

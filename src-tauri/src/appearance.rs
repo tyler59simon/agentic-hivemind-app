@@ -42,6 +42,7 @@ pub struct Appearance {
     pub doc_line_height: Option<f64>,
     pub doc_width: Option<String>,
     pub density: Option<String>,
+    pub css_snippets: Option<Vec<String>>,
 }
 
 pub fn get(saved: &settings::Settings) -> Appearance {
@@ -58,7 +59,15 @@ pub fn get(saved: &settings::Settings) -> Appearance {
         doc_line_height: saved.doc_line_height(),
         doc_width: saved.doc_width().map(String::from),
         density: saved.density().map(String::from),
+        css_snippets: saved.css_snippets(),
     }
+}
+
+/// A list of at most `MAX_FILES` plain `.css` file names without repeats, or None.
+fn snippet_names(value: &serde_json::Value) -> Option<Vec<String>> {
+    let names: Vec<String> = value.as_array()?.iter().map(|v| v.as_str().filter(|n| crate::snippets::valid_name(n)).map(String::from)).collect::<Option<_>>()?;
+    let unique: std::collections::BTreeSet<&String> = names.iter().collect();
+    (names.len() <= crate::snippets::MAX_FILES && unique.len() == names.len()).then_some(names)
 }
 
 /// Set one appearance value after checking it. A new key is a new arm here, a validator in settings.rs and a field in `Appearance`.
@@ -76,6 +85,7 @@ pub fn change(saved: &mut settings::Settings, key: &str, value: &serde_json::Val
         "mono_font" => saved.mono_font = Some(text(settings::valid_mono_font)?),
         "doc_width" => saved.doc_width = Some(text(settings::valid_doc_width)?),
         "density" => saved.density = Some(text(settings::valid_density)?),
+        "css_snippets" => saved.css_snippets = Some(snippet_names(value).ok_or_else(|| format!("{key}: {value} is not a list of snippet file names"))?),
         "doc_line_height" => saved.doc_line_height = Some(value.as_f64().filter(|v| settings::valid_line_height(*v)).ok_or_else(|| format!("{key}: {value} is not a known value"))?),
         _ => return Err(format!("Unknown appearance setting: {key}")),
     }
@@ -98,6 +108,7 @@ fn is_set(saved: &settings::Settings, key: &str) -> Result<bool, String> {
         "doc_line_height" => Ok(now.doc_line_height.is_some()),
         "doc_width" => Ok(now.doc_width.is_some()),
         "density" => Ok(now.density.is_some()),
+        "css_snippets" => Ok(now.css_snippets.is_some()),
         _ => Err(format!("Unknown appearance setting: {key}")),
     }
 }
@@ -192,6 +203,21 @@ mod tests {
     }
 
     #[test]
+    fn change_keeps_a_list_of_snippet_names_and_refuses_the_rest() {   // DOCOS-1H D
+        let mut saved = settings::Settings::default();
+        change(&mut saved, "css_snippets", &json!(["a.css", "b b.css"])).unwrap();
+        assert_eq!(get(&saved).css_snippets, Some(vec!["a.css".to_string(), "b b.css".to_string()]));
+        change(&mut saved, "css_snippets", &json!([])).unwrap();
+        assert_eq!(get(&saved).css_snippets, Some(vec![]));
+        let before = saved.clone();
+        for value in [json!("a.css"), json!(null), json!(["../a.css"]), json!(["a.txt"]), json!([1]), json!(["a.css", "a.css"])] {
+            assert!(change(&mut saved, "css_snippets", &value).is_err(), "{value}");
+        }
+        assert_eq!(saved, before);
+        assert!(write(&mut saved, "css_snippets", &json!(["x.css"]), true).unwrap().is_none());
+    }
+
+    #[test]
     fn only_if_unset_writes_a_missing_value_and_never_replaces_one() {   // DESK-11, C3
         let mut saved = settings::Settings::default();
         assert!(write(&mut saved, "theme", &json!("emerald"), true).unwrap().is_some());
@@ -216,7 +242,7 @@ mod tests {
     fn get_leaves_out_unknown_saved_values() {
         let saved = settings::Settings { theme: Some("sepia".into()), document_size: Some(1.0), ..Default::default() };
         assert_eq!(get(&saved), Appearance { theme: None, document_background: None, document_size: Some(1.0), document_zoom: None, default_mode: None, spellcheck: None,
-            ui_font: None, doc_font: None, mono_font: None, doc_line_height: None, doc_width: None, density: None });
+            ui_font: None, doc_font: None, mono_font: None, doc_line_height: None, doc_width: None, density: None, css_snippets: None });
     }
 
     #[test]

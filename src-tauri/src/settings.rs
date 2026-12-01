@@ -96,6 +96,9 @@ pub struct Settings {
     pub doc_width: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub density: Option<String>,
+    /// File names of the CSS snippets that are switched on (DOCOS-1H D). Changed only by `appearance_set`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub css_snippets: Option<Vec<String>>,
     /// Keyboard shortcuts the user changed, by shortcut id (DESK-KEYS). Changed only by `shortcuts_set`; read through
     /// `shortcuts::get`, which drops entries that are not well formed.
     #[serde(default, deserialize_with = "lenient_strings")]
@@ -206,6 +209,11 @@ impl Settings {
 
     pub fn density(&self) -> Option<&str> {
         self.density.as_deref().filter(|v| valid_density(v))
+    }
+
+    /// The enabled snippet file names; names that are not plain `.css` file names are dropped.
+    pub fn css_snippets(&self) -> Option<Vec<String>> {
+        self.css_snippets.as_ref().map(|names| names.iter().filter(|n| crate::snippets::valid_name(n)).cloned().collect())
     }
 
     /// The daily cap for the reviewer and the executive calls; zero turns them off.
@@ -460,6 +468,20 @@ mod tests {
         let bad: Settings = serde_json::from_str(r#"{"python": "py", "doc_font": 3, "mono_font": ["x"], "doc_line_height": "1.6", "doc_width": {"a": 1}, "density": 1.0}"#).unwrap();
         assert_eq!(bad.python.as_deref(), Some("py"));
         assert_eq!((bad.doc_font, bad.mono_font, bad.doc_line_height, bad.doc_width, bad.density), (None, None, None, None, None));
+    }
+
+    #[test]
+    fn css_snippets_round_trip_and_an_old_file_without_them_loads() {   // DOCOS-1H D
+        let old: Settings = serde_json::from_str(r#"{"python": "py"}"#).unwrap();
+        assert_eq!((old.css_snippets(), old.python.as_deref()), (None, Some("py")));
+        let bad: Settings = serde_json::from_str(r#"{"python": "py", "css_snippets": "a.css"}"#).unwrap();
+        assert_eq!((bad.css_snippets(), bad.python.as_deref()), (None, Some("py")));
+        let dir = std::env::temp_dir().join(format!("hivemind-settings-snippets-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        save(&path, &Settings { css_snippets: Some(vec!["a.css".into(), "../x.css".into()]), ..Default::default() }).unwrap();
+        // A name that is not a plain snippet file name is dropped on read.
+        assert_eq!(load(&path).css_snippets(), Some(vec!["a.css".to_string()]));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

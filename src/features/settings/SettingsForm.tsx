@@ -22,6 +22,7 @@ import { amount, BUDGET_DEFAULTS, EXECUTIVE_CALLS, withCallLimit } from "./budge
 import { SpendToday } from "./SpendToday";
 import { withCommands } from "./commands";
 import { LayoutSection } from "./LayoutSection";
+import { SnippetsSection } from "./SnippetsSection";
 import { WorkspacesSection } from "../workspaces/WorkspaceDialogs";
 
 // Keep in step with DEFAULT_CAPTURE_SHORTCUT in src-tauri/src/settings.rs.
@@ -233,6 +234,8 @@ export function SettingsForm({ onSaved }: { onSaved: () => void }) {
         </select>
       </label>
       <p className="muted small">The zoom, the density, the fonts, the document text size, the default document zoom, line height and width, the theme and the document background change at once and are kept in the settings file; they do not need Save. White shows documents as dark text on white paper while the rest of Hivemind keeps its theme. A document's page menu can switch that one tab. The document width is the reading column of a note; a page document keeps its own width. The default document zoom is what a document opens at the first time; after that each document keeps its own zoom. Compact density tightens the spacing of the whole interface, not the text.</p>
+
+      <SnippetsSection />
 
       <h2>Sidebar</h2>
       {sections.map((s) => (
