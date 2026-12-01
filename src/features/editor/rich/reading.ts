@@ -3,7 +3,7 @@
 // rewritten before Markdown parsing: math becomes code (which keeps its backslashes), comments go. Highlights and
 // callouts are remark plugins over the parsed tree.
 import { GFM, parser as baseParser } from "@lezer/markdown";
-import { parseCallout, parseEmbed } from "./parse";
+import { blockMarker, parseCallout, parseEmbed } from "./parse";
 import { richSyntax } from "./syntax";
 
 /** Inline code that starts with this character is math. It is a private-use character, so no page has it by accident. */
@@ -26,7 +26,7 @@ export interface Prepared { text: string; sourceLine: (line: number) => number }
  *  keeps the quote or list it is in; the lines it adds are mapped back to the source, so the Outline's line numbers
  *  still match (Codex review of 398b956 and its re-review). */
 export function prepare(text: string): Prepared {
-  if (!text.includes("$") && !text.includes("%%")) return { text, sourceLine: (n) => n };
+  if (!text.includes("$") && !text.includes("%%") && !text.includes("^")) return { text, sourceLine: (n) => n };
   const edits: { from: number; to: number; insert: string }[] = [];
   const lineStart = (pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
   const lineEnd = (pos: number) => { const n = text.indexOf("\n", pos); return n < 0 ? text.length : n; };
@@ -53,6 +53,12 @@ export function prepare(text: string): Prepared {
         edits.push({ from: node.from, to: node.to, insert: `${fence}math${body}\n${pre}${fence}` });
         return false;
       }
+      if (node.name === "Paragraph") {
+        // A trailing ` ^id` names the block for `![[Page#^id]]`; reading hides it (a paragraph of only the id goes).
+        const mark = blockMarker(text.slice(node.from, node.to));
+        if (mark) edits.push({ from: node.from + mark.index, to: node.to, insert: "" });
+        return;
+      }
       if (node.name === "Comment") {
         // A comment over several lines leaves one line break (with the last line's container markers), so a callout
         // title or paragraph keeps its first line; text after it is escaped where it would start a new block (Codex
@@ -71,6 +77,7 @@ export function prepare(text: string): Prepared {
       }
     },
   });
+  edits.sort((a, b) => a.from - b.from);
   // map[k] is the source line of output line k: lines of unchanged text count one for one, lines added by an edit
   // stay on the line where it started.
   const map: number[] = [0];
@@ -205,7 +212,7 @@ function walkEmbeds(node: MdNode) {
     if (child.type === "paragraph" && child.children?.length === 1 && child.children[0].type === "text") {
       const embed = parseEmbed(child.children[0].value ?? "");
       if (embed?.kind === "page") {
-        return [{ type: "pageEmbed", data: { hName: "div", hProperties: { className: ["page-embed"], "data-embed": embed.target, "data-heading": embed.heading ?? "" } } }];
+        return [{ type: "pageEmbed", data: { hName: "div", hProperties: { className: ["page-embed"], "data-embed": embed.target, "data-heading": embed.heading ?? "", "data-block": embed.block ?? "" } } }];
       }
     }
     if (child.type === "text" && child.value?.includes("![[")) {

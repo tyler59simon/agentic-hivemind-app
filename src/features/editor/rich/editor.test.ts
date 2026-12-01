@@ -325,3 +325,28 @@ describe("the picture width handle without a drag (WCAG 2.5.7)", () => {
     expect(view.state.doc.toString()).toBe("x\n\n![alt|100](pic.png)");
   });
 });
+
+describe("block embeds in Live", () => {
+  it("draws the block an embed names, redraws when its page changes, and stops watching when the view goes", async () => {
+    let text = "# Q1\n\nKey point ^key\n";
+    const drawn: string[] = [];
+    let changed = () => {};
+    const stop = vi.fn();
+    const rich = ctx({
+      readEmbed: vi.fn(async () => ({ title: "Q1", path: "Q1.md", text })),
+      renderEmbed: (_el, page) => { drawn.push(page.text); return () => {}; },
+      watchEmbed: (_target, onChange) => { changed = onChange; return stop; },
+    });
+    const view = editor("Intro\n\n![[Q1#^key]]\n\nSaid so ^claim", rich, 0);
+    await flush();
+    expect(drawn).toEqual(["Key point"]);
+    expect(view.dom.querySelector(".cm-block-id")?.textContent).toBe("^claim");
+    text = "# Q1\n\nKey point, edited ^key\n";
+    changed();
+    await flush();
+    expect(drawn).toEqual(["Key point", "Key point, edited"]);
+    expect(stop).toHaveBeenCalledTimes(1); // the first widget was replaced by the redraw
+    view.destroy();
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+});

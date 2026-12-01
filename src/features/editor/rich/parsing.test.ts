@@ -2,7 +2,7 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { GFM, parser as baseParser, type MarkdownParser } from "@lezer/markdown";
 import { describe, expect, it } from "vitest";
-import { attachmentLink, footnoteDefs, footnoteRefs, parseCallout, parseEmbed, pastedName, relativePath, section, splitSize, withWidth } from "./parse";
+import { attachmentLink, block, blockIds, footnoteDefs, footnoteRefs, parseCallout, parseEmbed, pastedName, relativePath, section, splitSize, withWidth } from "./parse";
 import { richSyntax } from "./syntax";
 import * as T from "./tables";
 
@@ -111,6 +111,7 @@ describe("embeds, widths, callouts and footnotes", () => {
     expect(parseEmbed("![[cat.png|200x100]]")).toEqual({ kind: "picture", src: "cat.png", alt: "", wiki: true, width: 200, height: 100 });
     expect(parseEmbed("![[Plan#Goals|label]]")).toEqual({ kind: "page", target: "Plan", heading: "Goals", label: "label" });
     expect(parseEmbed("![[Plan]] and more")).toBeNull();
+    expect(parseEmbed("![[Plan#^key-point|label]]")).toEqual({ kind: "page", target: "Plan", block: "key-point", label: "label" });
     expect(splitSize("photo")).toEqual({ text: "photo" });
   });
 
@@ -183,5 +184,41 @@ describe("Codex review of 398b956", () => {
     const twin = "# Work plan\n\na\n\n# Work  plan\n\nb";
     expect(section(twin, "Work  plan")).toBe("# Work  plan\n\nb");
     expect(section(twin, "Work plan")).toBe("# Work plan\n\na");
+  });
+});
+
+describe("block ids", () => {
+  it("cut a paragraph, without its id", () => {
+    const page = "# Page\n\nFirst paragraph\nover two lines ^p1\n\nSecond ^p2\n";
+    expect(block(page, "p1")).toBe("First paragraph\nover two lines");
+    expect(block(page, "P2")).toBe("Second");
+  });
+
+  it("find ids with hyphens and digits, and not ids that only look like one", () => {
+    const page = "Alpha ^a-b-1\n\nx^2 in the middle\n\nBeta ^bad_id\n";
+    expect(block(page, "a-b-1")).toBe("Alpha");
+    expect(block(page, "bad_id")).toBeNull();
+    expect(block(page, "2")).toBeNull();
+  });
+
+  it("cut a list item with its children, from its own column", () => {
+    const page = "- top\n  - Parent ^item\n    - child\n      - grandchild\n  - sibling\n";
+    expect(block(page, "item")).toBe("- Parent\n  - child\n    - grandchild");
+  });
+
+  it("take the block before an id that is alone on its line", () => {
+    const page = "| a | b |\n| - | - |\n| 1 | 2 |\n\n^tbl\n\n> quoted\n\n^quote\n";
+    expect(block(page, "tbl")).toBe("| a | b |\n| - | - |\n| 1 | 2 |");
+    expect(block(page, "quote")).toBe("> quoted");
+  });
+
+  it("are null when no block has the id", () => {
+    expect(block("Text ^other\n", "missing")).toBeNull();
+    expect(block("^lonely\n", "lonely")).toBeNull();
+    expect(block("```\ncode ^id\n```\n", "id")).toBeNull();
+  });
+
+  it("are listed with their lines", () => {
+    expect(blockIds("A line ^one\n\nplain\n\n^two\n")).toEqual([{ id: "one", line: "A line" }, { id: "two", line: "" }]);
   });
 });

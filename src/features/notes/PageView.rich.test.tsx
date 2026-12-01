@@ -81,6 +81,43 @@ describe("reading a page", () => {
     expect([...embed.querySelectorAll("a.wikilink")].some((a) => a.textContent === "Q1")).toBe(true);
   });
 
+  it("draws an embedded block without its id, and says when the page has no such block", async () => {
+    const read = vi.fn(async () => ({ title: "Q1", path: "Plans/Q1.md", text: "# Q1\n\nIntro\n\nKey point ^key\n\nOther" }));
+    const el = await render("![[Q1#^key]]\n\n![[Q1#^gone]]", { embed: read });
+    await act(async () => {});
+    const [found, missing] = [...el.querySelectorAll(".page-embed")];
+    expect(found.textContent).toContain("Q1 › ^key");
+    expect(found.textContent).toContain("Key point");
+    expect(found.textContent).not.toContain("^key\n");
+    expect(found.textContent).not.toContain("Intro");
+    expect(missing.textContent).toContain("Q1 has no block ^gone.");
+  });
+
+  it("hides a block id in the page's own text", async () => {
+    const el = await render("Said so ^claim\n\n- item ^li\n\n^alone");
+    expect(el.textContent).toContain("Said so");
+    expect(el.textContent).not.toContain("^");
+  });
+
+  it("reads an embedded page again when its watcher fires, and stops watching when it goes", async () => {
+    let text = "# Q1\n\n## Goals\nFirst";
+    const read = vi.fn(async () => ({ title: "Q1", path: "Plans/Q1.md", text }));
+    let fire = () => {};
+    const stop = vi.fn();
+    const watch = vi.fn((_target: string, onChange: () => void) => { fire = onChange; return stop; });
+    const el = await render("![[Q1#Goals]]", { embed: read, watch });
+    await act(async () => {});
+    expect(el.querySelector(".page-embed")!.textContent).toContain("First");
+    expect(watch).toHaveBeenCalledTimes(1);
+    text = "# Q1\n\n## Goals\nSecond";
+    await act(async () => { fire(); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(el.querySelector(".page-embed")!.textContent).toContain("Second");
+    await act(async () => root!.unmount());
+    root = null;
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps quotes, lists, block boundaries and heading lines around math and comments (Codex review of 398b956 and re-review)", async () => {
     const text = "> $$\n> x^2\n> $$\n\n# After\n\n$$y$$\n---\n\n- a %%one\n  two%%# not a heading\n\n- $$z$$\n\n## End";
     const out = prepareForReading(text);

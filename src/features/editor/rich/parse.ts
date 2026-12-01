@@ -1,5 +1,6 @@
 // Pure parsers for the rich page editor and the reading view (NS-3A): pictures and their width, embeds, callouts and
 // footnotes. Everything here works on plain text, so Live and Reading agree.
+import type { SyntaxNode } from "@lezer/common";
 import { GFM, parser } from "@lezer/markdown";
 
 const headingParser = parser.configure([GFM]);
@@ -18,13 +19,13 @@ export function splitSize(text: string): { text: string } & Size {
 
 export type Embed =
   | ({ kind: "picture"; src: string; alt: string; wiki: boolean } & Size)
-  | { kind: "page"; target: string; heading?: string; label?: string };
+  | { kind: "page"; target: string; heading?: string; block?: string; label?: string };
 
 const MD_PICTURE = /^!\[((?:[^\]\\]|\\.)*)\]\(\s*(<[^>\n]*>|[^\s)]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)$/;
 const WIKI_EMBED = /^!\[\[([^\]\n]+)\]\]$/;
 
 /** What a `![...](...)` or `![[...]]` source shows, or null when it is neither. A wiki embed of a picture file is a
- *  picture; any other wiki embed is a page (with an optional `#heading`). */
+ *  picture; any other wiki embed is a page (with an optional `#heading` or `#^block`). */
 export function parseEmbed(source: string): Embed | null {
   const text = source.trim();
   const md = MD_PICTURE.exec(text);
@@ -43,10 +44,11 @@ export function parseEmbed(source: string): Embed | null {
     return { kind: "picture", src: target, alt: after && !size.width ? after : "", wiki: true, ...(size.width ? { width: size.width } : {}), ...("height" in size && size.height ? { height: size.height } : {}) };
   }
   const hash = target.indexOf("#");
+  const fragment = hash >= 0 ? target.slice(hash + 1).trim() : "";
   return {
     kind: "page",
     target: (hash >= 0 ? target.slice(0, hash) : target).trim(),
-    ...(hash >= 0 ? { heading: target.slice(hash + 1).trim() } : {}),
+    ...(fragment.startsWith("^") ? { block: fragment.slice(1) } : hash >= 0 ? { heading: fragment } : {}),
     ...(after ? { label: after } : {}),
   };
 }
@@ -117,6 +119,19 @@ export function footnoteDefs(lines: Iterable<string>): Map<string, string> {
  *  `![[Page#Heading]]`; the whole text when there is no heading; null when it is not found. */
 export function section(text: string, heading?: string): string | null {
   if (!heading) return text;
+  const headings = headingList(text);
+  // The exact title first, then one with its spaces collapsed (Codex re-review of fd7109e).
+  const squash = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+  const exact = heading.trim().toLowerCase();
+  let start = headings.findIndex((h) => h.title.toLowerCase() === exact);
+  if (start < 0) start = headings.findIndex((h) => squash(h.title) === squash(heading));
+  if (start < 0) return null;
+  const next = headings.slice(start + 1).find((h) => h.level <= headings[start].level);
+  return text.slice(headings[start].from, next ? next.from : text.length).replace(/\s+$/, "");
+}
+
+/** The headings of `text`, in order, with the position each starts at. */
+export function headingList(text: string): { level: number; from: number; title: string }[] {
   // Headings as Markdown parses them: a `# line` inside a code fence is not one, and Setext headings are (Codex review
   // of 398b956, P3).
   const headings: { level: number; from: number; title: string }[] = [];
@@ -130,14 +145,58 @@ export function section(text: string, heading?: string): string | null {
       : raw.split(/\r?\n/).slice(0, -1).join(" "); // every line before the underline (Codex re-review of 87a0a1f)
     headings.push({ level: Number(m[2]), from: node.from, title: title.trim() });
   }
-  // The exact title first, then one with its spaces collapsed (Codex re-review of fd7109e).
-  const squash = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-  const exact = heading.trim().toLowerCase();
-  let start = headings.findIndex((h) => h.title.toLowerCase() === exact);
-  if (start < 0) start = headings.findIndex((h) => squash(h.title) === squash(heading));
-  if (start < 0) return null;
-  const next = headings.slice(start + 1).find((h) => h.level <= headings[start].level);
-  return text.slice(headings[start].from, next ? next.from : text.length).replace(/\s+$/, "");
+  return headings;
+}
+
+/** Every block id (`^id` at the end of a line) of `text`, with the line it ends. */
+export function blockIds(text: string): { id: string; line: string }[] {
+  return [...text.matchAll(/^(.*?)(?:^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$/gm)].map((m) => ({ id: m[2], line: m[1].trim() }));
+}
+
+/** A trailing block id: whitespace (or the start of the text) then `^id`, at the end of a paragraph. */
+const BLOCK_ID = /(^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$/;
+
+/** The part of a paragraph's text that is its trailing block id, or null. `alone` is a paragraph that is only the id. */
+export function blockMarker(paragraph: string): { index: number; id: string; alone: boolean } | null {
+  const m = BLOCK_ID.exec(paragraph);
+  return m ? { index: m.index, id: m[2], alone: m.index === 0 && m[1] === "" } : null;
+}
+
+/** A list item's text with its first line's column removed from the lines after it, so it parses on its own. */
+function dedent(text: string, column: number): string {
+  const strip = new RegExp(`^[ \t]{0,${column}}`);
+  return text.split("\n").map((l, i) => (i === 0 ? l : l.replace(strip, ""))).join("\n");
+}
+
+function findBlock(parent: SyntaxNode, text: string, want: string): string | null {
+  let prev: SyntaxNode | null = null;
+  for (let node = parent.firstChild; node; prev = node, node = node.nextSibling) {
+    if (node.name === "Paragraph") {
+      const mark = blockMarker(text.slice(node.from, node.to));
+      if (mark && mark.id.toLowerCase() === want) {
+        // `^id` alone on its line names the block before it (a table, quote or code block).
+        if (mark.alone) { if (prev) return text.slice(prev.from, prev.to); continue; }
+        const cut = node.from + mark.index;
+        // The first paragraph of a list item names the whole item, children included.
+        if (parent.name === "ListItem" && prev?.name === "ListMark") {
+          const lineFrom = text.lastIndexOf("\n", parent.from - 1) + 1;
+          return dedent(text.slice(parent.from, cut) + text.slice(node.to, parent.to), parent.from - lineFrom).trimEnd();
+        }
+        return text.slice(node.from, cut).trimEnd();
+      }
+    }
+    if (node.firstChild && /^(BulletList|OrderedList|ListItem|Blockquote)$/.test(node.name)) {
+      const hit = findBlock(node, text, want);
+      if (hit !== null) return hit;
+    }
+  }
+  return null;
+}
+
+/** The paragraph or list item that ends with ` ^id`, for `![[Page#^id]]`, without the id; null when it is not found.
+ *  A paragraph that is only `^id` names the block before it. */
+export function block(text: string, id: string): string | null {
+  return findBlock(headingParser.parse(text).topNode, text, id.toLowerCase());
 }
 
 /** A name for a pasted picture: `Pasted image 20261121135501.png`, from the local time. */

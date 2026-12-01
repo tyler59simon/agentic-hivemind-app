@@ -11,6 +11,7 @@ import { useWorkspace } from "../workspace/store";
 import { toast } from "../ui/toast";
 import { keyOf, onReleaseRefused, refresh, release, retarget, useDocuments } from "./store";
 import { isUnsaved } from "./session";
+import { notifyFilesChanged } from "./watch";
 import { currentStore, sessionKey, useNoteSessions } from "../features/editor/noteSessions";
 import { isDirty } from "../features/editor/save";
 
@@ -148,6 +149,7 @@ export function onDocsChanged(client: QueryClient, { paths }: DocsChanged) {
 
 /** Another program (or Hivemind's own tree actions) changed files in a notebook. */
 export function onFilesChanged(client: QueryClient, { notebook, paths }: FilesChanged) {
+  notifyFilesChanged({ notebook, paths });
   client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
   if (paths.some((p) => p.toLowerCase() === ".hivemind/notebook.json")) {
     client.invalidateQueries({ queryKey: ["notebook-meta", notebook] });

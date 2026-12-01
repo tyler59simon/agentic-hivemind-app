@@ -697,6 +697,7 @@ input[type="checkbox"] { accent-color: var(--success); }
 .md-editor .cm-rich-fence-first { border-top-left-radius: .4rem; border-top-right-radius: .4rem; }
 .md-editor .cm-rich-fence-last { border-bottom-left-radius: .4rem; border-bottom-right-radius: .4rem; }
 .md-editor .cm-highlight { background: var(--mark); border-radius: 2px; }
+.md-editor .cm-block-id { color: var(--muted); opacity: .75; }
 .md-editor .cm-comment { color: var(--muted); font-style: italic; opacity: .75; }
 .md-editor .cm-footnote { color: var(--accent); cursor: help; padding: 0 1px; }
 .md-editor .cm-attaching { color: var(--muted); font-style: italic; border: 1px dashed var(--border); border-radius: 4px; padding: 0 4px; }

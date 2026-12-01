@@ -141,7 +141,7 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
       if (!embed) return;
       out.push(replaceBlock(embed.kind === "picture"
         ? new PictureWidget(source, ctx.pictureUrl(embed.src, embed.wiki), embed.alt, embed.width, true, embed.src)
-        : new EmbedWidget(embed.target, embed.heading, ctx, d.stamp)).range(from, to));
+        : new EmbedWidget(embed.target, embed.heading, ctx, d.stamp, embed.block)).range(from, to));
     }
   }
 }

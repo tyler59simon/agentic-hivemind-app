@@ -12,7 +12,7 @@ import { webImageNote } from "../../lib/webImage";
 import { renderMath } from "../../ui/Math";
 import { diagramClick, drawMermaid, skipReason } from "../../ui/Mermaid";
 import type { RichContext } from "../editor/rich/context";
-import { CALLOUT_TYPES, parseCallout, parseEmbed, section } from "../editor/rich/parse";
+import { block, CALLOUT_TYPES, parseCallout, parseEmbed, section } from "../editor/rich/parse";
 
 /** What the views need from the editor around them. */
 export interface ViewEnv {
@@ -96,20 +96,27 @@ const embed = atomView((box, node, env) => {
   open.type = "button";
   open.title = `Open ${e.target} (Ctrl+click: in a split)`;
   open.addEventListener("click", (ev) => { ev.preventDefault(); ctx.openPage(e.target, ev.ctrlKey || ev.metaKey); });
-  head.append(el("span", "rich-embed-title", e.heading ? `${e.target} › ${e.heading}` : e.target), open);
+  head.append(el("span", "rich-embed-title", e.block ? `${e.target} › ^${e.block}` : e.heading ? `${e.target} › ${e.heading}` : e.target), open);
   const body = el("div", "rich-embed-body markdown", "Loading…");
   box.append(head, body);
   let gone = false;
   let remove: (() => void) | undefined;
-  ctx.readEmbed(e.target).then((page) => {
-    if (gone) return;
-    if (!page) { body.textContent = `No page is named ${e.target}.`; return; }
-    const text = section(page.text, e.heading);
-    if (text === null) { body.textContent = `${page.title} has no heading ${e.heading}.`; return; }
-    body.textContent = "";
-    remove = ctx.renderEmbed(body, { ...page, text }, e.target);
-  }, () => { if (!gone) body.textContent = `${e.target} could not be read.`; });
-  return () => { gone = true; remove?.(); };
+  // Reads the page and draws it; again when the page changes, with the old drawing up until the new text is there.
+  const load = (first: boolean) => {
+    ctx.readEmbed(e.target).then((page) => {
+      if (gone) return;
+      const draw = (message: string) => { remove?.(); remove = undefined; body.textContent = message; };
+      if (!page) { draw(`No page is named ${e.target}.`); return; }
+      const text = e.block ? block(page.text, e.block) : section(page.text, e.heading);
+      if (text === null) { draw(`${page.title} has no ${e.block ? `block ^${e.block}` : `heading ${e.heading}`}.`); return; }
+      remove?.();
+      body.textContent = "";
+      remove = ctx.renderEmbed(body, { ...page, text }, e.target);
+    }, () => { if (!gone && first) body.textContent = `${e.target} could not be read.`; });
+  };
+  load(true);
+  const stop = ctx.watchEmbed?.(e.target, () => load(false));
+  return () => { gone = true; stop?.(); remove?.(); };
 }, "span", "rich-embed");
 
 /** `[[target#heading|alias]]`: the alias (or the target) shown as a link. */

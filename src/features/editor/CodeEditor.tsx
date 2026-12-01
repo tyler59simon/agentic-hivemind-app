@@ -15,7 +15,8 @@ import { documentIsDark, onDocumentLook } from "../../lib/paper";
 import { linkClick } from "../../lib/platform";
 import { spellcheck, subscribeSpellcheck } from "../../lib/spellcheck";
 import { dropPictures, RICH_LIMIT, richDark, richEditing, richLanguage, richLook, richPreview, richRefresh, slashSource, type RichContext } from "./rich";
-import { richContext as richContextFacet } from "./rich/context";
+import { richContext as richContextFacet, type EmbedPage } from "./rich/context";
+import { blockIds, headingList } from "./rich/parse";
 import { Toolbar } from "./toolbar";
 import { powerExtensions } from "../power/extensions";
 import { isReplaying, replayDone } from "../power/macros";
@@ -86,6 +87,26 @@ function wikilinkSource(titles: () => string[], pageLinks: () => PageLink[] | un
           view.dispatch({ changes: { from: start, to: closed ? end + 2 : end, insert: `${title}]]` }, selection: { anchor: start + title.length + 2 } });
         },
       }));
+    return { from, options, validFor: /^[^\]|#\n]*$/ };
+  };
+}
+
+/** After `[[Page#` it offers that page's headings, and after `[[Page#^` its block ids. The page is read as an embed of it is. */
+function fragmentSource(read: (target: string) => Promise<EmbedPage | null>) {
+  return async (ctx: CompletionContext) => {
+    const before = ctx.matchBefore(/\[\[[^\]|#\n]+#\^?[^\]|#\n]*$/);
+    if (!before) return null;
+    const m = /^\[\[([^\]|#\n]+)#(\^?)/.exec(before.text)!;
+    const page = await read(m[1].trim()).catch(() => null);
+    if (!page) return null;
+    const from = before.from + m[0].length;
+    const close = (view: EditorView, text: string, start: number, end: number) => {
+      const closed = view.state.sliceDoc(end, end + 2) === "]]";
+      view.dispatch({ changes: { from: start, to: closed ? end + 2 : end, insert: `${text}]]` }, selection: { anchor: start + text.length + 2 } });
+    };
+    const options: Completion[] = m[2]
+      ? blockIds(page.text).map(({ id, line }) => ({ label: id, detail: line.slice(0, 40), type: "text", apply: (view, _c, start, end) => close(view, id, start, end) }))
+      : headingList(page.text).map(({ title }) => ({ label: title, type: "text", apply: (view, _c, start, end) => close(view, title, start, end) }));
     return { from, options, validFor: /^[^\]|#\n]*$/ };
   };
 }
@@ -272,7 +293,7 @@ export function editorExtensions(
       rich ? richLanguage() : markdown({ base: markdownLanguage }),
       syntaxHighlighting(editorHighlight),
       highlightSelectionMatches(),
-      autocompletion({ override: [wikilinkSource(() => latest.current.titles(), () => latest.current.pageLinks?.()), ...(rich ? [slashSource] : [])], icons: false }),
+      autocompletion({ override: [wikilinkSource(() => latest.current.titles(), () => latest.current.pageLinks?.()), ...(rich ? [fragmentSource((target) => rich.readEmbed(target)), slashSource] : [])], icons: false }),
     ]
     : [
       isFileTab

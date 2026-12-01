@@ -6,7 +6,7 @@ import { MathView } from "../../ui/Math";
 import { Mermaid, mermaidSource } from "../../ui/Mermaid";
 import { useWorkspace } from "../../workspace/store";
 import type { EmbedPage } from "../editor/rich/context";
-import { relativePath, section, splitSize } from "../editor/rich/parse";
+import { block, relativePath, section, splitSize } from "../editor/rich/parse";
 import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, WIKI_PICTURE } from "../editor/rich/reading";
 import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
@@ -26,20 +26,26 @@ export type Follow = (target: string, split: boolean, from?: string) => void;
  *  `![[picture.png]]`). */
 export interface Pictures { base?: string; folder: string; files?: string[] }
 
+/** Calls `onChange` when the page an embed names changes; returns the function that stops it. */
+export type Watch = (target: string, onChange: () => void) => () => void;
+
 /** The page `![[Page]]` names, drawn read-only inside the page. Its own embeds show as links, so a page that embeds
  *  itself shows once. */
-function Embed({ target, heading, read, onLink, pictures, eager }: {
-  target: string; heading?: string; read: (target: string) => Promise<EmbedPage | null>;
-  onLink: Follow; pictures?: Pictures; eager?: boolean;
+function Embed({ target, heading, blockId, read, watch, onLink, pictures, eager }: {
+  target: string; heading?: string; blockId?: string; read: (target: string) => Promise<EmbedPage | null>;
+  watch?: Watch; onLink: Follow; pictures?: Pictures; eager?: boolean;
 }) {
   const [page, setPage] = useState<EmbedPage | null | undefined>(undefined);
+  // Bumped when the embedded page changes, so it is read again (the old text stays up meanwhile).
+  const [changed, setChanged] = useState(0);
+  useEffect(() => watch?.(target, () => setChanged((n) => n + 1)), [target, watch]);
   useEffect(() => {
     let live = true;
     read(target).then((p) => { if (live) setPage(p); }, () => { if (live) setPage(null); });
     return () => { live = false; };
-  }, [target, read]);
-  const name = heading ? `${target} › ${heading}` : target;
-  const text = page ? section(page.text, heading) : null;
+  }, [target, read, changed]);
+  const name = blockId ? `${target} › ^${blockId}` : heading ? `${target} › ${heading}` : target;
+  const text = page ? (blockId ? block(page.text, blockId) : section(page.text, heading)) : null;
   return (
     <div className="page-embed">
       <div className="page-embed-head">
@@ -48,7 +54,7 @@ function Embed({ target, heading, read, onLink, pictures, eager }: {
       </div>
       {page === undefined ? <p className="muted">Loading…</p>
         : !page ? <p className="muted">No page is named {target}.</p>
-          : text === null ? <p className="muted">{page.title} has no heading {heading}.</p>
+          : text === null ? <p className="muted">{page.title} has no {blockId ? `block ^${blockId}` : `heading ${heading}`}.</p>
             : <PageView text={text} tabId={`embed-${target}`} onLink={(t, split) => onLink(t, split, page.path)}
               pictures={pictures && { ...pictures, folder: folderOf(page.path) }} nested eager={eager} />}
     </div>
@@ -60,9 +66,9 @@ function Embed({ target, heading, read, onLink, pictures, eager }: {
  *  Callouts, highlights, math, picture widths and `![[embeds]]` render as in Live (NS-3A); `embed` reads an embedded
  *  page, and without it an embed shows as a link. `eager` loads every picture at once instead of as it scrolls into view,
  *  for a copy drawn off screen to print. */
-export function PageView({ text, tabId, onLink, pictures, embed, nested, eager }: {
+export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, eager }: {
   text: string; tabId: string; onLink: Follow;
-  pictures?: Pictures; embed?: (target: string) => Promise<EmbedPage | null>; nested?: boolean; eager?: boolean;
+  pictures?: Pictures; embed?: (target: string) => Promise<EmbedPage | null>; watch?: Watch; nested?: boolean; eager?: boolean;
 }) {
   const reveal = useWorkspace((s) => s.reveal);
   useEffect(() => {
@@ -130,14 +136,15 @@ export function PageView({ text, tabId, onLink, pictures, embed, nested, eager }
         const target = typeof props["data-embed"] === "string" ? props["data-embed"] : null;
         if (target === null) return <div {...rest}>{children}</div>;
         const heading = (props["data-heading"] as string) || undefined;
+        const blockId = (props["data-block"] as string) || undefined;
         if (!embed || nested) {
-          return <p><a href="#" className="wikilink" onClick={(e) => { e.preventDefault(); onLink(target, e.ctrlKey || e.metaKey); }}>{heading ? `${target} › ${heading}` : target}</a></p>;
+          return <p><a href="#" className="wikilink" onClick={(e) => { e.preventDefault(); onLink(target, e.ctrlKey || e.metaKey); }}>{blockId ? `${target} › ^${blockId}` : heading ? `${target} › ${heading}` : target}</a></p>;
         }
-        return <Embed target={target} heading={heading} read={embed} onLink={onLink} pictures={pictures} eager={eager} />;
+        return <Embed target={target} heading={heading} blockId={blockId} read={embed} watch={watch} onLink={onLink} pictures={pictures} eager={eager} />;
       },
       h1: heading("h1"), h2: heading("h2"), h3: heading("h3"), h4: heading("h4"), h5: heading("h5"), h6: heading("h6"),
     };
-  }, [tabId, onLink, base, folder, files, embed, nested, eager]);
+  }, [tabId, onLink, base, folder, files, embed, watch, nested, eager]);
   const body = text.trim()
     ? <Markdown remarkPlugins={PLUGINS} components={components} urlTransform={keepUrl}>{prepared.text}</Markdown>
     : nested ? null : <p className="muted">This page is empty. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> to write.</p>;

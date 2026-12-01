@@ -119,6 +119,14 @@ function build(view: EditorView): DecorationSet {
         out.push(Decoration.replace({ widget: new PictureWidget(m[0], ctx.pictureUrl(embed.src, embed.wiki), embed.alt, embed.width, false, embed.src) }).range(a, b));
       }
     }
+    // A trailing `^id` names the block for `![[Page#^id]]`; it is shown dimmed.
+    if (text.includes("^")) {
+      for (const m of text.matchAll(/(?:^|[ \t])(\^[A-Za-z0-9-]+)[ \t]*$/gm)) {
+        const a = from + m.index! + m[0].indexOf("^"), b = a + m[1].length;
+        if (inCode(a) || replaced(a, b)) continue;
+        out.push(Decoration.mark({ class: "cm-block-id" }).range(a, b));
+      }
+    }
     if (text.includes("[^")) {
       const defs = definitions(state);
       for (let pos = from; pos <= to;) {

@@ -30,6 +30,9 @@ export interface RichContext {
   pictureUrl(src: string, wiki: boolean): string | null;
   /** The page `![[target]]` names, or null when there is none. */
   readEmbed(target: string): Promise<EmbedPage | null>;
+  /** Call `onChange` when the page `![[target]]` names changes (unsaved or saved); returns the function that stops it.
+   *  Absent where nothing is watched. */
+  watchEmbed?(target: string, onChange: () => void): () => void;
   /** Draw an embedded page's Markdown into `el`; returns the function that removes it. */
   renderEmbed(el: HTMLElement, page: EmbedPage, target: string): () => void;
   /** Open a `[[target]]`, in a split with `split`. */

@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { attachBytes, attachDropped, readDoc } from "../../documents/io";
 import type { FileRef } from "../../documents/keys";
 import { keyOf, useDocuments } from "../../documents/store";
+import { watchPage } from "../../documents/watch";
 import { classify } from "../../lib/errors";
 import { createFile, deleteFile, folderOf, isMarkdown, isNotebookPath, pageTitle, readFile, revealFile, saveFile } from "../../lib/notebooks";
 import { toast } from "../../ui/toast";
@@ -55,6 +56,13 @@ export function useRichPage(page: RichPage): RichContext {
         const open = useDocuments.getState().docs[keyOf(hit.ref)];
         const text = open && open.status !== "loading" && open.status !== "error" ? open.text : (await readDoc(hit.ref)).text;
         return { title: pageTitle(hit.ref.path), text, path: hit.ref.path };
+      },
+      watchEmbed: (target, onChange) => {
+        if (loose) return () => undefined;
+        const hit = resolvePage(target, ref, files.filter(isMarkdown));
+        // A page that embeds itself would redraw as it is typed in.
+        if (!("ref" in hit) || (hit.ref.notebook === ref.notebook && hit.ref.path === ref.path)) return () => undefined;
+        return watchPage(hit.ref, onChange);
       },
       renderEmbed: (el, embedded) => {
         const root = createRoot(el);

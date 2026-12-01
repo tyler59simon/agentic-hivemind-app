@@ -6,8 +6,8 @@ import { EditorView, WidgetType } from "@codemirror/view";
 import { webImageNote } from "../../../lib/webImage";
 import { renderMath } from "../../../ui/Math";
 import { diagramClick, drawMermaid, skipReason } from "../../../ui/Mermaid";
-import type { RichContext } from "./context";
-import { section, withWidth, type Callout } from "./parse";
+import { richRefresh, type RichContext } from "./context";
+import { block, section, withWidth, type Callout } from "./parse";
 import * as T from "./tables";
 
 /** Flip a foldable callout open or closed; the value is the start of its first line. */
@@ -135,15 +135,16 @@ export class MermaidWidget extends WidgetType {
 
 const embedCleanup = new WeakMap<HTMLElement, () => void>();
 
-/** `![[Page]]` or `![[Page#Heading]]`: the page drawn read-only, with a button that opens it. */
+/** `![[Page]]`, `![[Page#Heading]]` or `![[Page#^id]]`: the page drawn read-only, with a button that opens it. It asks the
+ *  editor to redraw (`richRefresh`) when the page changes. */
 export class EmbedWidget extends WidgetType {
-  constructor(readonly target: string, readonly heading: string | undefined, readonly ctx: RichContext, readonly stamp: number) { super(); }
-  eq(o: EmbedWidget) { return o.target === this.target && o.heading === this.heading && o.stamp === this.stamp; }
+  constructor(readonly target: string, readonly heading: string | undefined, readonly ctx: RichContext, readonly stamp: number, readonly blockId?: string) { super(); }
+  eq(o: EmbedWidget) { return o.target === this.target && o.heading === this.heading && o.blockId === this.blockId && o.stamp === this.stamp; }
   get estimatedHeight() { return 160; }
-  toDOM() {
+  toDOM(view: EditorView) {
     const box = el("div", "cm-rich-embed cm-rich-block");
     const head = el("div", "cm-rich-embed-head");
-    const name = this.heading ? `${this.target} › ${this.heading}` : this.target;
+    const name = this.blockId ? `${this.target} › ^${this.blockId}` : this.heading ? `${this.target} › ${this.heading}` : this.target;
     const open = el("button", "link", "Open");
     open.type = "button";
     open.title = `Open ${this.target} (Ctrl+click: in a split)`;
@@ -152,15 +153,16 @@ export class EmbedWidget extends WidgetType {
     const body = el("div", "cm-rich-embed-body", "Loading…");
     box.append(head, body);
     let gone = false;
-    embedCleanup.set(box, () => { gone = true; });
+    const stop = this.ctx.watchEmbed?.(this.target, () => view.dispatch({ effects: richRefresh.of(null) }));
+    embedCleanup.set(box, () => { gone = true; stop?.(); });
     this.ctx.readEmbed(this.target).then((page) => {
       if (gone) return;
       if (!page) { body.textContent = `No page is named ${this.target}.`; return; }
-      const text = section(page.text, this.heading);
-      if (text === null) { body.textContent = `${page.title} has no heading ${this.heading}.`; return; }
+      const text = this.blockId ? block(page.text, this.blockId) : section(page.text, this.heading);
+      if (text === null) { body.textContent = `${page.title} has no ${this.blockId ? `block ^${this.blockId}` : `heading ${this.heading}`}.`; return; }
       body.textContent = "";
       const remove = this.ctx.renderEmbed(body, { ...page, text }, this.target);
-      embedCleanup.set(box, () => { gone = true; remove(); });
+      embedCleanup.set(box, () => { gone = true; stop?.(); remove(); });
     }, () => { if (!gone) body.textContent = `${this.target} could not be read.`; });
     return box;
   }
