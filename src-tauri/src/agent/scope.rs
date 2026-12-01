@@ -504,7 +504,9 @@ const WRAPPERS: [&str; 34] = [
 ];
 
 /// The `proposals` options that take a value (`--reason R`), besides the global ones: their value is never a proposal ID.
-const PROPOSAL_VALUE_OPTIONS: [&str; 8] = ["--reason", "--session", "--turn", "--kind", "--status", "--notebook", "--body-file", "--expected-revision"];
+/// `--folder-id` names a document folder (Living Memory DOCF-1); `--notebook` is its older name, still accepted.
+const PROPOSAL_VALUE_OPTIONS: [&str; 9] =
+    ["--reason", "--session", "--turn", "--kind", "--status", "--folder-id", "--notebook", "--body-file", "--expected-revision"];
 
 /// A shell command that would make a governed write to the Living Memory store. Its hook lets read and capture commands
 /// through before Hivemind is asked; these must never run from a session, whatever the user clicks.
@@ -911,7 +913,7 @@ mod tests {
             "env x=1 alm delete x",
             r#"powershell -c "& alm.exe undo 1""#,
             r#"python -c "import os; os.system('alm delete x')""#,
-            // Codex re-review, N12: notebook writes and settling a page proposal, as Living Memory governs them.
+            // Codex re-review, N12: document folder writes and settling a page proposal, as Living Memory governs them.
             "alm doc undo op-1",
             "alm --json doc folder set --payload-file f.json",
             "alm doc",
@@ -921,6 +923,7 @@ mod tests {
             "alm proposals reject 0123456789ab --reason 1a2b3c4d",
             "alm proposals --session s1 accept 0123456789ab",
             "alm proposals accept --rule 0123456789ab",
+            "alm proposals accept --folder-id df-0123456789 0123456789ab",
             // Codex re-review, F05: Python environment runners are wrappers.
             "poetry run alm archive x",
             "pipenv run alm delete x",
@@ -960,6 +963,11 @@ mod tests {
             "alm proposals reject 1a2b3c4d --reason 0123456789ab",
             "alm proposals reject 1a2b3c4d --reason=0123456789ab",
             "alm proposals reject 1a2b3c4d --reas 0123456789ab",
+            // DOCF-1: a document folder's id, by its new option and its old one, is an option value too.
+            "alm proposals list --kind page --folder-id df-0123456789",
+            "alm proposals list --kind page --notebook nb-0123456789",
+            "alm proposals reject 1a2b3c4d --folder-id 0123456789ab",
+            "alm proposals reject 1a2b3c4d --notebook 0123456789ab",
             // Codex review of e30902f, G2: an ordinary search is decided by its subcommand, whatever its text says.
             r#"python "C:\x\living_memory.py" search "delete the cache""#,
             "alm --json --domain a search 'merge the project create notes'",

@@ -162,8 +162,11 @@ mod tests {
     /// End to end against a real Living Memory in a temporary store, for what is left of the `doc` and `proposals` commands: a
     /// folder notebook registered with `doc folder set`, a page read by its file path, an agent's proposal accepted, a merge
     /// sent small and through a staging file (`--edited`), a query view saved through `--spec-file`, the removed commands refused,
-    /// and the stale-bridge check. Runs only when HIVEMIND_TEST_LM_SCRIPT points at a living_memory.py of Living Memory api 4 or
-    /// later (optionally HIVEMIND_TEST_PYTHON).
+    /// and the stale-bridge check. What a newer Living Memory added is checked only when `version` reports it (DOCF-1): `folder_id`
+    /// with `docs.version` 2, `--title` and the domain found from `--cwd` with `docs.folder_policy` 3, a `.txt` page and a
+    /// read-only binary file with `docs.files` 1, and a Word document's text with `docs.extract.docx`. Runs only when
+    /// HIVEMIND_TEST_LM_SCRIPT points at a living_memory.py of Living Memory api 4 or later (optionally HIVEMIND_TEST_PYTHON),
+    /// always in a new store under the temporary folder (`--root`), never the user's.
     #[test]
     fn live_folder_pages_through_the_bridge() {
         use crate::bridge::Bridge;
@@ -199,6 +202,8 @@ mod tests {
         }
         let commands = version["commands"].as_array().unwrap();
         assert!(commands.iter().any(|c| c == "doc") && !commands.iter().any(|c| c == "domain"), "{commands:?}");
+        let level = |key: &str| docs[key].as_i64().unwrap_or(0);
+        let (folder_ids, any_file, registry_only) = (level("version") >= 2, level("files") >= 1, level("folder_policy") >= 3);
 
         // The registry and a read by file path, which is what Hivemind uses for a folder it has no notebook for.
         ok(bridge.call(&argv(&["bind", "demo", project.to_str().unwrap()]), None).unwrap());
@@ -207,6 +212,29 @@ mod tests {
         let page = read(&file);
         assert_eq!((page["text"].as_str(), page["origin"].as_str()), (Some("# Monday\r\n"), Some("folder")));
         let rev1 = page["revision"].as_str().unwrap().to_string();
+        let folder_id = page["folder_id"].as_str().unwrap_or_default().to_string();
+        if folder_ids {
+            assert!(folder_id.starts_with("df-") && page.get("notebook").is_none(), "{page}");
+        }
+        if registry_only {
+            // The title agents see, and the domain Living Memory finds from the folder: a folder inside the bound project is in
+            // demo, one outside every bound folder has none (what Hivemind's notebook reconcile relies on).
+            let titled = ok(bridge.call(&argv(&["doc", "folder", "set", "--domain", "demo", "--title=Team wiki", "--", &wiki]), None).unwrap());
+            assert_eq!(titled["folder"]["title"], "Team wiki");
+            let inner = project.join("notes");
+            std::fs::create_dir_all(&inner).unwrap();
+            let inner = inner.display().to_string();
+            let found = ok(bridge.call(&argv(&["doc", "folder", "set", "--private", &format!("--cwd={inner}"), "--", &inner]), None).unwrap());
+            assert_eq!((found["folder"]["domain"].as_str(), found["folder"]["private"].as_bool()), (Some("demo"), Some(true)), "{found}");
+            let kept = ok(bridge.call(&argv(&["doc", "folder", "set", &format!("--cwd={inner}"), "--", &inner]), None).unwrap());
+            assert_eq!(kept["folder"]["private"], true, "set again without --private keeps it private");
+            ok(bridge.call(&argv(&["doc", "folder", "unset", "--forget", "--", &inner]), None).unwrap());
+            let outside = base.join("loose");
+            std::fs::create_dir_all(&outside).unwrap();
+            let outside = outside.display().to_string();
+            let none = bridge.call(&argv(&["doc", "folder", "set", &format!("--cwd={outside}"), "--", &outside]), None).unwrap();
+            assert!(none.exit_code != 0 && none.error["message"].as_str().is_some_and(|m| m.starts_with("unbound_project")), "{:?}", none.error);
+        }
 
         // An agent proposes an edit against the revision it read; accepting writes it.
         let body = base.join("proposal.md");
@@ -215,6 +243,11 @@ mod tests {
         let id = propose(&rev1)["id"].as_str().unwrap().to_string();
         let listed = ok(bridge.call(&argv(&["proposals", "list", "--kind", "page", "--include-private", "--actor", "viewer"]), None).unwrap());
         assert_eq!(listed["proposals"][0]["id"], id.as_str());
+        if folder_ids {
+            assert_eq!(listed["proposals"][0]["folder_id"], folder_id.as_str());
+            let one = ok(bridge.call(&argv(&["proposals", "list", "--kind", "page", &format!("--folder-id={folder_id}"), "--include-private", "--actor", "viewer"]), None).unwrap());
+            assert_eq!(one["proposals"][0]["id"], id.as_str());
+        }
         assert_eq!(listed["proposals"][0]["folder"].as_str().map(|f| f.replace('\\', "/").to_lowercase()), Some(wiki.replace('\\', "/").to_lowercase()));
         let shown = ok(bridge.call(&argv(&["proposals", "show", &id, "--include-private", "--actor", "viewer"]), None).unwrap());
         assert_eq!(shown["proposal"]["body"], "# Monday\nproposed\n");
@@ -240,6 +273,32 @@ mod tests {
         assert_eq!((stale.exit_code, stale.error["code"].as_str()), (6, Some("stale")), "{:?}", stale.error);
         assert_eq!(read(&file)["revision"], rev4.as_str());
         assert!(call_with_body(&bridge, None, &staging, &argv(&["list"]), "x").is_err(), "only proposals and views commands carry a body");
+
+        if any_file {
+            // Any text file is a page agents can propose to; a binary file is read-only and has no text.
+            let (txt, bin) = (notebook.join("todo.txt").display().to_string(), notebook.join("logo.bin").display().to_string());
+            std::fs::write(&txt, "one\n").unwrap();
+            std::fs::write(&bin, [0u8, 1, 2, 0, 255, 0]).unwrap();
+            let text = read(&txt);
+            assert_eq!((text["format"].as_str(), text["read_only"].as_bool(), text["text"].as_str()), (Some("text"), Some(false), Some("one\n")), "{text}");
+            std::fs::write(&body, "one\ntwo\n").unwrap();
+            let propose_to = |file: &str, rev: &str| bridge.call(&argv(&["doc", "propose", &format!("--file={file}"), "--base-revision", rev, "--body-file", body.to_str().unwrap(), "--include-private"]), None).unwrap();
+            let id = ok(propose_to(&txt, text["revision"].as_str().unwrap()))["id"].as_str().unwrap().to_string();
+            ok(bridge.call(&argv(&["proposals", "accept", &id, "--include-private"]), None).unwrap());
+            assert_eq!(read(&txt)["text"], "one\ntwo\n");
+            let binary = read(&bin);
+            assert_eq!((binary["format"].as_str(), binary["read_only"].as_bool(), binary["text"].is_null()), (Some("binary"), Some(true), true), "{binary}");
+            let refused = propose_to(&bin, binary["revision"].as_str().unwrap());
+            assert!(refused.exit_code != 0 && refused.error["message"].as_str().is_some_and(|m| m.starts_with("read_only")), "{:?}", refused.error);
+        }
+        if docs["extract"]["docx"] == true {
+            // A Word document's text, read-only.
+            let docx = notebook.join("Brief.docx").display().to_string();
+            std::fs::write(&docx, tiny_docx("Hello from Word")).unwrap();
+            let word = read(&docx);
+            assert_eq!((word["format"].as_str(), word["read_only"].as_bool()), (Some("docx"), Some(true)), "{word}");
+            assert!(word["text"].as_str().is_some_and(|t| t.contains("Hello from Word")), "{word}");
+        }
 
         // A query view goes through a staged `--spec-file`.
         let spec = r#"{"version":1,"from":{"notebooks":[]},"where":[{"prop":"status","op":"eq","value":"open"}],"sort":[],"view":"table","columns":[],"groupBy":null,"limit":500}"#;
@@ -267,5 +326,17 @@ mod tests {
 
         drop(bridge);
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// The smallest Word package Living Memory reads: one paragraph in `word/document.xml`.
+    fn tiny_docx(text: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = Vec::new();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut out));
+        zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        let xml = format!(r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"#);
+        zip.write_all(xml.as_bytes()).unwrap();
+        zip.finish().unwrap();
+        out
     }
 }

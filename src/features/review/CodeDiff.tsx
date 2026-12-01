@@ -35,8 +35,9 @@ const look = {
 export const darkTheme = EditorView.theme(look, { dark: true });
 export const lightTheme = EditorView.theme(look);
 
-/** One file's changes as a read-only unified diff: line numbers, added and removed lines on the diff colours. */
-export function CodeDiff({ path, base, head }: { path: string; base: string; head: string }) {
+/** One file's changes as a read-only unified diff: line numbers, added and removed lines on the diff colours. `plain`: no
+ *  language for the file's name, the text as it is. */
+export function CodeDiff({ path, base, head, plain = false }: { path: string; base: string; head: string; plain?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const [language, setLanguage] = useState<{ path: string; support: LanguageSupport | null } | null>(null);
   const [same, setSame] = useState(false);
@@ -44,9 +45,9 @@ export function CodeDiff({ path, base, head }: { path: string; base: string; hea
 
   useEffect(() => {
     let gone = false;
-    loadLanguage(path).then((support) => { if (!gone) setLanguage({ path, support }); });
+    (plain ? Promise.resolve(null) : loadLanguage(path)).then((support) => { if (!gone) setLanguage({ path, support }); });
     return () => { gone = true; };
-  }, [path]);
+  }, [path, plain]);
 
   useEffect(() => {
     // The deleted lines' colours are built once, so the editor waits for the language.

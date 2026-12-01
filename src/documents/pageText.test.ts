@@ -66,3 +66,40 @@ describe("readFolderPage", () => {
     await expect(readFolderPage("C:/Wiki/A.md")).rejects.toThrow(/does not exist/);
   });
 });
+
+describe("readFolderPage of any file (DOCF-1, docs.files 1)", () => {
+  const file = async (text: string | null, extra: object) => ({ ...(await page(text ?? "")), text, folder_id: "df-0123456789", notebook: undefined, ...extra });
+
+  it("opens a text file Living Memory can stage edits to as it did a Markdown page", async () => {
+    bridge(await file("one\n", { path: "todo.txt", format: "text", read_only: false, encoding: "utf-8" }));
+    expect(await readFolderPage("C:/Wiki/todo.txt")).toMatchObject({ text: "one\n", readOnly: null, binary: false });
+  });
+
+  it("says a binary file has no text, and shows none", async () => {
+    bridge(await file(null, { path: "logo.png", format: "binary", read_only: true, reason: "a binary file has no text to show; agents cannot change it" }));
+    const loaded = await readFolderPage("C:/Wiki/logo.png");
+    expect(loaded).toMatchObject({ text: "", binary: true });
+    expect(loaded.readOnly).toMatch(/binary, so it has no text/);
+  });
+
+  it("shows the text of a PDF or Word document read-only", async () => {
+    bridge(await file("Page one\n", { path: "a.pdf", format: "pdf", read_only: true, reason: "the text extracted from a PDF" }));
+    expect((await readFolderPage("C:/Wiki/a.pdf")).readOnly).toMatch(/text Living Memory reads from a PDF/);
+    bridge(await file("# Brief\n", { path: "b.docx", format: "docx", read_only: true, reason: "the text of a Word document as Markdown" }));
+    const word = await readFolderPage("C:/Wiki/b.docx");
+    expect(word.text).toBe("# Brief\n");
+    expect(word.readOnly).toMatch(/Word document/);
+  });
+
+  it("gives Living Memory's reason when PDF text is off, without its code or its words for agents", async () => {
+    bridge(await file(null, { path: "a.pdf", format: "pdf", read_only: true, reason: "pdf_off: PDF text is off: pypdf is not installed; install it with pip; agents cannot change this file" }));
+    expect((await readFolderPage("C:/Wiki/a.pdf")).readOnly).toBe("Living Memory cannot show this PDF's text: PDF text is off: pypdf is not installed; install it with pip");
+  });
+
+  it("names a Windows-1252 page's encoding, which Hivemind does not merge", async () => {
+    bridge(await file("caf\u00e9\n", { path: "old.txt", format: "text", read_only: false, encoding: "cp1252", revision: "0".repeat(64) }));
+    const loaded = await readFolderPage("C:/Wiki/old.txt");
+    expect(loaded.format.encoding).toBe("windows-1252");
+    expect(loaded.readOnly).toMatch(/Windows-1252/);
+  });
+});

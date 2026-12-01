@@ -7,6 +7,7 @@ import { folderPolicyEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { docFolderSet, docFolderUnset, domains, type DocProposalRow, type DomainInfo, type Visibility } from "../../lib/lm";
 import { metaQuery, setNotebookMeta, type Notebook } from "../../lib/notebooks";
+import { scheduleReconcile } from "./reconcile";
 import { useApp } from "../../store";
 import { toast } from "../../ui/toast";
 
@@ -54,8 +55,9 @@ export async function setFolderReach(nb: Notebook, domain: string, change: Reach
     visibility: reply.folder?.visibility ?? change.visibility ?? "searchable",
     private: reply.folder?.private ?? !!change.private,
   };
-  // The sidecar is a second opinion Living Memory also reads, so it gets only what the user changed: a stricter value
-  // it holds is never written over with a looser one (P1). A folder Hivemind cannot write keeps it in app data.
+  // The sidecar is a second opinion (Living Memory before docs.folder_policy 3 reads it; from 3, reconcile.ts copies it into
+  // the registry), so it gets only what the user changed: a stricter value it holds is never written over with a looser one
+  // (P1). A folder Hivemind cannot write keeps it in app data.
   const sidecar: { visibility?: Visibility; private?: boolean } = {};
   if (change.visibility !== undefined) sidecar.visibility = policy.visibility;
   if (change.private !== undefined) sidecar.private = policy.private;
@@ -80,7 +82,7 @@ export async function announceAdded(client: QueryClient, nb: Notebook) {
   client.invalidateQueries({ queryKey: ["notebooks"] });
   if (!folderPolicyEnabled()) { toast(`Added ${nb.title}.`); return; }
   try {
-    const policy = await registerFolder(nb, useApp.getState().domain);
+    const policy = await registerFolder(nb, useApp.getState().domain).finally(() => scheduleReconcile([nb.id]));
     client.invalidateQueries({ queryKey: ["notebooks"] });
     // Said as Living Memory judges it: the stricter of what it holds and the folder's own sidecar.
     const sidecar = await client.fetchQuery(metaQuery(nb.id)).catch(() => ({}));

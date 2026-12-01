@@ -41,9 +41,9 @@ const WORDS: Record<"note" | "page" | "proposal", Words> = {
 
 /** The note (or notebook page) changed since it was opened. Merge "your edit" into "the saved version", then save
  *  again. Pages have only a body, so they pass the same other fields on every side. A proposal merges an agent's
- *  edit ("theirs") into the page as it is now ("mine"). */
-export function MergeDialog({ base, mine, theirs, onResolve, onCancel, noun = "note" }: {
-  base: Fields; mine: Fields; theirs: Fields; onResolve: (merged: Fields) => void; onCancel: () => void; noun?: "note" | "page" | "proposal";
+ *  edit ("theirs") into the page as it is now ("mine"). `plain`: the text is not Markdown, so it is shown as it is. */
+export function MergeDialog({ base, mine, theirs, onResolve, onCancel, noun = "note", plain = false }: {
+  base: Fields; mine: Fields; theirs: Fields; onResolve: (merged: Fields) => void; onCancel: () => void; noun?: "note" | "page" | "proposal"; plain?: boolean;
 }) {
   const words = WORDS[noun];
   const auto = useMemo(() => mergeFields(base, mine, theirs, words.sides), [base, mine, theirs, words]);
@@ -53,7 +53,7 @@ export function MergeDialog({ base, mine, theirs, onResolve, onCancel, noun = "n
   const merge = useRef<MergeView | null>(null);
 
   useEffect(() => {
-    const common = [markdown(), EditorView.lineWrapping];
+    const common = plain ? [EditorView.lineWrapping] : [markdown(), EditorView.lineWrapping];
     merge.current = new MergeView({
       parent: host.current!,
       a: { doc: theirs.body, extensions: [...common, EditorState.readOnly.of(true), EditorView.editable.of(false)] },
@@ -65,7 +65,7 @@ export function MergeDialog({ base, mine, theirs, onResolve, onCancel, noun = "n
       gutter: true,
     });
     return () => merge.current?.destroy();
-  }, [auto, theirs.body]);
+  }, [auto, theirs.body, plain]);
 
   const setResult = (text: string) => {
     const b = merge.current?.b;
@@ -118,9 +118,9 @@ export function MergeDialog({ base, mine, theirs, onResolve, onCancel, noun = "n
 const bodyOnly = (body: string): Fields => ({ title: "", body, type: "knowledge", tags: [], context: "", review_by: "", files: [] });
 
 /** The merge dialog for a notebook page, or for an agent's proposal to one: text only. */
-export function PageMergeDialog({ base, mine, theirs, onResolve, onCancel, noun = "page" }: {
-  base: string; mine: string; theirs: string; onResolve: (text: string) => void; onCancel: () => void; noun?: "page" | "proposal";
+export function PageMergeDialog({ base, mine, theirs, onResolve, onCancel, noun = "page", plain = false }: {
+  base: string; mine: string; theirs: string; onResolve: (text: string) => void; onCancel: () => void; noun?: "page" | "proposal"; plain?: boolean;
 }) {
   const sides = useMemo(() => ({ base: bodyOnly(base), mine: bodyOnly(mine), theirs: bodyOnly(theirs) }), [base, mine, theirs]);
-  return <MergeDialog {...sides} noun={noun} onResolve={(m) => onResolve(m.body)} onCancel={onCancel} />;
+  return <MergeDialog {...sides} noun={noun} plain={plain} onResolve={(m) => onResolve(m.body)} onCancel={onCancel} />;
 }

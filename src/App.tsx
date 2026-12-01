@@ -54,6 +54,7 @@ import { appendPopoutTabs, flushPopouts, probePopouts, silentNote, type Popouts 
 import { listenHereUntil, startWindowMirror } from "./lib/windows";
 import { startTransferListeners, whenNothingMoves } from "./lib/transfer";
 import { useOpenRequests } from "./features/notes/opening";
+import { scheduleReconcile } from "./features/notes/reconcile";
 import { ComparePicker } from "./features/power/ComparePicker";
 import { WorkspaceDialogs, useWorkspaceDialog } from "./features/workspaces/WorkspaceDialogs";
 import { PrintHost } from "./features/notes/printPage";
@@ -314,6 +315,8 @@ export default function App() {
     // Note sessions belong to the store they were read from, and their requests to the bridge generation that serves it.
     setBridgeGeneration(link.data.generation);
     setLmStore(link.data.root);
+    // Living Memory's folder registry as strict as each notebook's own privacy (docs.folder_policy 3), in the background.
+    scheduleReconcile();
   }, [link.data]);
 
   // Start on the largest bound domain once domains are known.

@@ -6,7 +6,7 @@ import { useMemo } from "react";
 import { useDocsEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { allProposalsQuery, type DocProposalRow } from "../../lib/lm";
-import { notebooksQuery, type Notebook } from "../../lib/notebooks";
+import { isMarkdown, notebooksQuery, type Notebook } from "../../lib/notebooks";
 import { replaceIfStill, useApp } from "../../store";
 import { useListKeys } from "../../ui/listKeys";
 import { age, ProposalDetail, proposalWhere } from "./ProposalInbox";
@@ -73,7 +73,7 @@ export function PageEdits() {
             {selected && (
               <div className="review-pane">
                 <h2>{selected.path}</h2>
-                <p className="muted small">In {where(selected).long} · {selected.base_revision ? "edit" : "new page"} · {age(selected.created)}{selected.orphaned ? " · its folder is no longer registered" : ""}</p>
+                <p className="muted small">In {where(selected).long} · {selected.base_revision ? "edit" : isMarkdown(selected.path) ? "new page" : "new file"} · {age(selected.created)}{selected.orphaned ? " · its folder is no longer registered" : ""}</p>
                 {selected.note && <p>{selected.note}</p>}
                 <ProposalDetail key={selected.id} row={selected} onSettled={settled} />
               </div>

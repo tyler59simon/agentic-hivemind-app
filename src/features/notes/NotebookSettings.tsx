@@ -13,6 +13,7 @@ import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
 import { progressLine, useIndexState } from "../search/indexState";
 import { domainForFolder, forgetFolder, REACH_TEXT, setFolderReach, stricter, type ReachChange } from "./reach";
+import { scheduleReconcile } from "./reconcile";
 
 interface Reach { visibility: Visibility; private: boolean }
 
@@ -142,7 +143,10 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
   const save = async () => {
     setBusy(true);
     try {
-      if (title.trim() && title.trim() !== notebook.title) await renameNotebook(notebook.id, title.trim());
+      if (title.trim() && title.trim() !== notebook.title) {
+        await renameNotebook(notebook.id, title.trim());
+        scheduleReconcile([notebook.id]);   // the title agents see follows (docs.folder_policy 3)
+      }
       if (form) {
         const patch: NotebookMeta = {};
         for (const key of ["attachments", "templates", "inbox"] as const) {

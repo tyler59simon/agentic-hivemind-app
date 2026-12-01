@@ -21,8 +21,9 @@ pub fn note_domain(domains_dir: &Path, path: &Path) -> Option<String> {
     is_note.then(|| parts[0].clone())
 }
 
-/// Staged edits of one folder notebook's pages that changed in the store: the proposals' paths, `/`-separated, each with a
-/// `.folder-proposals/` prefix. (Hosted notebook pages, which were `domains/<d>/notebooks/<nb>/` files, were retired by CON-18.)
+/// Staged edits of one document folder's pages (a Hivemind folder notebook) that changed in the store: `notebook` is Living
+/// Memory's id for the folder, and the proposals' paths are `/`-separated, each with a `.folder-proposals/` prefix. (Hosted
+/// notebook pages, which were `domains/<d>/notebooks/<nb>/` files, were retired by CON-18.)
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct DocsChanged {
     pub domain: String,
@@ -30,9 +31,10 @@ pub struct DocsChanged {
     pub paths: Vec<String>,
 }
 
-/// The folder notebook a changed path belongs to, if it is a proposal file under `domains/<d>/folder-proposals/<nb>/`: its
-/// domain, Living Memory's `nb-` id for the folder, and the path with a `.folder-proposals/` prefix, so the UI refreshes the
-/// proposals.
+/// The document folder a changed path belongs to, if it is a proposal file under `domains/<d>/folder-proposals/<id>/`: its
+/// domain, Living Memory's id for the folder, and the path with a `.folder-proposals/` prefix, so the UI refreshes the
+/// proposals. The id is a `df-` id since Living Memory's DOCF-1; records written before it may stay under an `nb-` id. Any
+/// folder name counts, so both do.
 pub fn doc_change(domains_dir: &Path, path: &Path) -> Option<(String, String, String)> {
     let rel = path.strip_prefix(domains_dir).ok()?;
     let parts: Vec<String> = rel
@@ -125,6 +127,10 @@ mod tests {
         let base = PathBuf::from("store").join("domains");
         let proposal = base.join("demo").join("folder-proposals").join("nb-1234567890").join("abcdef123456.json");
         assert_eq!(doc_change(&base, &proposal), Some(("demo".into(), "nb-1234567890".into(), ".folder-proposals/abcdef123456.json".into())));
+        // DOCF-1: new records live under the folder's df- id.
+        let df_proposal = base.join("demo").join("folder-proposals").join("df-1234567890").join("abcdef123456.json");
+        assert_eq!(doc_change(&base, &df_proposal), Some(("demo".into(), "df-1234567890".into(), ".folder-proposals/abcdef123456.json".into())));
+        assert_eq!(doc_change(&base, &base.join("demo").join("folder-proposals").join("df-1234567890")), None, "the df- folder itself");
         // What hosted notebooks kept in the store is not watched for any more (CON-18).
         let nb = base.join("demo").join("notebooks").join("plans");
         assert_eq!(doc_change(&base, &nb.join("Ideas").join("First.md")), None);

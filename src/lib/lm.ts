@@ -1,6 +1,7 @@
 // Typed wrappers over the Living Memory CLI, reached through the Rust bridge (`serve --stdio`).
 // Reads run as the viewer actor: read-only, and they leave no usage-diary events.
 import { invoke } from "@tauri-apps/api/core";
+import { documentFoldersEnabled, registryOnlyPolicy } from "./connection";
 import { logLmFailure } from "./log";
 
 /** Living Memory's own note types. A store can define more (`types`), so a note's type is any string. */
@@ -53,17 +54,19 @@ const bound = (argv: string[], at?: number) => {
 
 /** The error for a failed command. It is logged with the command and what it failed with, never the arguments: they hold
  *  note text and search terms. */
-function failure(argv: string[], reply: Reply): LmError {
+function failure(argv: string[], reply: Reply, expected?: (e: LmError) => boolean): LmError {
   const error = reply.error ?? { code: "invalid", message: `Exit code ${reply.exit_code}` };
+  const lmError = new LmError(error.code, error.message, reply.exit_code);
   // The command, its code and its exit status, nothing of the message: it can quote note titles, note text or a suspected
-  // credential, and the log goes into Copy diagnostics.
-  logLmFailure(argv[0], error.code, reply.exit_code);
-  return new LmError(error.code, error.message, reply.exit_code);
+  // credential, and the log goes into Copy diagnostics. A failure the caller expects and handles is not logged.
+  if (!expected?.(lmError)) logLmFailure(argv[0], error.code, reply.exit_code);
+  return lmError;
 }
 
-export async function run<T>(argv: string[], stdin?: string, at?: number): Promise<T> {
+/** `expected`: a failure the caller handles as an ordinary answer, so it is not logged as one. */
+export async function run<T>(argv: string[], stdin?: string, at?: number, expected?: (e: LmError) => boolean): Promise<T> {
   const reply = (await call("lm", { argv, stdin: stdin ?? null, ...bound(argv, at) })) as Reply<T>;
-  if (reply.exit_code !== 0) throw failure(argv, reply);
+  if (reply.exit_code !== 0) throw failure(argv, reply, expected);
   return reply.result;
 }
 
@@ -87,10 +90,18 @@ export interface Capabilities {
   views?: { version: number; kinds: string[] };
   /** 1: every write to an existing note needs the revision the caller read (`--expected-revision`, `REF@REVISION`). */
   revisions?: number;
-  /** Folder notebook pages: `doc read --file` and `doc propose --file`, and the proposals Living Memory stages for them. */
+  /** Document folder pages (Hivemind's folder notebooks): `doc read --file` and `doc propose --file`, and the proposals Living
+   *  Memory stages for them. `version` 2 (DOCF-1): JSON names a folder `folder_id` (a `df-` id; was `notebook`, an `nb-` id) and
+   *  `proposals list` takes `--folder-id`. `folder_policy` 3: the registry alone decides a folder's reach (Living Memory no
+   *  longer reads `.hivemind/notebook.json`) and `doc folder set` takes `--title`. */
   docs?: { version: number; max_page_bytes: number; folder_policy?: boolean | number; accept_edited?: boolean;
     /** 1: `doc read --file` and `doc propose --file` for folder notebook pages, and folder proposals in `proposals`. */
-    folder_proposals?: number };
+    folder_proposals?: number;
+    /** 1: every file of a document folder is a page: text files (UTF-8 or cp1252) can be proposed to; binary, PDF, Word,
+     *  `.hmdoc` and `.canvas` files are read-only. */
+    files?: number;
+    /** `doc read` returns the text of Word documents, and of PDFs when `pdf` is true (pypdf installed). */
+    extract?: { docx?: boolean; pdf?: boolean } };
 }
 
 export interface ConnectInfo {
@@ -618,14 +629,22 @@ export const agentWikiModel = (domain: string, project?: string) =>
 export type Visibility = "hidden" | "searchable" | "injectable";
 /** What a `doc` write returns: the operation and, for a page write, the new revision. */
 export interface DocReceipt { operation_id: string; revision?: string; path?: string; summary?: Record<string, unknown> }
-/** A folder notebook's page read through Living Memory. */
-export interface DocPage { domain: string; notebook: string; path: string; text: string; revision: string; size: number; updated: string; truncated?: boolean }
+/** How Living Memory reads a document folder file (`docs.files` 1): text it can stage edits to, or a file agents only read. */
+export type DocFormat = "text" | "pdf" | "docx" | "rich" | "binary";
+/** A folder notebook's page read through Living Memory. `folder_id` is Living Memory's `df-` id for the folder (`docs.version`
+ *  2); an older Living Memory names it `notebook` (an `nb-` id). `text` is null for a binary file, and for a PDF whose text
+ *  Living Memory cannot read (`reason` says why). `read_only`, `format`, `reason` and `encoding` come with `docs.files` 1. */
+export interface DocPage {
+  domain: string; folder_id?: string; notebook?: string; path: string; text: string | null; revision: string; size: number; updated: string; truncated?: boolean;
+  format?: DocFormat; read_only?: boolean; reason?: string; encoding?: "utf-8" | "cp1252";
+}
 export interface DocProposalRow {
   id: string; domain: string; base_revision: string | null; note: string | null;
   created: string; status: "pending" | "accepted" | "rejected"; reason: string | null; settled: string | null; size: number;
-  /** `notebook` is Living Memory's `nb-` id for the folder, `folder` the folder's canonical path, `path` the page's path inside it and
-   *  `file` the page's full path. `orphaned`: the folder is no longer registered, so the edit can be rejected but not accepted. */
-  notebook: string; path: string; folder: string; file?: string | null; orphaned?: boolean; applied?: boolean;
+  /** `folder_id` is Living Memory's `df-` id for the folder (`docs.version` 2; an older Living Memory sends `notebook`, an `nb-`
+   *  id), `folder` the folder's canonical path, `path` the page's path inside it and `file` the page's full path. `orphaned`: the
+   *  folder is no longer registered, so the edit can be rejected but not accepted. */
+  folder_id?: string; notebook?: string; path: string; folder: string; file?: string | null; orphaned?: boolean; applied?: boolean;
 }
 export interface DocProposal extends Omit<DocProposalRow, "reason" | "settled" | "size"> {
   body: string; session?: string | null;
@@ -653,16 +672,20 @@ function doc(action: string[], operands: string[], options: string[] = [], how: 
   return ["doc", ...action, ...options, ...(how.priv === false ? [] : [PRIVATE]), ...(how.viewer ? ["--actor", "viewer"] : []), ...(operands.length ? ["--", ...operands] : [])];
 }
 
-/** A Markdown page of a folder notebook, read by its file path (`doc read --file`, needs `docs.folder_proposals`): `notebook` is
- *  Living Memory's `nb-` id for the folder, `folder` its canonical path and `path` the page's path inside it. */
+/** A file of a folder notebook, read by its file path (`doc read --file`, needs `docs.folder_proposals`): `folder_id` (or, from
+ *  an older Living Memory, `notebook`) is Living Memory's id for the folder, `folder` its canonical path and `path` the file's
+ *  path inside it. */
 export interface DocFilePage extends DocPage { origin: "folder"; folder: string; file: string }
 export const docReadFile = (file: string, at?: number) => run<DocFilePage>(doc(["read"], [], [`--file=${file}`], { viewer: true }), undefined, at);
 /** A `proposals` command for page edits: the ID follows the action (an ID is hex, never an option), then the options. */
 function proposals(action: string, id?: string, options: string[] = [], viewer = false) {
   return ["proposals", action, ...(id ? [id] : []), ...options, PRIVATE, ...(viewer ? ["--actor", "viewer"] : [])];
 }
-export const docProposals = (domain?: string, notebook?: string) =>
-  run<{ proposals: DocProposalRow[] }>(proposals("list", undefined, ["--kind", "page", ...(domain ? ["--domain", domain] : []), ...(notebook ? [`--notebook=${notebook}`] : [])], true)).then((r) => r.proposals);
+/** `folder`: Living Memory's id for one folder; sent as `--folder-id` to a Living Memory with `docs.version` 2, else as `--notebook`. */
+export const docProposals = (domain?: string, folder?: string) => {
+  const flag = documentFoldersEnabled() ? "--folder-id" : "--notebook";
+  return run<{ proposals: DocProposalRow[] }>(proposals("list", undefined, ["--kind", "page", ...(domain ? ["--domain", domain] : []), ...(folder ? [`${flag}=${folder}`] : [])], true)).then((r) => r.proposals);
+};
 export const docProposal = (id: string) => run<{ proposal: DocProposal }>(proposals("show", id, [], true)).then((r) => r.proposal);
 export const docAccept = (id: string) => run<DocReceipt>(proposals("accept", id));
 /** Pending page edits of every folder notebook (`proposals list --kind page`), for Notes > Agent edits. */
@@ -675,12 +698,17 @@ export const docAcceptEdited = (id: string, body: string, expected: string | nul
 export const docReject = (id: string, reason?: string) => run<DocReceipt>(proposals("reject", id, reason ? [`--reason=${reason}`] : []));
 /** Register a folder notebook outside the store, or change how far agents reach into it. A field left undefined keeps
  *  what Living Memory holds: a folder registered again keeps the visibility and private flag kept for it, and a new one
- *  is searchable (Codex review of 32fee20, P1). */
-export const docFolderSet = (path: string, domain: string, change: { visibility?: Visibility; private?: boolean } = {}) =>
+ *  is searchable (Codex review of 32fee20, P1). `title` is the name agents see; it is sent only to a Living Memory with
+ *  `docs.folder_policy` 3 (an older one has no `--title`). A null `domain` lets Living Memory pick the domain whose bound
+ *  folder holds `path` (`--cwd`); it refuses with `unbound_project` when none does (`isUnboundFolder`), which is not logged. */
+export const docFolderSet = (path: string, domain: string | null, change: { visibility?: Visibility; private?: boolean; title?: string } = {}) =>
   run<unknown>(doc(["folder", "set"], [path], [
-    "--domain", domain,
+    ...(domain === null ? [`--cwd=${path}`] : ["--domain", domain]),
     ...(change.visibility ? ["--visibility", change.visibility] : []),
     ...(change.private === undefined ? [] : [change.private ? "--private" : "--no-private"]),
-  ], { priv: false }));
+    ...(change.title !== undefined && registryOnlyPolicy() ? [`--title=${change.title}`] : []),
+  ], { priv: false }), undefined, undefined, (e) => domain === null && isUnboundFolder(e));
+/** Living Memory found no bound domain for the folder of a `doc folder set` without `--domain`. */
+export const isUnboundFolder = (e: unknown) => e instanceof LmError && /^unbound_project\b/.test(e.message);
 /** Living Memory forgets a folder notebook; a hidden or private one stays out of reach. */
 export const docFolderUnset = (path: string) => run<unknown>(doc(["folder", "unset"], [path], [], { priv: false }));

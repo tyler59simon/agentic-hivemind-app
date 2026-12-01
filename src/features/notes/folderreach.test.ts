@@ -15,7 +15,7 @@ import { useWorkspace } from "../../workspace/store";
 import { agentEdits, domainForFolder, notebookForFolder, registerFolder, setFolderReach, stricter } from "./reach";
 import { baseText, isStale, mergedBody, proposalWhere, unmergeable } from "./ProposalInbox";
 import { newPageHere } from "./actions";
-import { onDocsChanged } from "../../documents/sync";
+import { isProposalPage, onDocsChanged, onFilesChanged } from "../../documents/sync";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 const refresh = vi.hoisted(() => vi.fn(async () => {}));
@@ -64,6 +64,17 @@ describe("docs-changed", () => {
     onDocsChanged(client, { domain: "demo", notebook: "nb-0123456789", paths: [".folder-proposals/abcdef123456.json"] });
     const keys = spy.mock.calls.map(([f]) => JSON.stringify((f as { queryKey: unknown }).queryKey));
     expect(keys).toEqual(['["lm-proposals","*"]', '["lm-proposal"]']);
+  });
+
+  it("an open proposal reads its file again for any file outside dot-folders with docs.files 1, else only Markdown (DOCF-1)", () => {
+    expect([isProposalPage("a.md"), isProposalPage("todo.txt"), isProposalPage(".hivemind/notebook.json")]).toEqual([true, false, false]);
+    useConnection.setState({ commands: ["doc"], capabilities: { docs: { version: 2, max_page_bytes: 1, files: 1 } } });
+    expect([isProposalPage("a.md"), isProposalPage("sub/todo.txt"), isProposalPage(".hivemind/notebook.json"), isProposalPage("sub/.git/x")]).toEqual([true, true, false, false]);
+    const client = new QueryClient();
+    const spy = vi.spyOn(client, "invalidateQueries");
+    onFilesChanged(client, { notebook: "nb-1", paths: ["data/report.csv"] });
+    expect(spy.mock.calls.map(([f]) => JSON.stringify((f as { queryKey: unknown }).queryKey))).toContain('["lm-proposal"]');
+    useConnection.setState({ commands: [], capabilities: undefined });
   });
 
   it("does nothing for any other path: there is no hosted notebook to follow (CON-18)", () => {

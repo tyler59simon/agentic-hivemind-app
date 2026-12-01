@@ -49,6 +49,29 @@ export const useAcceptEditedEnabled = () => useConnection((s) => docsOn(s) && !!
 const folderProposalsOn = (s: { commands: string[]; capabilities?: Capabilities }) => docsOn(s) && Number(s.capabilities?.docs?.folder_proposals ?? 0) >= 1;
 export const useFolderProposalsEnabled = () => useConnection(folderProposalsOn);
 
+/** Living Memory's document folder names (DOCF-1, `docs.version` 2): `folder_id` (a `df-` id) in its JSON and
+ *  `proposals list --folder-id`. Before it: `notebook` (an `nb-` id) and `--notebook`. */
+const documentFoldersOn = (s: { commands: string[]; capabilities?: Capabilities }) => docsOn(s) && (s.capabilities?.docs?.version ?? 0) >= 2;
+export const documentFoldersEnabled = () => documentFoldersOn(useConnection.getState());
+
+/** Every file of a folder is a page (`docs.files` 1): agents read any file and propose edits to text files; binary, PDF, Word,
+ *  `.hmdoc` and `.canvas` files are read-only. Before it, only `.md` and `.markdown` files were pages. */
+const anyFileOn = (s: { commands: string[]; capabilities?: Capabilities }) => docsOn(s) && Number(s.capabilities?.docs?.files ?? 0) >= 1;
+export const anyFilePagesEnabled = () => anyFileOn(useConnection.getState());
+
+/** Which documents `doc read` returns text for (`docs.extract`): Word always when present, PDF only with pypdf installed. */
+const extractOf = (s: { commands: string[]; capabilities?: Capabilities }) => {
+  const extract = docsOn(s) ? s.capabilities?.docs?.extract : undefined;
+  return { docx: !!extract?.docx, pdf: !!extract?.pdf };
+};
+export const textExtraction = () => extractOf(useConnection.getState());
+
+/** The registry alone decides a folder's reach (`docs.folder_policy` 3): Living Memory no longer reads Hivemind's
+ *  `.hivemind/notebook.json`, so Hivemind copies each notebook's own privacy into the registry (features/notes/reconcile.ts),
+ *  and `doc folder set` takes `--title`. */
+const registryOnlyOn = (s: { commands: string[]; capabilities?: Capabilities }) => folderPolicyOn(s) && Number(s.capabilities?.docs?.folder_policy ?? 0) >= 3;
+export const registryOnlyPolicy = () => registryOnlyOn(useConnection.getState());
+
 /** The agent-written wiki edition needs the `wiki_agent` capability and the `wiki` command. */
 export const useAgentWikiEnabled = () => useConnection((s) => (s.capabilities?.wiki_agent?.version ?? 0) >= 1 && s.commands.includes("wiki"));
 

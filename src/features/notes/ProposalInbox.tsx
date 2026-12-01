@@ -1,6 +1,7 @@
-// Edits agents staged for a folder notebook page (`alm doc propose --file`, CON-9). The user reads each as a diff against the
-// page as it is now, then accepts, merges by hand or rejects it. Agents can only propose. `ProposalDetail` is one proposal's
-// diff and decisions, used by Notes > Agent edits (PageEdits.tsx).
+// Edits agents staged for a folder notebook page (`alm doc propose --file`, CON-9): a Markdown page, or with `docs.files` 1 any
+// text file of the folder, shown as plain text. The user reads each as a diff against the page as it is now, then accepts,
+// merges by hand or rejects it. Agents can only propose. `ProposalDetail` is one proposal's diff and decisions, used by
+// Notes > Agent edits (PageEdits.tsx).
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { pageBody, pageText, readFolderPage } from "../../documents/pageText";
@@ -10,7 +11,7 @@ import { useAcceptEditedEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { historySnapshot } from "../../lib/history";
 import { decodeBase, docAccept, docAcceptEdited, docProposal, docReject, LmError, type DocProposal, type DocProposalRow } from "../../lib/lm";
-import { notebooksQuery, readFile, type Loaded as Page, type Notebook } from "../../lib/notebooks";
+import { isMarkdown, notebooksQuery, readFile, type Loaded as Page, type Notebook } from "../../lib/notebooks";
 import { toast } from "../../ui/toast";
 import { PageMergeDialog } from "../editor/MergeDialog";
 import { CodeDiff } from "../review/CodeDiff";
@@ -130,7 +131,7 @@ export function ProposalDetail({ row, onSettled, onBusy }: { row: DocProposalRow
     const { proposal, page, proposed } = loaded;
     const base = (await baseText(proposal)) ?? page?.text ?? "";
     setDialog(
-      <PageMergeDialog noun="proposal" base={pageText(base).text} mine={page?.text ?? ""} theirs={proposed.text}
+      <PageMergeDialog noun="proposal" plain={!isMarkdown(proposal.path)} base={pageText(base).text} mine={page?.text ?? ""} theirs={proposed.text}
         onCancel={() => setDialog(null)}
         onResolve={(text) => void run(async () => {
           try {
@@ -166,7 +167,7 @@ export function ProposalDetail({ row, onSettled, onBusy }: { row: DocProposalRow
           )}
           {orphaned && <p className="banner warn small">Living Memory no longer has this folder registered, so the edit cannot be applied. Reject it.</p>}
           {blocked && !orphaned && <p className="muted small">{blocked}, so Hivemind does not merge it here. Accept or reject it, or open the page.</p>}
-          <div className="proposal-diff"><CodeDiff path={row.path} base={loaded.page?.text ?? ""} head={loaded.proposed.text} /></div>
+          <div className="proposal-diff"><CodeDiff path={row.path} plain={!isMarkdown(row.path)} base={loaded.page?.text ?? ""} head={loaded.proposed.text} /></div>
           {rejecting ? (
             <div className="actions">
               <input autoFocus placeholder="Reason (optional)" aria-label="Reason for rejecting" id={`reason-${row.id}`}

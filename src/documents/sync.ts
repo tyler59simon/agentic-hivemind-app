@@ -9,6 +9,8 @@ import { docZoomMoved } from "../lib/docZoom";
 import { docKeysOfTab, windowDocsSet } from "../lib/windows";
 import { useWorkspace } from "../workspace/store";
 import { toast } from "../ui/toast";
+import { anyFilePagesEnabled } from "../lib/connection";
+import { scheduleReconcile } from "../features/notes/reconcile";
 import { keyOf, onReleaseRefused, refresh, release, retarget, useDocuments } from "./store";
 import { isUnsaved } from "./session";
 import { notifyFilesChanged } from "./watch";
@@ -147,6 +149,11 @@ export function onDocsChanged(client: QueryClient, { paths }: DocsChanged) {
   client.invalidateQueries({ queryKey: ["lm-proposal"] });
 }
 
+/** A file agents can propose edits to, so an open proposal reads it again when it changes: with `docs.files` 1 any file
+ *  outside dot-folders (Living Memory's rule for document folder pages), before it only Markdown pages. */
+export const isProposalPage = (path: string) =>
+  anyFilePagesEnabled() ? !path.split("/").some((part) => part.startsWith(".")) : /\.(md|markdown)$/i.test(path);
+
 /** Another program (or Hivemind's own tree actions) changed files in a notebook. */
 export function onFilesChanged(client: QueryClient, { notebook, paths }: FilesChanged) {
   notifyFilesChanged({ notebook, paths });
@@ -154,8 +161,10 @@ export function onFilesChanged(client: QueryClient, { notebook, paths }: FilesCh
   if (paths.some((p) => p.toLowerCase() === ".hivemind/notebook.json")) {
     client.invalidateQueries({ queryKey: ["notebook-meta", notebook] });
     client.invalidateQueries({ queryKey: ["daily-settings", notebook] });
+    // Its privacy may have changed (a git pull, another machine): Living Memory's registry follows, never looser.
+    scheduleReconcile([notebook]);
   }
-  if (paths.some((p) => /\.(md|markdown)$/i.test(p))) client.invalidateQueries({ queryKey: ["lm-proposal"] });
+  if (paths.some(isProposalPage)) client.invalidateQueries({ queryKey: ["lm-proposal"] });
   void refresh(notebook, paths);
   void refreshDocxOnDisk(notebook, paths);
   void refreshPdfOnDisk(notebook, paths);
