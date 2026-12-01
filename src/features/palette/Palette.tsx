@@ -12,6 +12,8 @@ import { useMaintenanceEnabled, useProjectsEnabled, useSystemsEnabled, useWikiEn
 import { copyDiagnostics, openLogsFolder, reportProblem } from "../../lib/diagnostics";
 import { useAboutDialog } from "../help/AboutDialog";
 import { addBookmark, useBookmarked } from "../../lib/bookmarks";
+import { isPopout } from "../../lib/windows";
+import { useWorkspaceDialog } from "../workspaces/WorkspaceDialogs";
 import { domains, list } from "../../lib/lm";
 import { folderOf, isMarkdown, isRichDoc, notebooksQuery, pageTitle, treeQuery } from "../../lib/notebooks";
 import { pagesQuery } from "../../lib/noteindex";
@@ -162,6 +164,11 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       } }] : []),
       { key: "show-bookmarks", label: "Show bookmarks", section: "notes" as Page, run: () => { close(); app.go({ page: "notes" }); setTimeout(() => document.querySelector<HTMLElement>(".bookmarks .notebook-toggle")?.focus(), 50); } },
     ];
+    // Named workspaces (DOCOS-1H C): they are the main window's layout, so a pop-out has none of these.
+    const named: Entry[] = isPopout() ? [] : (["save", "open", "rename", "delete"] as const).map((k) => ({
+      key: `workspace-${k}`, label: `${k[0].toUpperCase()}${k.slice(1)} workspace…`,
+      run: () => { close(); useWorkspaceDialog.getState().show(k === "save" ? { kind: "save" } : { kind: "pick", then: k }); },
+    }));
     const all: Entry[] = [
       { key: "go", label: "Go to note…", detail: format("palette.notes"), run: () => app.setPalette("notes") },
       { key: "new", label: "New note", detail: format("note.new"), run: () => { close(); ws.openTab({ kind: "new-note" }); } },
@@ -178,6 +185,7 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "fullscreen", label: "Full screen", detail: format("fullscreen.toggle"), run: () => { close(); void toggleFullscreen(); } },
       ...power,
       ...marks,
+      ...named,
       { key: "home", label: "Home", run: page({ page: "home" }) },
       { key: "notes", label: "Notes", section: "notes" as Page, run: page({ page: "notes" }) },
       { key: "new-page", label: "New page", detail: `${format("note.new")} on Notes`, section: "notes" as Page, run: () => { close(); void newPageHere(client); } },

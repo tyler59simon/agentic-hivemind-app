@@ -55,17 +55,29 @@ export async function flushPopouts(): Promise<string[]> {
   return answers.flatMap((a) => (a.answered ? (a.reply ?? []).map((line) => `${line} (in ${windowName(a)})`) : [`${windowName(a)} did not answer, so its unsaved edits may not be kept as drafts`]));
 }
 
+/** The tabs the pop-outs would reopen (pages and notes), in window order. A window that does not answer adds none. */
+export async function popoutTabs(): Promise<Tab[]> {
+  const answers = await askWindows<Probe>("window-quit-probe", undefined, 1500, silentLabels);
+  return answers.flatMap((a) => a.reply?.tabs ?? []);
+}
+
+/** `panes` with `tabs` added to the focused pane (else the first), behind the tabs already there. A tab whose id is in `panes` is
+ *  skipped. Same array when nothing is added. */
+export function foldTabs<P extends { id: string; tabs: Tab[] }>(panes: P[], focused: string, tabs: Tab[]): P[] {
+  const have = new Set(panes.flatMap((p) => p.tabs.map((t) => t.id)));
+  const fresh = tabs.filter((t) => !have.has(t.id));
+  const into = panes.find((p) => p.id === focused) ?? panes[0];
+  return fresh.length ? panes.map((p) => (p.id === into.id ? { ...p, tabs: [...p.tabs, ...fresh] } : p)) : panes;
+}
+
 /** Add the pages and notes the pop-outs show to this window's saved layout, behind the tabs already there, so they open again
  *  next time (a pop-out's own layout is not restored). Called as the app quits. */
 export async function appendPopoutTabs(): Promise<void> {
-  const answers = await askWindows<Probe>("window-quit-probe", undefined, 1500, silentLabels);
-  const tabs = answers.flatMap((a) => a.reply?.tabs ?? []);
+  const tabs = await popoutTabs();
   if (!tabs.length) return;
   useWorkspace.setState((s) => {
-    const have = new Set(s.panes.flatMap((p) => p.tabs.map((t) => t.id)));
-    const fresh = tabs.filter((t) => !have.has(t.id));
-    const into = s.panes.find((p) => p.id === s.focused) ?? s.panes[0];
-    return fresh.length ? { panes: s.panes.map((p) => (p.id === into.id ? { ...p, tabs: [...p.tabs, ...fresh] } : p)) } : s;
+    const panes = foldTabs(s.panes, s.focused, tabs);
+    return panes === s.panes ? s : { panes };
   });
 }
 

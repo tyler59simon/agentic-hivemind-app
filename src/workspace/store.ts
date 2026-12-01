@@ -274,15 +274,37 @@ export const useWorkspace = create<WorkspaceState>()(persist((set, get) => {
     withPaneSizes(withoutHostedTabs(version >= 2 ? (stored as WorkspaceState) : notesOnly(stored as { panes?: Pane[]; focused?: string; panel?: string | null }))),
   // Tabs of a kind this build does not know (written by a newer one) are dropped.
   merge: (stored, current) => ({ ...current, ...normalizedSizes(knownKinds(stored as Partial<WorkspaceState>)) }),
-  partialize: (s) => ({
-    // New-note tabs hold unsaved text in drafts, not here, and a new text file has none; a comparison and a search are not reopened
-    // (NS-6A, NS-6B). Keep only reopenable tabs.
+  partialize: (s) => savedLayout(s),
+}));
+
+/** The layout that is kept: what `partialize` saves, and what a named workspace stores (DOCOS-1H C). New-note tabs hold unsaved
+ *  text in drafts, not here, and a new text file has none; a comparison and a search are not reopened (NS-6A, NS-6B). Only
+ *  reopenable tabs stay. */
+export function savedLayout(s: Pick<WorkspaceState, "panes" | "focused" | "rail" | "railSplit">) {
+  return {
     panes: s.panes.map((p) => ({ ...p, tabs: p.tabs.filter((t) => t.kind !== "new-note" && t.kind !== "new-file" && t.kind !== "compare" && t.kind !== "find") })),
     focused: s.focused,
     rail: s.rail,
     railSplit: s.railSplit,
-  }),
-}));
+  };
+}
+
+/** A saved layout cleaned as a restart cleans it: no hosted tabs, no tabs of unknown kinds, sane pane sizes. */
+export const cleanedLayout = (stored: Partial<WorkspaceState>): Partial<WorkspaceState> => normalizedSizes(knownKinds(withoutHostedTabs(stored)));
+
+/** `panes` with new ids for every pane and tab, so a saved layout never collides with ids in this window (a pop-out's ids carry
+ *  its label). `focused` follows its pane. */
+export function withFreshIds(panes: Pane[], focused: string): { panes: Pane[]; focused: string } {
+  const paneIds = new Map<string, string>();
+  const out = panes.map((p) => {
+    const tabIds = new Map<string, string>();
+    const tabs = p.tabs.map((t) => { const id = newId("tab"); tabIds.set(t.id, id); return { ...t, id }; });
+    const id = newId("pane");
+    paneIds.set(p.id, id);
+    return { ...p, id, tabs, active: p.active ? tabIds.get(p.active) ?? tabs[0]?.id ?? null : tabs[0]?.id ?? null };
+  });
+  return { panes: out, focused: paneIds.get(focused) ?? out[0].id };
+}
 
 /** A stored version-1 layout with only its note tabs, and empty panes dropped (one pane always remains). */
 export function notesOnly(stored: { panes?: Pane[]; focused?: string; panel?: string | null }) {

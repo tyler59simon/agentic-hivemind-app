@@ -29,6 +29,7 @@ export function useDocumentEvents(enabled = true) {
       listen<{ notebook: string; path: string }>("page-appended", (e) => onPageAppended(client, e.payload)),
       listen<FilesChanged>("files-changed", (e) => onFilesChanged(client, e.payload)),
       listen<BookmarksChanged>("bookmarks-changed", (e) => onBookmarksChanged(client, e.payload)),
+      listen("workspaces-changed", () => client.invalidateQueries({ queryKey: ["workspaces"] })),
       listen<DocsChanged>("docs-changed", (e) => onDocsChanged(client, e.payload)),
     ];
     return () => { stops.forEach((stop) => stop.then((unlisten) => unlisten())); };

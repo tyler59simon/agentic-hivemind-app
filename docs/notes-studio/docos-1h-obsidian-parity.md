@@ -1,6 +1,6 @@
 # DOCOS-1H: Obsidian parity
 
-Read [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. This document covers five features Obsidian users expect: block transclusion, bookmarks, named workspaces, CSS snippets and Bases. It holds the decisions, what each stage ships and what stays out. Stages A and B are built; C to E are planned.
+Read [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. This document covers five features Obsidian users expect: block transclusion, bookmarks, named workspaces, CSS snippets and Bases. It holds the decisions, what each stage ships and what stays out. Stages A to C are built; D and E are planned.
 
 ## Decisions
 
@@ -37,9 +37,18 @@ A Bookmarks section in the Notes sidebar, between the Tasks/Views/Tags rows and 
 - **Entry points:** Bookmark or Remove bookmark in the file tab's Page actions menu, the notebook tree's context menu (files and folders) and the memory note's Note actions menu; Bookmark this search in the search panel; palette commands Bookmark current tab, Show bookmarks, and Bookmark heading or block at cursor (a Markdown file in an editor; it takes the block (paragraph or list item, innermost first) with an `^id` that holds the cursor, as the parser reads the page, else the heading above it). The Word, PDF and drawing tabs have their own headers and no bookmark item; use the tree menu or the palette for them.
 - **Not done:** renaming a heading or block id does not update its bookmark (the page still opens, without moving the cursor).
 
-### C. Named workspaces (planned)
+### C. Named workspaces (built)
 
-Save the main window's layout under a name, list the saved layouts and restore one.
+Save the main window's layout under a name, list the saved layouts and open one.
+
+- **What is saved:** `{ panes, focused, rail, railSplit }`, filtered by `savedLayout()` in `src/workspace/store.ts`, the same function `partialize` uses, so new-note, new-file, compare and find tabs are not kept. The tabs that sit in pop-outs when the user saves are asked for with `popoutTabs()` (`src/popout/quit.ts`, the question the quit path asks) and added behind the focused pane's tabs by `foldTabs()`, which quitting also uses. A window that does not answer within 1.5 s adds none.
+- **Where:** `app_data/workspaces.json`, `{ "version": 1, "items": [{ name, saved, state }] }`, written atomically and capped at 1 MB (`src-tauri/src/workspaces.rs`, commands `workspaces_get` and `workspaces_set`). `state` is opaque to Rust. Items must be objects with a non-empty `name` and a `state`. An unreadable file reads as an empty list and is left alone until the next explicit save, as in Stage B.
+- **Names:** trimmed, runs of spaces count as one, at most 80 characters. Names match without regard to case. Saving under an existing name replaces it in place (the dialog asks first); renaming onto another workspace's name is refused.
+- **Writes:** `updateWorkspaces` (`src/workspace/named.ts`) runs changes one after another, reads the list fresh each time and emits `workspaces-changed`; `useDocumentEvents` refreshes the list in every window.
+- **Opening:** `openWorkspace(name)` writes all drafts with `flushAllDrafts` and stops, naming the edits, if one could not be kept. It then cleans the saved state with `cleanedLayout()` (`withoutHostedTabs`, `knownKinds`, `normalizedSizes`, the helpers a restart uses), drops panes and tabs that are not well formed, drops tabs whose document another window holds (`ownerOfTab`, the check `openTab` makes; the document stays in its pop-out and a toast says how many tabs were left out), gives every pane and tab a new id for this window (`withFreshIds`) and replaces the layout. A pane the skipped tabs emptied goes; at most 3 panes are kept. Opening never recreates a pop-out. Closing the old tabs releases their documents through the existing sync.
+- **Asking first:** when the current layout has a new-note or new-file tab with text, or unsaved Word or PDF edits, opening asks first: those are not kept in a workspace or as drafts.
+- **UI:** palette commands Save workspace..., Open workspace..., Rename workspace... and Delete workspace... (the main window only), and a Workspaces list in Settings after Layout, with Open, Rename and Delete for each row (`src/features/workspaces/WorkspaceDialogs.tsx`, mounted once in `App.tsx`).
+- **Not done:** no keyboard shortcut, no ordering of the list beyond save order, and opening does not restore which tab had the focus inside a skipped pane.
 
 ### D. CSS snippets (planned)
 

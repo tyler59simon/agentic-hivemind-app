@@ -55,6 +55,7 @@ import { listenHereUntil, startWindowMirror } from "./lib/windows";
 import { startTransferListeners, whenNothingMoves } from "./lib/transfer";
 import { useOpenRequests } from "./features/notes/opening";
 import { ComparePicker } from "./features/power/ComparePicker";
+import { WorkspaceDialogs } from "./features/workspaces/WorkspaceDialogs";
 import { PrintHost } from "./features/notes/printPage";
 import { newPageHere } from "./features/notes/actions";
 import { modalOpen } from "./ui/layers";
@@ -363,6 +364,7 @@ export default function App() {
         <Shell info={link.data!} onSettings={() => setSettings(true)} onReconnect={reconnect} />
         <Palette onSettings={() => setSettings(true)} onReconnect={reconnect} />
         <ComparePicker />
+        <WorkspaceDialogs />
         <PrintHost />
       </ErrorBoundary>
       <Toasts />
