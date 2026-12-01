@@ -6,7 +6,7 @@ import { create } from "zustand";
 import { classify } from "../../lib/errors";
 import { Confirm, Modal } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
-import { deleteWorkspace, lostOnOpen, openWorkspace, renameWorkspace, sameName, saveWorkspace, workspacesQuery } from "../../workspace/named";
+import { NeedsApproval, WorkspaceExistsError, deleteWorkspace, lostOnOpen, openWorkspace, renameWorkspace, saveWorkspace, workspacesQuery } from "../../workspace/named";
 import { useWorkspace } from "../../workspace/store";
 
 type Ask =
@@ -16,7 +16,8 @@ type Ask =
   | { kind: "delete"; name: string }
   | { kind: "open"; name: string; lost: string[] };
 
-export const useWorkspaceDialog = create<{ ask: Ask | null; show: (ask: Ask | null) => void }>((set) => ({ ask: null, show: (ask) => set({ ask }) }));
+/** `opened` counts the workspaces opened, so a page that sits in front (Settings) can step aside. */
+export const useWorkspaceDialog = create<{ ask: Ask | null; opened: number; show: (ask: Ask | null) => void }>((set) => ({ ask: null, opened: 0, show: (ask) => set({ ask }) }));
 const show = (ask: Ask | null) => useWorkspaceDialog.getState().show(ask);
 
 const fail = (e: unknown) => toast(classify(e).message, "error");
@@ -25,27 +26,35 @@ const fail = (e: unknown) => toast(classify(e).message, "error");
 export function startOpen(name: string) {
   const lost = lostOnOpen(useWorkspace.getState());
   if (lost.length) { show({ kind: "open", name, lost }); return; }
-  void runOpen(name);
+  void runOpen(name, []);
 }
 
-async function runOpen(name: string) {
+/** `approved` is what the user agreed to lose. If more would be lost by now, the question is asked again with the new list. */
+async function runOpen(name: string, approved: string[]) {
   try {
-    const { skipped } = await openWorkspace(name);
+    const { skipped } = await openWorkspace(name, approved);
+    useWorkspaceDialog.setState((s) => ({ opened: s.opened + 1 }));
     toast(skipped ? `Opened ${name}. ${skipped} tab${skipped === 1 ? " is" : "s are"} open in another window and left out.` : `Opened ${name}.`, skipped ? "warn" : "info");
-  } catch (e) { fail(e); }
+  } catch (e) {
+    if (e instanceof NeedsApproval) show({ kind: "open", name, lost: e.lost });
+    else fail(e);
+  }
 }
 
 function SaveDialog() {
-  const list = useQuery(workspacesQuery()).data ?? [];
+  const loading = useQuery(workspacesQuery()).isLoading;
   const [name, setName] = useState("");
   const [replace, setReplace] = useState(false);
-  const save = async () => {
-    try { await saveWorkspace(name); toast(`Saved workspace ${name.trim()}.`); show(null); } catch (e) { fail(e); }
+  // The write checks the name against the list as it is then, so a list that was still loading cannot be written over.
+  const save = async (over: boolean) => {
+    try { await saveWorkspace(name, { replace: over }); toast(`Saved workspace ${name.trim()}.`); show(null); } catch (e) {
+      if (e instanceof WorkspaceExistsError) setReplace(true); else fail(e);
+    }
   };
-  const submit = () => { if (list.some((w) => sameName(w.name, name))) setReplace(true); else void save(); };
+  const submit = () => void save(false);
   if (replace) {
     return <Confirm title="Replace workspace?" message={<p>A workspace named {name.trim()} exists. Replace it with the layout now?</p>} action="Replace" danger
-      onAnswer={(yes) => { if (yes) void save(); else setReplace(false); }} />;
+      onAnswer={(yes) => { setReplace(false); if (yes) void save(true); }} />;
   }
   return (
     <Modal title="Save workspace" onClose={() => show(null)}>
@@ -54,7 +63,7 @@ function SaveDialog() {
         <p className="muted small">Saves the tabs and panes of this window, with the tabs in other windows added to it. Saving under an existing name replaces that workspace.</p>
         <div className="actions">
           <button type="button" onClick={() => show(null)}>Cancel</button>
-          <button type="submit" className="primary" disabled={!name.trim()}>Save</button>
+          <button type="submit" className="primary" disabled={!name.trim() || loading}>Save</button>
         </div>
       </form>
     </Modal>
@@ -108,7 +117,7 @@ export function WorkspaceDialogs() {
         onAnswer={(yes) => { show(null); if (yes) deleteWorkspace(ask.name).then(() => client.invalidateQueries({ queryKey: ["workspaces"] }), fail); }} />;
     case "open":
       return <Confirm title="Open workspace?" message={<><p>Opening {ask.name} replaces the tabs in this window.</p>{ask.lost.map((l) => <p key={l}>{l}</p>)}</>} action="Open" danger
-        onAnswer={(yes) => { show(null); if (yes) void runOpen(ask.name); }} />;
+        onAnswer={(yes) => { show(null); if (yes) void runOpen(ask.name, ask.lost); }} />;
   }
 }
 

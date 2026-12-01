@@ -55,7 +55,7 @@ import { listenHereUntil, startWindowMirror } from "./lib/windows";
 import { startTransferListeners, whenNothingMoves } from "./lib/transfer";
 import { useOpenRequests } from "./features/notes/opening";
 import { ComparePicker } from "./features/power/ComparePicker";
-import { WorkspaceDialogs } from "./features/workspaces/WorkspaceDialogs";
+import { WorkspaceDialogs, useWorkspaceDialog } from "./features/workspaces/WorkspaceDialogs";
 import { PrintHost } from "./features/notes/printPage";
 import { newPageHere } from "./features/notes/actions";
 import { modalOpen } from "./ui/layers";
@@ -300,6 +300,9 @@ export default function App() {
   const quitDialog = useQuitRequest();
   const folderOffer = useOpenRequests();
   useEffect(() => startDocumentSync(), []);
+  // A workspace opened from Settings shows in the window behind it, so Settings steps aside.
+  const opened = useWorkspaceDialog((s) => s.opened);
+  useEffect(() => { if (opened) setSettings(false); }, [opened]);
   // Pop-out windows (DOCOS-1G): which documents they hold, tabs they send back, and pages they ask this window to show.
   useEffect(() => startWindowMirror(), []);
   useEffect(() => startTransferListeners(), []);
@@ -323,7 +326,7 @@ export default function App() {
   const { reconnect, settingsSaved } = useReconnect();
 
   // The dialogs belong to every branch: tray Quit must show its dialog while Settings is open or the connection has failed.
-  const dialogs = <>{closeGuard}{quitDialog}{folderOffer}<ShortcutsDialog /><AboutDialog /><PdfDialogHost /></>;
+  const dialogs = <>{closeGuard}{quitDialog}{folderOffer}<ShortcutsDialog /><AboutDialog /><PdfDialogHost /><WorkspaceDialogs /></>;
   if (link.isLoading) return <><main className="center muted">Connecting to Living Memory…</main>{dialogs}</>;
   const outdated = link.isSuccess && needsLmUpdate(link.data.version);
   if (link.error || outdated || settings) {
@@ -364,7 +367,6 @@ export default function App() {
         <Shell info={link.data!} onSettings={() => setSettings(true)} onReconnect={reconnect} />
         <Palette onSettings={() => setSettings(true)} onReconnect={reconnect} />
         <ComparePicker />
-        <WorkspaceDialogs />
         <PrintHost />
       </ErrorBoundary>
       <Toasts />

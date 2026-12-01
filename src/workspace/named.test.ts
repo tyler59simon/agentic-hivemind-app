@@ -17,7 +17,8 @@ const emitted: string[] = [];
 vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(async (e: string) => { emitted.push(e); }), emitTo: vi.fn(async () => undefined), listen: vi.fn(async () => () => undefined) }));
 const order: string[] = [];
 let flushResult: string[] = [];
-vi.mock("../documents/store", async (orig) => ({ ...(await orig<object>()), flushAllDrafts: vi.fn(async () => { order.push("flush"); return flushResult; }) }));
+let duringFlush: () => void = () => undefined;
+vi.mock("../documents/flush", () => ({ flushWindowDrafts: vi.fn(async () => { order.push("flush"); duringFlush(); return flushResult; }) }));
 let popped: import("./store").Tab[] = [];
 vi.mock("../popout/quit", async (orig) => ({ ...(await orig<object>()), popoutTabs: vi.fn(async () => popped) }));
 vi.mock("../lib/transfer", () => ({ whenNothingMoves: vi.fn(async () => undefined) }));
@@ -33,7 +34,7 @@ const refs = () => useWorkspace.getState().panes.map((p) => p.tabs.map((t) => t.
 const names = () => (file as { name: string }[]).map((w) => w.name);
 
 beforeEach(() => {
-  file = []; slow = 0; sent.length = 0; emitted.length = 0; order.length = 0; flushResult = []; popped = [];
+  file = []; slow = 0; sent.length = 0; emitted.length = 0; order.length = 0; flushResult = []; popped = []; duringFlush = () => undefined;
   useOtherWindows.getState().replace({});
   set([{ id: "p1", tabs: [], active: null, size: 1 }]);
 });
@@ -59,11 +60,19 @@ describe("saving and names", () => {
     expect(names()).toEqual(["Writing"]);
     expect(emitted).toEqual(["workspaces-changed"]);
     set([{ id: "p1", tabs: [note("a", "d:2")], active: "a", size: 1 }]);
-    await N.saveWorkspace("writing");
+    await N.saveWorkspace("writing", { replace: true });
     const list = file as { name: string; state: { panes: { tabs: Tab[] }[] } }[];
     expect(list).toHaveLength(1);
     expect(list[0].name).toBe("writing");
     expect(list[0].state.panes[0].tabs[0].ref).toBe("d:2");
+  });
+
+  it("will not replace a workspace of that name unless told to", async () => {
+    await N.saveWorkspace("Writing");
+    await expect(N.saveWorkspace("WRITING")).rejects.toBeInstanceOf(N.WorkspaceExistsError);
+    expect(names()).toEqual(["Writing"]);
+    await N.saveWorkspace("WRITING", { replace: true });
+    expect(names()).toEqual(["WRITING"]);
   });
 
   it("refuses an empty or too long name", async () => {
@@ -108,6 +117,34 @@ describe("opening", () => {
     expect(order).toEqual(["flush"]);
     expect(seen[0]).toEqual(["flush"]);
     expect(refs()).toEqual([["d:1"]]);
+  });
+
+  it("asks again when a pop-out sent a dirty Word tab while the user was asked, and not for what was approved", async () => {
+    stored({ panes: [{ id: "q", tabs: [note("t")], active: "t" }], focused: "q" });
+    const docx: Tab = { id: "doc-1-w", kind: "file", file: { notebook: "nb", path: "a.docx" } };
+    duringFlush = () => useWorkspace.setState((s) => ({ panes: [{ ...s.panes[0], tabs: [docx] }], dirty: { [docx.id]: true } }));
+    const err = await N.openWorkspace("W", []).catch((e) => e);
+    expect(err).toBeInstanceOf(N.NeedsApproval);
+    expect(refs()).toEqual([["file"]]); // the layout stays
+    await N.openWorkspace("W", err.lost);
+    expect(refs()).toEqual([["d:1"]]);
+  });
+
+  it("runs one open at a time", async () => {
+    stored({ panes: [{ id: "q", tabs: [note("t")], active: "t" }], focused: "q" });
+    const first = N.openWorkspace("W");
+    await expect(N.openWorkspace("W")).rejects.toThrow(/already/);
+    await first;
+    await N.openWorkspace("W");
+  });
+
+  it("drops stored tabs that lack what their kind needs, and keeps the rest", async () => {
+    stored({ panes: [{ id: "q", tabs: [
+      { id: "a", kind: "file", file: {} }, { id: "b", kind: "file" }, { id: "c", kind: "note" }, { id: "d", kind: "file", file: { notebook: "nb" } },
+      { id: "e", kind: "file", file: { notebook: "nb", path: "ok.md" } }, note("f", "d:ok"),
+    ], active: "a" }], focused: "q" });
+    await N.openWorkspace("W");
+    expect(useWorkspace.getState().panes[0].tabs.map((t) => t.file?.path ?? t.ref)).toEqual(["ok.md", "d:ok"]);
   });
 
   it("does not switch when a draft could not be kept", async () => {

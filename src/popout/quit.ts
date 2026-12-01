@@ -55,9 +55,10 @@ export async function flushPopouts(): Promise<string[]> {
   return answers.flatMap((a) => (a.answered ? (a.reply ?? []).map((line) => `${line} (in ${windowName(a)})`) : [`${windowName(a)} did not answer, so its unsaved edits may not be kept as drafts`]));
 }
 
-/** The tabs the pop-outs would reopen (pages and notes), in window order. A window that does not answer adds none. */
-export async function popoutTabs(): Promise<Tab[]> {
-  const answers = await askWindows<Probe>("window-quit-probe", undefined, 1500, silentLabels);
+/** The tabs the pop-outs would reopen (pages and notes), in window order. A window that does not answer adds none. `except` names
+ *  windows not to ask: the quit path passes the ones that were silent, so a save asks every pop-out there is. */
+export async function popoutTabs(except: string[] = []): Promise<Tab[]> {
+  const answers = await askWindows<Probe>("window-quit-probe", undefined, 1500, except);
   return answers.flatMap((a) => a.reply?.tabs ?? []);
 }
 
@@ -73,7 +74,7 @@ export function foldTabs<P extends { id: string; tabs: Tab[] }>(panes: P[], focu
 /** Add the pages and notes the pop-outs show to this window's saved layout, behind the tabs already there, so they open again
  *  next time (a pop-out's own layout is not restored). Called as the app quits. */
 export async function appendPopoutTabs(): Promise<void> {
-  const tabs = await popoutTabs();
+  const tabs = await popoutTabs(silentLabels);
   if (!tabs.length) return;
   useWorkspace.setState((s) => {
     const panes = foldTabs(s.panes, s.focused, tabs);

@@ -3,9 +3,9 @@
 // never recreates a pop-out: a document a pop-out holds stays there and is left out.
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
-import { flushAllDrafts } from "../documents/store";
+import { flushWindowDrafts } from "../documents/flush";
 import { ownerOfTab } from "../lib/windows";
-import { foldTabs, popoutTabs } from "../popout/quit";
+import { foldTabs, popoutTabs, reopenable } from "../popout/quit";
 import { whenNothingMoves } from "../lib/transfer";
 import { MAX_PANES, cleanedLayout, savedLayout, showTab, unsavedBinaryFiles, useWorkspace, withFreshIds, type Pane, type Tab } from "./store";
 
@@ -66,12 +66,22 @@ function checkedName(name: string): string {
   return n;
 }
 
-/** Save the layout under `name`; a workspace of that name (case aside) is replaced and keeps its place in the list. */
-export async function saveWorkspace(name: string): Promise<void> {
+/** A save found a workspace of that name and was not told to replace it. */
+export class WorkspaceExistsError extends Error {
+  constructor(public workspace: string) { super(`A workspace named ${workspace} exists already.`); }
+}
+
+/** Save the layout under `name`. A workspace of that name (case aside) is replaced, keeping its place in the list, only with
+ *  `replace`; otherwise this throws `WorkspaceExistsError`. The check reads the list inside the serialized write. */
+export async function saveWorkspace(name: string, opts: { replace?: boolean } = {}): Promise<void> {
   const n = checkedName(name);
   const state = await snapshot();
   const item: Workspace = { name: n, saved: new Date().toISOString(), state };
-  await updateWorkspaces((list) => (list.some((w) => sameName(w.name, n)) ? list.map((w) => (sameName(w.name, n) ? item : w)) : [...list, item]));
+  await updateWorkspaces((list) => {
+    if (!list.some((w) => sameName(w.name, n))) return [...list, item];
+    if (!opts.replace) throw new WorkspaceExistsError(n);
+    return list.map((w) => (sameName(w.name, n) ? item : w));
+  });
 }
 
 export async function renameWorkspace(from: string, to: string): Promise<void> {
@@ -95,17 +105,44 @@ export function lostOnOpen(s: { panes: Pane[]; dirty: Record<string, boolean> })
   return lost;
 }
 
-/** Replace the layout with the workspace `name`. Returns how many tabs were left out because another window holds their document. */
-export async function openWorkspace(name: string): Promise<{ skipped: number }> {
+/** Opening needs the user to approve more than they did: something that would be lost appeared since they were asked. */
+export class NeedsApproval extends Error {
+  constructor(public lost: string[]) { super("Opening this workspace would lose more than you were told."); }
+}
+
+let opening = false;
+
+/** Replace the layout with the workspace `name`. `approved` is what the user agreed to lose (lines of `lostOnOpen`); what would be
+ *  lost is read again after the drafts are written, and anything not approved throws `NeedsApproval` with the new list. One
+ *  open runs at a time. Returns how many tabs were left out because another window holds their document. */
+export async function openWorkspace(name: string, approved: string[] = []): Promise<{ skipped: number }> {
+  if (opening) throw new Error("A workspace is being opened already.");
+  opening = true;
+  try { return await open(name, approved); } finally { opening = false; }
+}
+
+/** Whether a stored tab has what its kind needs to be drawn: a page has a notebook and a path, a note has a ref. */
+const usable = (t: unknown): t is Tab => {
+  if (!t || typeof t !== "object") return false;
+  const o = t as Partial<Tab>;
+  if (typeof o.id !== "string" || !reopenable(o as Tab)) return false;
+  if (o.kind === "note") return typeof o.ref === "string" && !!o.ref;
+  return !!o.file && typeof o.file.notebook === "string" && typeof o.file.path === "string";
+};
+
+async function open(name: string, approved: string[]): Promise<{ skipped: number }> {
   const found = (await getWorkspaces()).find((w) => sameName(w.name, name));
   if (!found) throw new Error(`There is no workspace named ${name}.`);
-  // Unsaved text goes to drafts first: the documents the new layout does not show are released.
-  const unkept = await flushAllDrafts();
+  // Unsaved text goes to drafts first (pages, Memory notes and new notes): the documents the new layout does not show are released.
+  const unkept = await flushWindowDrafts();
   if (unkept.length) throw new Error(`Hivemind did not switch, because these edits could not be kept as drafts: ${unkept.join("; ")}`);
+  // A pop-out may have sent a tab here while the user was asked.
+  const lost = lostOnOpen(useWorkspace.getState());
+  if (lost.some((l) => !approved.includes(l))) throw new NeedsApproval(lost);
   const state = found.state as Partial<Saved>;
   const sane = (Array.isArray(state.panes) ? state.panes : [])
     .filter((p): p is Pane => !!p && typeof p === "object" && typeof p.id === "string" && Array.isArray(p.tabs))
-    .map((p) => ({ ...p, tabs: p.tabs.filter((t): t is Tab => !!t && typeof t === "object" && typeof t.id === "string" && typeof t.kind === "string") }));
+    .map((p) => ({ ...p, tabs: p.tabs.filter(usable) }));
   const cleaned = cleanedLayout({ ...state, panes: sane });
   let skipped = 0;
   const kept = (cleaned.panes ?? []).map((p) => {
