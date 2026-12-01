@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, ChevronDown, ChevronRight, Ellipsis, File, FileText, Folder, FolderPlus, GitBranch, Image as ImageIcon, Inbox, LayoutPanelTop, Plus, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { clean, sameBookmark, useTreeReveal, type Bookmark } from "../../lib/bookmarks";
+import { useLevelsEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { fileManager } from "../../lib/platform";
 import { treeQuery } from "../../documents/io";
@@ -86,7 +87,8 @@ export function useRowDrag(root: string, onDrop: (from: string, target: Node | n
   };
 }
 
-/** How far agents reach, when it is not the default (searchable): shown beside the notebook's name. */
+/** How far agents reach, when it is not the default (searchable): shown beside the notebook's name. Private covers the private
+ *  flag and, with one level per folder (`docs.folder_policy` 4), the level private, which `stricter` gives with the flag set. */
 function reachLabel(reach: { visibility?: Visibility; private?: boolean }) {
   if (reach.private) return "Private";
   return reach.visibility && reach.visibility !== "searchable" ? REACH_TEXT[reach.visibility].label : null;
@@ -101,7 +103,8 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
   const client = useQueryClient();
   const tree = useQuery(treeQuery(notebook.id));
   const meta = useQuery(metaQuery(notebook.id));
-  const reach = reachLabel(stricter(notebook, (meta.data ?? {}) as Parameters<typeof stricter>[1]));
+  const levels = useLevelsEnabled();
+  const reach = reachLabel(stricter(notebook, (meta.data ?? {}) as Parameters<typeof stricter>[1], levels));
   const [open, setOpen] = useState(() => loadOpen(notebook.id));
   const [collapsed, setCollapsed] = useState(false);
   const [renaming, setRenaming] = useState<{ path: string; value: string } | null>(null);

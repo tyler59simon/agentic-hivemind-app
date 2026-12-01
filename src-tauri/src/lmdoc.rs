@@ -163,7 +163,8 @@ mod tests {
     /// folder notebook registered with `doc folder set`, a page read by its file path, an agent's proposal accepted, a merge
     /// sent small and through a staging file (`--edited`), a query view saved through `--spec-file`, the removed commands refused,
     /// and the stale-bridge check. What a newer Living Memory added is checked only when `version` reports it (DOCF-1): `folder_id`
-    /// with `docs.version` 2, `--title` and the domain found from `--cwd` with `docs.folder_policy` 3, a `.txt` page and a
+    /// with `docs.version` 2, `--title` and the domain found from `--cwd` with `docs.folder_policy` 3, the level `private` and
+    /// opening a private folder with `--no-private` and `--visibility` together with `docs.folder_policy` 4, a `.txt` page and a
     /// read-only binary file with `docs.files` 1, and a Word document's text with `docs.extract.docx`. Runs only when
     /// HIVEMIND_TEST_LM_SCRIPT points at a living_memory.py of Living Memory api 4 or later (optionally HIVEMIND_TEST_PYTHON),
     /// always in a new store under the temporary folder (`--root`), never the user's.
@@ -204,6 +205,7 @@ mod tests {
         assert!(commands.iter().any(|c| c == "doc") && !commands.iter().any(|c| c == "domain"), "{commands:?}");
         let level = |key: &str| docs[key].as_i64().unwrap_or(0);
         let (folder_ids, any_file, registry_only) = (level("version") >= 2, level("files") >= 1, level("folder_policy") >= 3);
+        let levels = level("folder_policy") >= 4;
 
         // The registry and a read by file path, which is what Hivemind uses for a folder it has no notebook for.
         ok(bridge.call(&argv(&["bind", "demo", project.to_str().unwrap()]), None).unwrap());
@@ -224,10 +226,35 @@ mod tests {
             let inner = project.join("notes");
             std::fs::create_dir_all(&inner).unwrap();
             let inner = inner.display().to_string();
-            let found = ok(bridge.call(&argv(&["doc", "folder", "set", "--private", &format!("--cwd={inner}"), "--", &inner]), None).unwrap());
-            assert_eq!((found["folder"]["domain"].as_str(), found["folder"]["private"].as_bool()), (Some("demo"), Some(true)), "{found}");
-            let kept = ok(bridge.call(&argv(&["doc", "folder", "set", &format!("--cwd={inner}"), "--", &inner]), None).unwrap());
-            assert_eq!(kept["folder"]["private"], true, "set again without --private keeps it private");
+            // With `docs.folder_policy` 4 (PRIV-1) private is a level, set with `--visibility private`, and the reply's `level` is the
+            // contract. The old fields (`visibility: hidden`, `private`) are promised for one release only, so they are checked
+            // only while Living Memory still sends them.
+            let cwd = format!("--cwd={inner}");
+            let set = |flags: &[&str]| ok(bridge.call(&argv(&[&["doc", "folder", "set"][..], flags, &[cwd.as_str(), "--", inner.as_str()][..]].concat()), None).unwrap());
+            let level_is = |reply: &Value, level: &str| {
+                let folder = &reply["folder"];
+                if !levels {
+                    return folder["private"].as_bool() == Some(level == "private");
+                }
+                let old_private = folder.get("private").is_none_or(|p| p.as_bool() == Some(level == "private"));
+                let old_visibility = folder.get("visibility").is_none_or(|v| v.as_str() == Some(if level == "private" { "hidden" } else { level }));
+                folder["level"].as_str() == Some(level) && old_private && old_visibility
+            };
+            let found = set(if levels { &["--visibility", "private"][..] } else { &["--private"][..] });
+            assert!(found["folder"]["domain"] == "demo" && level_is(&found, "private"), "{found}");
+            let kept = set(&[]);
+            assert!(level_is(&kept, "private"), "set again without a level keeps it private: {kept}");
+            if levels {
+                // A private folder opens only with both flags; either alone leaves it private, which Hivemind relies on when the user
+                // picks a level in a dialog that showed the folder open (only `--visibility`).
+                for alone in [&["--no-private"][..], &["--visibility", "searchable"][..]] {
+                    let still = set(alone);
+                    assert!(level_is(&still, "private") && still["changed"] == false, "{alone:?}: {still}");
+                    assert!(still["note"].as_str().is_some_and(|n| n.starts_with("still private")), "{still}");
+                }
+                let opened = set(&["--no-private", "--visibility", "searchable"]);
+                assert!(level_is(&opened, "searchable") && opened["changed"] == true, "{opened}");
+            }
             ok(bridge.call(&argv(&["doc", "folder", "unset", "--forget", "--", &inner]), None).unwrap());
             let outside = base.join("loose");
             std::fs::create_dir_all(&outside).unwrap();

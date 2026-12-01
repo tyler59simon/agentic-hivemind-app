@@ -1,7 +1,7 @@
 // Typed wrappers over the Living Memory CLI, reached through the Rust bridge (`serve --stdio`).
 // Reads run as the viewer actor: read-only, and they leave no usage-diary events.
 import { invoke } from "@tauri-apps/api/core";
-import { documentFoldersEnabled, registryOnlyPolicy } from "./connection";
+import { documentFoldersEnabled, levelsEnabled, registryOnlyPolicy } from "./connection";
 import { logLmFailure } from "./log";
 
 /** Living Memory's own note types. A store can define more (`types`), so a note's type is any string. */
@@ -93,7 +93,10 @@ export interface Capabilities {
   /** Document folder pages (Hivemind's folder notebooks): `doc read --file` and `doc propose --file`, and the proposals Living
    *  Memory stages for them. `version` 2 (DOCF-1): JSON names a folder `folder_id` (a `df-` id; was `notebook`, an `nb-` id) and
    *  `proposals list` takes `--folder-id`. `folder_policy` 3: the registry alone decides a folder's reach (Living Memory no
-   *  longer reads `.hivemind/notebook.json`) and `doc folder set` takes `--title`. */
+   *  longer reads `.hivemind/notebook.json`) and `doc folder set` takes `--title`. `folder_policy` 4 (PRIV-1): a folder has one
+   *  level, `private`, `searchable` or `injectable` (`--visibility`); private merges the old `hidden` level and the private flag,
+   *  a private folder opens only with both `--no-private` and `--visibility searchable|injectable`, and the reply's `folder`
+   *  gives the level in `level` (its `visibility` and `private` keep the old words for one release). */
   docs?: { version: number; max_page_bytes: number; folder_policy?: boolean | number; accept_edited?: boolean;
     /** 1: `doc read --file` and `doc propose --file` for folder notebook pages, and folder proposals in `proposals`. */
     folder_proposals?: number;
@@ -626,7 +629,9 @@ export const agentWikiModel = (domain: string, project?: string) =>
 // Folder notebook pages through Living Memory (NS-2A, NS-2B, CON-9): staged page edits, one page read by its file path, and the
 // folder registry. Hivemind sees private folder notebooks (`--include-private`, its bridge only). Reads run as the viewer;
 // writes as the main actor. Notebooks that kept their pages inside the store were retired by CON-18 (2026-11-24).
-export type Visibility = "hidden" | "searchable" | "injectable";
+/** How far agents reach into a folder. `private` is a level from `docs.folder_policy` 4 on; `hidden` (with the separate private
+ *  flag) is how an older Living Memory, an older Hivemind's registry copy and older sidecars say it. */
+export type Visibility = "private" | "hidden" | "searchable" | "injectable";
 /** What a `doc` write returns: the operation and, for a page write, the new revision. */
 export interface DocReceipt { operation_id: string; revision?: string; path?: string; summary?: Record<string, unknown> }
 /** How Living Memory reads a document folder file (`docs.files` 1): text it can stage edits to, or a file agents only read. */
@@ -701,14 +706,43 @@ export const docReject = (id: string, reason?: string) => run<DocReceipt>(propos
  *  is searchable (Codex review of 32fee20, P1). `title` is the name agents see; it is sent only to a Living Memory with
  *  `docs.folder_policy` 3 (an older one has no `--title`). A null `domain` lets Living Memory pick the domain whose bound
  *  folder holds `path` (`--cwd`); it refuses with `unbound_project` when none does (`isUnboundFolder`), which is not logged.
- *  `at`: the bridge generation the caller began in, so Rust refuses the write after a switch to another store. */
+ *  `at`: the bridge generation the caller began in, so Rust refuses the write after a switch to another store. The reply's
+ *  folder has its level in `visibility` and `private` (`heldLevel`). */
 export const docFolderSet = (path: string, domain: string | null, change: { visibility?: Visibility; private?: boolean; title?: string } = {}, at?: number) =>
   run<unknown>(doc(["folder", "set"], [path], [
     ...(domain === null ? [`--cwd=${path}`] : ["--domain", domain]),
-    ...(change.visibility ? ["--visibility", change.visibility] : []),
-    ...(change.private === undefined ? [] : [change.private ? "--private" : "--no-private"]),
+    ...reachFlags(change),
     ...(change.title !== undefined && registryOnlyPolicy() ? [`--title=${change.title}`] : []),
-  ], { priv: false }), undefined, at, (e) => domain === null && isUnboundFolder(e));
+  ], { priv: false }), undefined, at, (e) => domain === null && isUnboundFolder(e)).then(heldLevel);
+/** What Living Memory holds for a folder after `doc folder set`. With `docs.folder_policy` 4, `visibility` is the folder's level
+ *  and `private` says whether that level is private. */
+export interface FolderHeld { domain?: string; visibility?: Visibility; private?: boolean; title?: string }
+/** `doc folder set`'s reply; `changed` and `note` come with `docs.folder_policy` 4. */
+export interface FolderSetReply { folder?: FolderHeld; changed?: boolean; note?: string }
+/** The reach flags of a `doc folder set`. With `docs.folder_policy` 4 a change names one level: `--visibility private` when it
+ *  says private in any form (hidden, the private flag, a value Living Memory does not know), else `--visibility
+ *  searchable|injectable`, with `--no-private` only when the change also says `private: false`: the user opened a folder they
+ *  saw as private. Living Memory opens a private folder only when it gets both, so a level picked in a dialog that showed the
+ *  folder open never undoes a privacy decision made since (NS-2C P3); Living Memory keeps it private and says so. Before 4,
+ *  visibility and the private flag go as given. */
+function reachFlags(change: { visibility?: Visibility; private?: boolean }): string[] {
+  const v = change.visibility;
+  if (!levelsEnabled()) return [...(v ? ["--visibility", v] : []), ...(change.private === undefined ? [] : [change.private ? "--private" : "--no-private"])];
+  const shut = change.private || (v !== undefined && v !== "searchable" && v !== "injectable");
+  return shut ? ["--visibility", "private"] : v ? [...(change.private === false ? ["--no-private"] : []), "--visibility", v] : [];
+}
+/** The reply with the folder's level in `visibility` and `private`: from `level` when Living Memory sends it (`docs.folder_policy`
+ *  4), else at 4 from the old fields it keeps for one release (`private: true` with `visibility: hidden` for a private folder).
+ *  A level Hivemind does not know counts as private. Before 4 the reply is kept as it is. */
+function heldLevel(reply: unknown): FolderSetReply {
+  const out = (reply ?? {}) as FolderSetReply;
+  const folder = out.folder as (FolderHeld & { level?: unknown }) | undefined;
+  if (!folder) return out;
+  const level = typeof folder.level === "string" ? folder.level : levelsEnabled() ? (folder.private ? "private" : folder.visibility) : undefined;
+  if (level === undefined) return out;
+  const open = level === "searchable" || level === "injectable";
+  return { ...out, folder: { ...folder, visibility: open ? level : "private", private: !open } };
+}
 /** Living Memory found no bound domain for the folder of a `doc folder set` without `--domain`. */
 export const isUnboundFolder = (e: unknown) => e instanceof LmError && /^unbound_project\b/.test(e.message);
 /** Living Memory forgets a folder notebook; a hidden or private one stays out of reach. */

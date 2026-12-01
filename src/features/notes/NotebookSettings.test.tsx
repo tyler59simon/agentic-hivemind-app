@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { invoke } from "@tauri-apps/api/core";
+import { useConnection } from "../../lib/connection";
+import { setTransport, type Invoke } from "../../lib/lm";
 import type { VaultInfo } from "../../lib/notebooks";
+import { useToasts } from "../../ui/toast";
 import { NotebookSettings, ReachFields } from "./NotebookSettings";
 
 let vault: VaultInfo | null = null;
@@ -35,6 +39,77 @@ describe("agent reach in notebook settings", () => {
     const box = el.querySelector<HTMLInputElement>("input[type=checkbox]")!;
     await act(async () => box.click());
     expect(changes).toEqual([{ visibility: "hidden" }, { private: true }]);
+  });
+
+  it("PRIV-1: with one level per folder there are three levels, Private first, and no Private checkbox", async () => {
+    const changes: unknown[] = [];
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(<ReachFields levels value={{ visibility: "private", private: true }} onChange={(c) => changes.push(c)} />));
+    const radios = [...el.querySelectorAll<HTMLInputElement>("input[type=radio]")];
+    expect(radios.map((r) => r.parentElement!.querySelector("b")!.textContent)).toEqual(["Private.", "Searchable.", "Injectable."]);
+    expect(radios.map((r) => r.checked)).toEqual([true, false, false]);
+    expect(el.querySelector("input[type=checkbox]")).toBeNull();
+    expect(el.textContent).toContain("Agents cannot read, search or receive the folder's files (best effort).");
+    expect(el.textContent).not.toContain("Hidden");
+    await act(async () => radios[2].click());
+    expect(changes).toEqual([{ visibility: "injectable" }]);
+  });
+
+  it("PRIV-1: opening a private notebook sends --no-private with the level, in one doc folder set", async () => {
+    const argvs: string[][] = [];
+    setTransport(async (_cmd, a) => {
+      const argv = a.argv as string[];
+      argvs.push(argv);
+      return { exit_code: 0, result: argv[0] === "domains" ? { domains: [] } : { folder: { domain: "demo", level: "searchable" } }, error: null };
+    });
+    useConnection.setState({ commands: ["doc"], capabilities: { docs: { version: 2, max_page_bytes: 1, folder_policy: 4 } } });
+    try {
+      root = createRoot(document.body.appendChild(document.createElement("div")));
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const notebook = { id: "nb-1", path: "C:\\Wiki", title: "Wiki", added: "", domain: "demo", visibility: "private" as const, private: true };
+      await act(async () => root!.render(<QueryClientProvider client={client}><NotebookSettings notebook={notebook} onClose={() => {}} /></QueryClientProvider>));
+      const radios = [...document.querySelectorAll<HTMLInputElement>("input[name=reach]")];
+      expect(radios.map((r) => r.checked)).toEqual([true, false, false]);
+      expect(document.querySelector(".reach input[type=checkbox]")).toBeNull();
+      await act(async () => radios[1].click());
+      const save = [...document.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+      await act(async () => { save.click(); await new Promise((r) => setTimeout(r, 20)); });
+      expect(argvs.filter((a) => a[0] === "doc")).toEqual([["doc", "folder", "set", "--domain", "demo", "--no-private", "--visibility", "searchable", "--", "C:\\Wiki"]]);
+    } finally {
+      setTransport(invoke as Invoke);
+      useConnection.setState({ commands: [], capabilities: undefined });
+    }
+  });
+
+  it("Codex review of stage D, P1: a level picked while the dialog showed the notebook open never reopens one made private since, and says it stayed private", async () => {
+    const argvs: string[][] = [];
+    setTransport(async (_cmd, a) => {
+      const argv = a.argv as string[];
+      argvs.push(argv);
+      // Living Memory made the folder private after the dialog opened; without --no-private it keeps it private.
+      const held = { folder: { domain: "demo", level: "private", visibility: "hidden", private: true }, changed: false, note: "still private" };
+      return { exit_code: 0, result: argv[0] === "domains" ? { domains: [] } : held, error: null };
+    });
+    useConnection.setState({ commands: ["doc"], capabilities: { docs: { version: 2, max_page_bytes: 1, folder_policy: 4 } } });
+    useToasts.setState({ items: [] });
+    try {
+      root = createRoot(document.body.appendChild(document.createElement("div")));
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const notebook = { id: "nb-1", path: "C:\\Wiki", title: "Wiki", added: "", domain: "demo", visibility: "searchable" as const, private: false };
+      await act(async () => root!.render(<QueryClientProvider client={client}><NotebookSettings notebook={notebook} onClose={() => {}} /></QueryClientProvider>));
+      const radios = [...document.querySelectorAll<HTMLInputElement>("input[name=reach]")];
+      expect(radios.map((r) => r.checked)).toEqual([false, true, false]);
+      await act(async () => radios[2].click());
+      const save = [...document.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+      await act(async () => { save.click(); await new Promise((r) => setTimeout(r, 20)); });
+      expect(argvs.filter((a) => a[0] === "doc")).toEqual([["doc", "folder", "set", "--domain", "demo", "--visibility", "injectable", "--", "C:\\Wiki"]]);
+      expect(useToasts.getState().items.map((t) => [t.kind, t.text])).toEqual([["warn", expect.stringContaining("Wiki stayed private")]]);
+    } finally {
+      setTransport(invoke as Invoke);
+      useConnection.setState({ commands: [], capabilities: undefined });
+    }
   });
 });
 

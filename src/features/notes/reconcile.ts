@@ -7,7 +7,7 @@
 // (reach.ts) are what loosen it.
 import type { QueryClient } from "@tanstack/react-query";
 import { registryOnlyPolicy } from "../../lib/connection";
-import { bridgeGeneration, docFolderSet, isUnboundFolder, type Visibility } from "../../lib/lm";
+import { bridgeGeneration, docFolderSet, isUnboundFolder } from "../../lib/lm";
 import { listNotebooks, sidecarReach, type Notebook, type SidecarReach } from "../../lib/notebooks";
 import { recordReach, sidecarRestriction, withFolderLock } from "./reachRules";
 
@@ -15,12 +15,13 @@ import { recordReach, sidecarRestriction, withFolderLock } from "./reachRules";
 const TITLE_MAX = 200;
 
 /** The `doc folder set` call for one notebook. `domain` null lets Living Memory pick the bound domain that holds the folder. */
-export interface ReconcileCall { domain: string | null; change: { visibility?: "hidden"; private?: true; title?: string } }
+export interface ReconcileCall { domain: string | null; change: { visibility?: "hidden" | "private"; private?: true; title?: string } }
 
 /** What Living Memory's registry must hold for a notebook, or null when the reconcile leaves it alone. `--private` only when
  *  the sidecar is private, `--visibility hidden` only when it is hidden, holds a visibility Living Memory does not know, or
- *  cannot be read; never a looser flag. A notebook Hivemind has not registered (no recorded domain) is reconciled only when its
- *  sidecar restricts something; a registered one also gets its title. */
+ *  cannot be read; never a looser flag. With one level per folder (`docs.folder_policy` 4) any of those is `--visibility
+ *  private`. A notebook Hivemind has not registered (no recorded domain) is reconciled only when its sidecar restricts
+ *  something; a registered one also gets its title. */
 export function reconcileCall(nb: Pick<Notebook, "title" | "domain">, sidecar: Partial<SidecarReach> | null): ReconcileCall | null {
   const change: ReconcileCall["change"] = sidecarRestriction(sidecar);
   if (!nb.domain && !change.visibility && !change.private) return null;
@@ -54,12 +55,13 @@ export async function reconcileNotebooks(ids?: string[]): Promise<boolean> {
 async function reconcileOne(nb: Notebook, at: number | undefined): Promise<boolean> {
   const call = reconcileCall(nb, await sidecarReach(nb.id));
   if (!call) return false;
-  const reply = await docFolderSet(nb.path, call.domain, call.change, at) as { folder?: { domain?: string; visibility?: Visibility; private?: boolean } };
+  const reply = await docFolderSet(nb.path, call.domain, call.change, at);
   const held = reply?.folder;
   if (!held?.domain) return false;
   // What Living Memory now holds, as registerFolder records it: Notebook settings then treat the notebook as registered, and
   // removing it forgets the folder in Living Memory too (Codex review of f63129e, P2).
-  await recordReach(nb.id, { domain: held.domain, visibility: held.visibility ?? call.change.visibility ?? "searchable", private: !!(held.private ?? call.change.private) });
+  const visibility = held.visibility ?? call.change.visibility ?? "searchable";
+  await recordReach(nb.id, { domain: held.domain, visibility, private: !!(held.private ?? (call.change.private || visibility === "private")) });
   return true;
 }
 

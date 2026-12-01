@@ -2,7 +2,7 @@
 // sidecar travels with the folder, and Hivemind's registry keeps a copy for its own AI features (NS-8). A change goes
 // to Living Memory first, then to the sidecar when it can be written, then to the copy.
 import type { QueryClient } from "@tanstack/react-query";
-import { folderPolicyEnabled } from "../../lib/connection";
+import { folderPolicyEnabled, levelsEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { docFolderSet, docFolderUnset, domains, type DocProposalRow, type DomainInfo, type Visibility } from "../../lib/lm";
 import { metaQuery, setNotebookMeta, sidecarReach, type Notebook } from "../../lib/notebooks";
@@ -11,7 +11,8 @@ import { scheduleReconcile } from "./reconcile";
 import { useApp } from "../../store";
 import { toast } from "../../ui/toast";
 
-/** What Living Memory keeps for a folder notebook (`doc folder set` replies with it). */
+/** What Living Memory keeps for a folder notebook (`doc folder set` replies with it). With `docs.folder_policy` 4 `visibility` is
+ *  the folder's one level (private, searchable or injectable) and `private` says whether it is private. */
 export interface FolderPolicy { domain: string; visibility: Visibility; private: boolean }
 
 const norm = (p: string) => p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
@@ -40,7 +41,8 @@ export function notebookForFolder<T extends { path: string }>(notebooks: T[], fo
 export const agentEdits = (rows: DocProposalRow[], notebook: { path: string }) =>
   rows.filter((r) => r.status === "pending" && !r.orphaned && notebookForFolder([notebook], r.folder)).length;
 
-/** What the user changed in a folder notebook's reach; a field left out keeps what Living Memory holds. */
+/** What the user changed in a folder notebook's reach; a field left out keeps what Living Memory holds. With
+ *  `docs.folder_policy` 4 the user picks one level, which goes in `visibility`. */
 export interface ReachChange { visibility?: Visibility; private?: boolean }
 
 /** Set how far agents reach into a folder notebook: only the fields in `change` (Codex review of 32fee20, P3), so a
@@ -52,18 +54,21 @@ export function setFolderReach(nb: Notebook, domain: string, change: ReachChange
 /** `setFolderReach` inside the folder's lock. `restrict` is sent to Living Memory too, but only `change` (what the user changed)
  *  is written to the sidecar, and a field of `change` wins over `restrict`. */
 async function applyReach(nb: Notebook, domain: string, change: ReachChange, restrict: ReachChange = {}): Promise<FolderPolicy> {
-  const reply = await docFolderSet(nb.path, domain, { ...restrict, ...change }) as { folder?: Partial<FolderPolicy> };
-  const policy: FolderPolicy = {
-    domain: reply.folder?.domain ?? domain,
+  const levels = levelsEnabled();
+  const reply = await docFolderSet(nb.path, domain, { ...restrict, ...change });
+  const held = {
     visibility: reply.folder?.visibility ?? change.visibility ?? restrict.visibility ?? "searchable",
     private: reply.folder?.private ?? !!(change.private ?? restrict.private),
   };
+  const policy: FolderPolicy = { domain: reply.folder?.domain ?? domain, ...(levels ? stricter(held, {}, true) : held) };
   // The sidecar is a second opinion (Living Memory before docs.folder_policy 3 reads it; from 3, reconcile.ts copies it into
   // the registry), so it gets only what the user changed: a stricter value it holds is never written over with a looser one
-  // (P1). A folder Hivemind cannot write keeps it in app data.
+  // (P1). With one level (docs.folder_policy 4) a change of level writes both fields, so a private flag left from before
+  // cannot keep an opened folder private, and an older Hivemind reads `private` as the private flag. A folder Hivemind cannot
+  // write keeps it in app data.
   const sidecar: { visibility?: Visibility; private?: boolean } = {};
   if (change.visibility !== undefined) sidecar.visibility = policy.visibility;
-  if (change.private !== undefined) sidecar.private = policy.private;
+  if (change.private !== undefined || (levels && change.visibility !== undefined)) sidecar.private = policy.private;
   if (Object.keys(sidecar).length) await setNotebookMeta(nb.id, sidecar).catch(() => {});
   await recordReach(nb.id, policy);
   return policy;
@@ -103,21 +108,26 @@ export async function announceAdded(client: QueryClient, nb: Notebook) {
 /** Living Memory forgets a folder notebook that was removed from Hivemind; a hidden or private one stays out of reach. */
 export const forgetFolder = (nb: Notebook) => withFolderLock(nb.path, () => docFolderUnset(nb.path));
 
-/** The stricter of two policies: private, then hidden, then searchable, then injectable (Living Memory's order). */
-export function stricter(a: { visibility?: Visibility; private?: boolean }, b: { visibility?: Visibility; private?: boolean }) {
-  const rank: Record<Visibility, number> = { hidden: 0, searchable: 1, injectable: 2 };
+/** The stricter of two policies: private, then hidden, then searchable, then injectable (Living Memory's order). With one level
+ *  per folder (`levels`, `docs.folder_policy` 4) hidden and the private flag are both the level private, so the result is
+ *  `private` with `private: true`, or searchable or injectable with `private: false`. */
+export function stricter(a: { visibility?: Visibility; private?: boolean }, b: { visibility?: Visibility; private?: boolean }, levels = levelsEnabled()) {
+  const rank: Partial<Record<Visibility, number>> = { hidden: 0, searchable: 1, injectable: 2 };
   // A side without a value has no say (searchable when neither has one); a value Living Memory does not know counts
-  // as hidden, as an unreadable sidecar does.
+  // as hidden, as an unreadable sidecar does, and so does `private` written at docs.folder_policy 4.
   const known = (v: Visibility): Visibility => (v in rank ? v : "hidden");
   const pick = (x?: Visibility, y?: Visibility): Visibility => {
     if (x === undefined || y === undefined) return known(x ?? y ?? "searchable");
     const xs = known(x), ys = known(y);
-    return rank[xs] <= rank[ys] ? xs : ys;
+    return rank[xs]! <= rank[ys]! ? xs : ys;
   };
-  return { visibility: pick(a.visibility, b.visibility), private: !!a.private || !!b.private };
+  const visibility = pick(a.visibility, b.visibility), priv = !!a.private || !!b.private;
+  if (!levels) return { visibility, private: priv };
+  return visibility === "hidden" || priv ? { visibility: "private" as Visibility, private: true } : { visibility, private: false };
 }
 
 export const REACH_TEXT: Record<Visibility, { label: string; text: string }> = {
+  private: { label: "Private", text: "Agents cannot read, search or receive the folder's files (best effort). Example: a journal you keep for yourself." },
   hidden: { label: "Hidden", text: "Agents never find these pages. Example: a journal you keep for yourself." },
   searchable: { label: "Searchable", text: "Agents find these pages when they search memory (alm search, ask). Example: design notes they may look up." },
   injectable: { label: "Injectable", text: "Living Memory also offers short labelled excerpts to agents' prompts. Example: team conventions they should always follow." },

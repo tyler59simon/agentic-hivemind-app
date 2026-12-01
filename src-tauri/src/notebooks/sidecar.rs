@@ -86,6 +86,19 @@ pub fn unreadable(root: &Path, fallback: &Path) -> bool {
     !matches!(counted_fallback((path.as_deref(), bytes.as_deref()), fallback), Some((_, true)))
 }
 
+/// The notebook's own agent reach, for Living Memory's registry: `visibility` and `private` as the settings hold them (null when
+/// absent), and `unreadable` (see `unreadable`). Passed on as written, never judged here: the webview's `sidecarRestriction`
+/// reads `hidden`, an unknown value, the private flag and `unreadable` as private, and `private` (written once Living Memory
+/// has the level, PRIV-1) too.
+pub fn reach(root: &Path, fallback: &Path) -> Value {
+    let meta = read(root, fallback);
+    serde_json::json!({
+        "visibility": meta.get("visibility").cloned().unwrap_or(Value::Null),
+        "private": meta.get("private").cloned().unwrap_or(Value::Null),
+        "unreadable": unreadable(root, fallback),
+    })
+}
+
 /// The settings of the notebook at `root`; `fallback` is its app-data copy (see `current`). An unreadable file reads
 /// as empty.
 pub fn read(root: &Path, fallback: &Path) -> Value {
@@ -185,6 +198,26 @@ mod tests {
         let record = json!({ "private": true, BASE_KEY: sha_of(Some(b"{not json")) });
         std::fs::write(&fallback, serde_json::to_vec(&record).unwrap()).unwrap();
         assert!(!unreadable(&root, &fallback));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// PRIV-1: the reach fields an older Hivemind wrote (`hidden`, the private flag) and the level `private` come through as
+    /// written, for the webview to read as private; nothing there gives nulls.
+    #[test]
+    fn the_reach_fields_come_through_as_written() {
+        let root = scratch();
+        let fallback = root.join("app").join("nb-1.json");
+        assert_eq!(reach(&root, &fallback), json!({ "visibility": null, "private": null, "unreadable": false }));
+        std::fs::create_dir_all(root.join(".hivemind")).unwrap();
+        for (written, seen) in [
+            (r#"{"visibility": "hidden", "private": true}"#, json!({ "visibility": "hidden", "private": true, "unreadable": false })),
+            (r#"{"visibility": "private", "private": true}"#, json!({ "visibility": "private", "private": true, "unreadable": false })),
+            (r#"{"visibility": "searchable", "private": false, "inbox": "Inbox.md"}"#, json!({ "visibility": "searchable", "private": false, "unreadable": false })),
+            ("{not json", json!({ "visibility": null, "private": null, "unreadable": true })),
+        ] {
+            std::fs::write(root.join(REL), written).unwrap();
+            assert_eq!(reach(&root, &fallback), seen, "{written}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

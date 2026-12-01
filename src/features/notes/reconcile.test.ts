@@ -102,6 +102,17 @@ describe("the flags a notebook asks of the registry", () => {
     expect(reconcileCall(fresh, { private: true })?.domain).toBeNull();
   });
 
+  it("PRIV-1: with one level per folder, the old hidden and private fields and the level private all ask for private", () => {
+    for (const side of [{ visibility: "hidden" }, { private: true }, { visibility: "hidden", private: true }, { visibility: "private" }, { visibility: "public" }, { unreadable: true }]) {
+      expect(sidecarRestriction(side, true)).toEqual({ visibility: "private" });
+    }
+    expect(sidecarRestriction({ visibility: "private" }, false)).toEqual({ visibility: "hidden" });
+    for (const side of [{}, { visibility: "searchable" }, { visibility: "injectable", private: false }]) expect(sidecarRestriction(side, true)).toEqual({});
+    connect(docs(4));
+    expect(reconcileCall(fresh, { visibility: "hidden", private: true })?.change).toEqual({ visibility: "private", title: "Wiki" });
+    expect(reconcileCall(registered, { visibility: "injectable" })?.change).toEqual({ title: "Wiki" });
+  });
+
   it("send the title only when there is one Living Memory accepts", () => {
     expect(reconcileCall({ title: "  ", domain: "d" }, {})?.change).toEqual({});
     expect(reconcileCall({ title: "x".repeat(201), domain: "d" }, {})?.change).toEqual({});
@@ -119,6 +130,45 @@ describe("doc folder set", () => {
       ["doc", "folder", "set", "--cwd=C:/Wiki", "--private", "--", "C:/Wiki"],
       ["doc", "folder", "set", "--domain", "demo", "--visibility", "hidden", "--title=-Team", "--", "C:/Wiki"],
     ]);
+  });
+
+  it("PRIV-1: names one level with folder_policy 4, and sends --no-private with the level only when the change opens a private folder", async () => {
+    const seen = memory();
+    connect(docs(4));
+    await docFolderSet("C:/Wiki", "demo", { visibility: "private" });
+    await docFolderSet("C:/Wiki", null, { private: true, title: "Team" });
+    await docFolderSet("C:/Wiki", "demo", { visibility: "searchable" });
+    await docFolderSet("C:/Wiki", "demo", { visibility: "injectable", private: false });
+    await docFolderSet("C:/Wiki", "demo", { private: false });
+    await docFolderSet("C:/Wiki", "demo", {});
+    expect([...seen]).toEqual([
+      ["doc", "folder", "set", "--domain", "demo", "--visibility", "private", "--", "C:/Wiki"],
+      ["doc", "folder", "set", "--cwd=C:/Wiki", "--visibility", "private", "--title=Team", "--", "C:/Wiki"],
+      ["doc", "folder", "set", "--domain", "demo", "--visibility", "searchable", "--", "C:/Wiki"],
+      ["doc", "folder", "set", "--domain", "demo", "--no-private", "--visibility", "injectable", "--", "C:/Wiki"],
+      ["doc", "folder", "set", "--domain", "demo", "--", "C:/Wiki"],
+      ["doc", "folder", "set", "--domain", "demo", "--", "C:/Wiki"],
+    ]);
+  });
+
+  it("PRIV-1: the reply's level is read with folder_policy 4, and the reply is as it was before", async () => {
+    setTransport(async () => ({ exit_code: 0, result: { folder: { domain: "demo", level: "private", visibility: "hidden", private: true }, changed: false, note: "still private" }, error: null }));
+    connect(docs(4));
+    expect(await docFolderSet("C:/Wiki", "demo", { private: false })).toEqual({ folder: { domain: "demo", level: "private", visibility: "private", private: true }, changed: false, note: "still private" });
+    setTransport(async () => ({ exit_code: 0, result: { folder: { domain: "demo", visibility: "hidden", private: false } }, error: null }));
+    connect(docs(3));
+    expect(await docFolderSet("C:/Wiki", "demo", {})).toEqual({ folder: { domain: "demo", visibility: "hidden", private: false } });
+  });
+});
+
+describe("PRIV-1: the reconcile with folder_policy 4", () => {
+  it("asks for the level private and records it with the private flag", async () => {
+    const calls = notebooks([nb("nb-1", { domain: "demo" })], { "nb-1": { visibility: "hidden" } });
+    const seen = memory([], { level: "private", visibility: "hidden", private: true } as never);
+    connect(docs(4));
+    expect(await reconcileNotebooks()).toBe(true);
+    expect(folderSets(seen)).toEqual([["doc", "folder", "set", "--domain", "demo", "--visibility", "private", "--title=nb-1", "--", "C:\\Users\\me\\nb-1"]]);
+    expect(calls.filter(([cmd]) => cmd === "notebook_reach_record")).toEqual([["notebook_reach_record", { id: "nb-1", domain: "demo", visibility: "private", private: true }]]);
   });
 });
 

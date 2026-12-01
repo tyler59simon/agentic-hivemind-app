@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { discard, keyOf } from "../../documents/store";
-import { useFolderPolicyEnabled } from "../../lib/connection";
+import { useFolderPolicyEnabled, useLevelsEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { domains, type Visibility } from "../../lib/lm";
 import { dailyPatch, type StoredDaily } from "./daily";
@@ -17,18 +17,20 @@ import { scheduleReconcile } from "./reconcile";
 
 interface Reach { visibility: Visibility; private: boolean }
 
-/** Agent reach and Private (NS-2C). `onChange` gets only the field the user touched (R2-P1). */
-export function ReachFields({ value, onChange }: { value: Reach; onChange: (v: Partial<Reach>) => void }) {
+/** Agent reach and Private (NS-2C). `onChange` gets only the field the user touched (R2-P1). With one level per folder
+ *  (`levels`, `docs.folder_policy` 4) Private is the first of three levels and the Private checkbox goes. */
+export function ReachFields({ value, onChange, levels = false }: { value: Reach; onChange: (v: Partial<Reach>) => void; levels?: boolean }) {
+  const choices: Visibility[] = levels ? ["private", "searchable", "injectable"] : ["hidden", "searchable", "injectable"];
   return (
     <fieldset className="field reach">
       <legend>Agent reach</legend>
-      {(["hidden", "searchable", "injectable"] as const).map((v) => (
+      {choices.map((v) => (
         <label key={v} className="check"><input type="radio" name="reach" checked={value.visibility === v} onChange={() => onChange({ visibility: v })} />
           <span><b>{REACH_TEXT[v].label}.</b> {REACH_TEXT[v].text}</span></label>
       ))}
-      <label className="check"><input type="checkbox" checked={value.private} onChange={(e) => onChange({ private: e.target.checked })} />
+      {!levels && <label className="check"><input type="checkbox" checked={value.private} onChange={(e) => onChange({ private: e.target.checked })} />
         <span><b>Private.</b> Hivemind's AI features and every Living Memory search and prompt leave this notebook out. It is not file
-          protection: an agent whose working folder holds the files can still read them with its own tools.</span></label>
+          protection: an agent whose working folder holds the files can still read them with its own tools.</span></label>}
     </fieldset>
   );
 }
@@ -117,6 +119,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
   const vault = useQuery(vaultQuery(notebook.id));
   // Agent reach needs Living Memory's folder policy, not only notebook pages (Codex review of 32fee20, C1).
   const docs = useFolderPolicyEnabled();
+  const levels = useLevelsEnabled();
   const known = useQuery({ queryKey: ["domains"], queryFn: domains, enabled: docs });
   const fallback = useApp((s) => s.domain);
   const [title, setTitle] = useState(notebook.title);
@@ -128,7 +131,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
   const [removing, setRemoving] = useState(false);
   const values = form ?? meta.data ?? {};
   // The stricter of Hivemind's copy and the sidecar, as Living Memory judges it.
-  const current = stricter(notebook, (meta.data ?? {}) as Partial<Reach>);
+  const current = stricter(notebook, (meta.data ?? {}) as Partial<Reach>, levels);
   const shown = { ...current, ...edits };
   const memoryDomains = known.data?.domains ?? [];
   const chosenDomain = domain ?? notebook.domain ?? domainForFolder(notebook.path, memoryDomains, fallback) ?? "";
@@ -166,10 +169,14 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
       // searchable.
       // Every field the user touched is sent, even one set back to what the dialog showed: what Living Memory holds may
       // have changed since (Codex review of dd4c1b0, R3-P1). Untouched fields are never sent (R2-P1).
-      const change: ReachChange = edits;
+      // With one level per folder (docs.folder_policy 4) a folder opens only with `--no-private`, sent when this dialog showed
+      // it as private. A level picked while it showed the folder open leaves a folder made private since then private.
+      const opening = levels && (edits.visibility === "searchable" || edits.visibility === "injectable");
+      const change: ReachChange = opening && current.private ? { ...edits, private: false } : edits;
       if (docs && (Object.keys(change).length || domain !== null || unregistered(notebook))) {
         if (!chosenDomain) throw new Error("Pick the memory domain agents find this notebook from.");
-        await setFolderReach(notebook, chosenDomain, change);
+        const policy = await setFolderReach(notebook, chosenDomain, change);
+        if (opening && policy.private) toast(`${notebook.title} stayed private: it was made private after this dialog opened. Open its settings again to change that.`, "warn");
       }
       client.invalidateQueries({ queryKey: ["notebooks"] });
       client.invalidateQueries({ queryKey: ["notebook-meta", notebook.id] });
@@ -214,7 +221,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
         <IndexFields notebook={notebook} />
         {docs ? (
           <>
-            <ReachFields value={shown} onChange={(e) => setEdits((was) => ({ ...was, ...e }))} />
+            <ReachFields value={shown} levels={levels} onChange={(e) => setEdits((was) => ({ ...was, ...e }))} />
             <label className="field">
               <span>Agents find it from the domain</span>
               <select value={chosenDomain} onChange={(e) => setDomain(e.target.value)}>

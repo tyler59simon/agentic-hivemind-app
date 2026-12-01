@@ -34,8 +34,9 @@ pub struct Notebook {
     pub private: Option<bool>,
 }
 
-/// The agent reach values Living Memory knows.
-pub const VISIBILITIES: &[&str] = &["hidden", "searchable", "injectable"];
+/// The agent reach values Living Memory knows: `private` is a level from its `docs.folder_policy` 4 (PRIV-1), `hidden` (beside
+/// the separate private flag) is how an older Living Memory says it.
+pub const VISIBILITIES: &[&str] = &["private", "hidden", "searchable", "injectable"];
 
 #[derive(Serialize, Deserialize, Default)]
 struct File {
@@ -231,7 +232,8 @@ impl Registry {
         self.store(&file)
     }
 
-    /// Keep a copy of what Living Memory now holds for the notebook's folder (NS-2C).
+    /// Keep a copy of what Living Memory now holds for the notebook's folder (NS-2C). The level `private` also sets the private
+    /// flag, which is what a Hivemind written before the level reads.
     pub fn set_reach(&self, id: &str, domain: &str, visibility: &str, private: bool) -> Result<Notebook, String> {
         if !VISIBILITIES.contains(&visibility) {
             return Err(format!("Unknown agent reach \"{visibility}\""));
@@ -244,7 +246,7 @@ impl Registry {
         let nb = file.notebooks.iter_mut().find(|nb| nb.id == id).ok_or("That notebook is no longer registered")?;
         nb.domain = Some(domain.to_string());
         nb.visibility = Some(visibility.to_string());
-        nb.private = Some(private);
+        nb.private = Some(private || visibility == "private");
         let done = nb.clone();
         self.store(&file)?;
         Ok(done)
@@ -378,6 +380,25 @@ mod tests {
         assert!(registry.set_reach("nb-0123abcd", "demo", "public", false).is_err());
         assert!(registry.set_reach("nb-0123abcd", "..\\x", "hidden", false).is_err());
         assert!(registry.set_reach("nb-99999999", "demo", "hidden", false).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// PRIV-1: a Living Memory with `docs.folder_policy` 4 has the level `private`. The copy takes it with the private flag set,
+    /// and a copy an older Hivemind wrote (`hidden` and the flag) still loads as it was written.
+    #[test]
+    fn the_private_level_is_kept_with_its_flag_and_an_old_copy_still_loads() {
+        let base = scratch("reach-level");
+        let path = base.join("notebooks.json");
+        let old = serde_json::json!({ "id": "nb-0123abcd", "path": "C:\\x", "title": "x", "added": "t", "domain": "demo", "visibility": "hidden", "private": true });
+        std::fs::write(&path, serde_json::json!({ "version": 1, "notebooks": [old] }).to_string()).unwrap();
+        let registry = Registry::new(path.clone());
+        let before = registry.get("nb-0123abcd").unwrap();
+        assert_eq!((before.visibility.as_deref(), before.private), (Some("hidden"), Some(true)));
+        let after = registry.set_reach("nb-0123abcd", "demo", "private", false).unwrap();
+        assert_eq!((after.visibility.as_deref(), after.private), (Some("private"), Some(true)));
+        let opened = registry.set_reach("nb-0123abcd", "demo", "searchable", false).unwrap();
+        assert_eq!((opened.visibility.as_deref(), opened.private), (Some("searchable"), Some(false)));
+        assert_eq!(Registry::new(path).get("nb-0123abcd").unwrap(), opened);
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

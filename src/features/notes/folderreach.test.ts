@@ -1,7 +1,7 @@
 // NS-2C, CON-9: the rules behind folder notebooks and Living Memory in Hivemind that need no UI: which domain a folder
 // notebook belongs to, the stricter of two reach settings, the watcher route and the proposal merge base. Hosted notebooks
 // (pages kept inside the store) were retired by CON-18, so their wrappers and tests are gone.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { QueryClient } from "@tanstack/react-query";
 import {
@@ -54,6 +54,103 @@ describe("stricter reach", () => {
 
   it("counts a value it does not know as hidden", () => {
     expect(stricter({ visibility: "public" as never }, { visibility: "injectable" }).visibility).toBe("hidden");
+  });
+
+  it("before docs.folder_policy 4, counts the level private a newer Hivemind wrote as hidden and keeps the flag apart", () => {
+    expect(stricter({ visibility: "private", private: true }, { visibility: "injectable" })).toEqual({ visibility: "hidden", private: true });
+    expect(stricter({ visibility: "searchable" }, { private: true }, false)).toEqual({ visibility: "searchable", private: true });
+  });
+
+  it("PRIV-1: with one level per folder, hidden, the private flag, private and an unknown value are all the level private", () => {
+    const priv = { visibility: "private", private: true };
+    expect(stricter({ visibility: "searchable" }, { visibility: "hidden" }, true)).toEqual(priv);
+    expect(stricter({ private: true }, { visibility: "injectable" }, true)).toEqual(priv);
+    expect(stricter({ visibility: "private" }, {}, true)).toEqual(priv);
+    expect(stricter({ visibility: "public" as never }, { visibility: "injectable" }, true)).toEqual(priv);
+    expect(stricter({ visibility: "injectable", private: false }, { visibility: "injectable" }, true)).toEqual({ visibility: "injectable", private: false });
+    expect(stricter({}, {}, true)).toEqual({ visibility: "searchable", private: false });
+  });
+});
+
+describe("PRIV-1: three folder levels (docs.folder_policy 4)", () => {
+  const nb: Notebook = { id: "nb-1", path: "C:\\Users\\me\\sandbox\\notes", title: "Notes", added: "" };
+  const invoked = () => vi.mocked(invoke).mock.calls.map(([cmd, args]) => [cmd, args] as [string, Record<string, unknown>]);
+  const levels = (policy: number) => useConnection.setState({ commands: ["doc"], capabilities: { docs: { version: 2, max_page_bytes: 1, folder_policy: policy } } });
+  /** Living Memory 4's reply: the level in `level`, and the old fields as a client of before PRIV-1 reads them. */
+  const v4 = (level: string) => ({ folder: { domain: "sandbox", level, visibility: level === "private" ? "hidden" : level, private: level === "private" } });
+  beforeEach(() => vi.mocked(invoke).mockClear());
+  afterEach(() => useConnection.setState({ commands: [], capabilities: undefined }));
+
+  it("making a folder private sends --visibility private and writes both sidecar fields", async () => {
+    levels(4);
+    const seen = answer(() => v4("private"));
+    const policy = await setFolderReach(nb, "sandbox", { visibility: "private" });
+    expect(seen[0]).toEqual(["doc", "folder", "set", "--domain", "sandbox", "--visibility", "private", "--", nb.path]);
+    expect(policy).toEqual({ domain: "sandbox", visibility: "private", private: true });
+    expect(invoked()).toEqual([
+      ["notebook_meta_set", { id: "nb-1", patch: { visibility: "private", private: true } }],
+      ["notebook_reach_record", { id: "nb-1", domain: "sandbox", visibility: "private", private: true }],
+    ]);
+  });
+
+  it("opening a private folder sends --no-private with the level, since Living Memory opens it only with both", async () => {
+    levels(4);
+    const seen = answer(() => v4("injectable"));
+    const policy = await setFolderReach(nb, "sandbox", { visibility: "injectable", private: false });
+    expect(seen[0]).toEqual(["doc", "folder", "set", "--domain", "sandbox", "--no-private", "--visibility", "injectable", "--", nb.path]);
+    expect(policy).toEqual({ domain: "sandbox", visibility: "injectable", private: false });
+    expect(invoked()[0]).toEqual(["notebook_meta_set", { id: "nb-1", patch: { visibility: "injectable", private: false } }]);
+  });
+
+  it("Codex review of stage D, P1: a level picked without opening sends no --no-private, so a folder made private since stays private", async () => {
+    levels(4);
+    const seen = answer(() => ({ ...v4("private"), changed: false, note: "still private: pass --no-private with --visibility searchable or injectable to open it" }));
+    const policy = await setFolderReach(nb, "sandbox", { visibility: "searchable" });
+    expect(seen[0]).toEqual(["doc", "folder", "set", "--domain", "sandbox", "--visibility", "searchable", "--", nb.path]);
+    expect(policy).toEqual({ domain: "sandbox", visibility: "private", private: true });
+    expect(invoked()).toEqual([
+      ["notebook_meta_set", { id: "nb-1", patch: { visibility: "private", private: true } }],
+      ["notebook_reach_record", { id: "nb-1", domain: "sandbox", visibility: "private", private: true }],
+    ]);
+  });
+
+  it("a change in the old words still says one level: hidden or the private flag is --visibility private", async () => {
+    levels(4);
+    const seen = answer(() => v4("private"));
+    await setFolderReach(nb, "sandbox", { visibility: "hidden" });
+    await setFolderReach(nb, "sandbox", { private: true });
+    await setFolderReach(nb, "sandbox", { visibility: "searchable", private: true });
+    for (const argv of seen) expect(argv).toEqual(["doc", "folder", "set", "--domain", "sandbox", "--visibility", "private", "--", nb.path]);
+  });
+
+  it("the reply's level is preferred over the old fields, which are read only when it is missing", async () => {
+    levels(4);
+    answer(() => ({ folder: { domain: "sandbox", level: "searchable", visibility: "hidden", private: true } }));
+    expect(await setFolderReach(nb, "sandbox", { visibility: "searchable" })).toEqual({ domain: "sandbox", visibility: "searchable", private: false });
+    answer(() => ({ folder: { domain: "sandbox", visibility: "hidden", private: true } }));
+    expect(await setFolderReach(nb, "sandbox", { visibility: "searchable" })).toEqual({ domain: "sandbox", visibility: "private", private: true });
+    answer(() => ({ folder: { domain: "sandbox", level: "sealed", visibility: "searchable", private: false } }));
+    expect(await setFolderReach(nb, "sandbox", { visibility: "searchable" })).toEqual({ domain: "sandbox", visibility: "private", private: true });
+  });
+
+  it("a private sidecar registers the folder as private", async () => {
+    levels(4);
+    vi.mocked(invoke).mockImplementation(async (cmd) => (cmd === "notebook_sidecar_reach" ? { visibility: "hidden", private: null, unreadable: false } : null));
+    const seen = answer((argv) => (argv[0] === "domains" ? { domains: [domain("sandbox", ["C:\\Users\\me\\sandbox"])] } : v4("private")));
+    expect(await registerFolder(nb, null)).toEqual({ domain: "sandbox", visibility: "private", private: true });
+    expect(seen[1]).toEqual(["doc", "folder", "set", "--domain", "sandbox", "--visibility", "private", "--", nb.path]);
+    vi.mocked(invoke).mockImplementation(async () => null);
+  });
+
+  it("before 4 the flags and the reply are as they were", async () => {
+    levels(3);
+    const seen = answer(() => ({ folder: { domain: "sandbox", visibility: "searchable", private: false } }));
+    expect(await setFolderReach(nb, "sandbox", { visibility: "searchable" })).toEqual({ domain: "sandbox", visibility: "searchable", private: false });
+    await setFolderReach(nb, "sandbox", { private: false });
+    expect(seen).toEqual([
+      ["doc", "folder", "set", "--domain", "sandbox", "--visibility", "searchable", "--", nb.path],
+      ["doc", "folder", "set", "--domain", "sandbox", "--no-private", "--", nb.path],
+    ]);
   });
 });
 

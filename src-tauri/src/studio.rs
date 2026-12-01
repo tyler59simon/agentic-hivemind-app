@@ -256,7 +256,8 @@ pub fn notebook_remove(app: AppHandle, state: State<'_, AppState>, id: String) -
 }
 
 /// Keep Hivemind's copy of what Living Memory now holds for a folder notebook (NS-2C). The webview calls it after
-/// `doc folder set` succeeded, with the values Living Memory replied with.
+/// `doc folder set` succeeded, with the values Living Memory replied with: from a Living Memory with `docs.folder_policy` 4
+/// the folder's level (`private`, `searchable` or `injectable`) in `visibility`.
 #[tauri::command]
 pub fn notebook_reach_record(state: State<'_, AppState>, id: String, domain: String, visibility: String, private: bool) -> Result<Notebook, String> {
     state.notebooks.set_reach(&id, &domain, &visibility, private)
@@ -291,20 +292,12 @@ pub async fn notebook_meta_get(state: State<'_, AppState>, id: String) -> Result
 }
 
 /// The notebook's own agent reach, for Living Memory's registry: `visibility` and `private` as the sidecar holds them, and
-/// `unreadable` when the sidecar is there but is not a JSON object (counted as hidden; `sidecar::unreadable`).
+/// `unreadable` when the sidecar is there but is not a JSON object (counted as private; `sidecar::reach`).
 #[tauri::command]
 pub async fn notebook_sidecar_reach(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let (root, _) = root_of(&state, &id)?;
     let fallback = meta_fallback(&state, &id);
-    blocking(move || {
-        let meta = sidecar::read(&root, &fallback);
-        Ok(serde_json::json!({
-            "visibility": meta.get("visibility").cloned().unwrap_or(Value::Null),
-            "private": meta.get("private").cloned().unwrap_or(Value::Null),
-            "unreadable": sidecar::unreadable(&root, &fallback),
-        }))
-    })
-    .await
+    blocking(move || Ok(sidecar::reach(&root, &fallback))).await
 }
 
 #[tauri::command]

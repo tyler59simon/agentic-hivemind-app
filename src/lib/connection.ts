@@ -72,6 +72,13 @@ export const textExtraction = () => extractOf(useConnection.getState());
 const registryOnlyOn = (s: { commands: string[]; capabilities?: Capabilities }) => folderPolicyOn(s) && Number(s.capabilities?.docs?.folder_policy ?? 0) >= 3;
 export const registryOnlyPolicy = () => registryOnlyOn(useConnection.getState());
 
+/** A folder has one of three levels (`docs.folder_policy` 4, PRIV-1): private, searchable or injectable. Private merges the
+ *  old hidden level and the private flag, and `doc folder set --visibility private` sets it. Before it, visibility (hidden,
+ *  searchable, injectable) and the private flag are set apart. */
+const levelsOn = (s: { commands: string[]; capabilities?: Capabilities }) => registryOnlyOn(s) && Number(s.capabilities?.docs?.folder_policy ?? 0) >= 4;
+export const useLevelsEnabled = () => useConnection(levelsOn);
+export const levelsEnabled = () => levelsOn(useConnection.getState());
+
 /** The agent-written wiki edition needs the `wiki_agent` capability and the `wiki` command. */
 export const useAgentWikiEnabled = () => useConnection((s) => (s.capabilities?.wiki_agent?.version ?? 0) >= 1 && s.commands.includes("wiki"));
 
