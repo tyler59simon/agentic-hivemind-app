@@ -92,7 +92,7 @@ function wikilinkSource(titles: () => string[], pageLinks: () => PageLink[] | un
 }
 
 /** After `[[Page#` it offers that page's headings, and after `[[Page#^` its block ids. The page is read as an embed of it is. */
-function fragmentSource(read: (target: string) => Promise<EmbedPage | null>) {
+export function fragmentSource(read: (target: string) => Promise<EmbedPage | null>) {
   return async (ctx: CompletionContext) => {
     const before = ctx.matchBefore(/\[\[[^\]|#\n]+#\^?[^\]|#\n]*$/);
     if (!before) return null;
@@ -106,8 +106,10 @@ function fragmentSource(read: (target: string) => Promise<EmbedPage | null>) {
     };
     const options: Completion[] = m[2]
       ? blockIds(page.text).map(({ id, line }) => ({ label: id, detail: line.slice(0, 40), type: "text", apply: (view, _c, start, end) => close(view, id, start, end) }))
-      : headingList(page.text).map(({ title }) => ({ label: title, type: "text", apply: (view, _c, start, end) => close(view, title, start, end) }));
-    return { from, options, validFor: /^[^\]|#\n]*$/ };
+      // A heading with `|`, `[`, `]` or `#` in it, or one that starts with `^`, cannot be written inside `[[Page#...]]`.
+      : headingList(page.text).filter(({ title }) => !/[|[\]#]|^\^/.test(title)).map(({ title }) => ({ label: title, type: "text", apply: (view, _c, start, end) => close(view, title, start, end) }));
+    // In heading mode a typed `^` must ask again, for block ids.
+    return { from, options, validFor: m[2] ? /^[^\]|#\n]*$/ : /^(?!\^)[^\]|#\n]*$/ };
   };
 }
 
@@ -250,6 +252,7 @@ function latestRich(latest: MutableRefObject<CodeEditorProps>): RichContext {
     pictureUrl: (src, wiki) => rich()?.pictureUrl(src, wiki) ?? null,
     readEmbed: (target) => rich()?.readEmbed(target) ?? Promise.resolve(null),
     renderEmbed: (el, page, target) => rich()?.renderEmbed(el, page, target) ?? (() => {}),
+    watchEmbed: (target, onChange) => rich()?.watchEmbed?.(target, onChange) ?? (() => {}),
     openPage: (target, split) => rich()?.openPage(target, split),
     openHref: (href, split) => rich()?.openHref(href, split),
     get attach() { return rich()?.attach; },

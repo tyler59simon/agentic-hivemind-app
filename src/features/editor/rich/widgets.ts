@@ -6,7 +6,7 @@ import { EditorView, WidgetType } from "@codemirror/view";
 import { webImageNote } from "../../../lib/webImage";
 import { renderMath } from "../../../ui/Math";
 import { diagramClick, drawMermaid, skipReason } from "../../../ui/Mermaid";
-import { richRefresh, type RichContext } from "./context";
+import type { RichContext } from "./context";
 import { block, section, withWidth, type Callout } from "./parse";
 import * as T from "./tables";
 
@@ -135,13 +135,13 @@ export class MermaidWidget extends WidgetType {
 
 const embedCleanup = new WeakMap<HTMLElement, () => void>();
 
-/** `![[Page]]`, `![[Page#Heading]]` or `![[Page#^id]]`: the page drawn read-only, with a button that opens it. It asks the
- *  editor to redraw (`richRefresh`) when the page changes. */
+/** `![[Page]]`, `![[Page#Heading]]` or `![[Page#^id]]`: the page drawn read-only, with a button that opens it. It draws
+ *  its own body again when the page changes. */
 export class EmbedWidget extends WidgetType {
   constructor(readonly target: string, readonly heading: string | undefined, readonly ctx: RichContext, readonly stamp: number, readonly blockId?: string) { super(); }
   eq(o: EmbedWidget) { return o.target === this.target && o.heading === this.heading && o.blockId === this.blockId && o.stamp === this.stamp; }
   get estimatedHeight() { return 160; }
-  toDOM(view: EditorView) {
+  toDOM() {
     const box = el("div", "cm-rich-embed cm-rich-block");
     const head = el("div", "cm-rich-embed-head");
     const name = this.blockId ? `${this.target} › ^${this.blockId}` : this.heading ? `${this.target} › ${this.heading}` : this.target;
@@ -153,17 +153,26 @@ export class EmbedWidget extends WidgetType {
     const body = el("div", "cm-rich-embed-body", "Loading…");
     box.append(head, body);
     let gone = false;
-    const stop = this.ctx.watchEmbed?.(this.target, () => view.dispatch({ effects: richRefresh.of(null) }));
-    embedCleanup.set(box, () => { gone = true; stop?.(); });
-    this.ctx.readEmbed(this.target).then((page) => {
-      if (gone) return;
-      if (!page) { body.textContent = `No page is named ${this.target}.`; return; }
-      const text = this.blockId ? block(page.text, this.blockId) : section(page.text, this.heading);
-      if (text === null) { body.textContent = `${page.title} has no ${this.blockId ? `block ^${this.blockId}` : `heading ${this.heading}`}.`; return; }
-      body.textContent = "";
-      const remove = this.ctx.renderEmbed(body, { ...page, text }, this.target);
-      embedCleanup.set(box, () => { gone = true; stop?.(); remove(); });
-    }, () => { if (!gone) body.textContent = `${this.target} could not be read.`; });
+    let remove: (() => void) | undefined;
+    let token = 0;
+    // Reads the page and draws it into the body; again when the page changes, with the old drawing kept until the new
+    // text is there. Only the latest read may update the body.
+    const load = (first: boolean) => {
+      const mine = ++token;
+      this.ctx.readEmbed(this.target).then((page) => {
+        if (gone || mine !== token) return;
+        const say = (message: string) => { remove?.(); remove = undefined; body.textContent = message; };
+        if (!page) { say(`No page is named ${this.target}.`); return; }
+        const text = this.blockId ? block(page.text, this.blockId) : section(page.text, this.heading);
+        if (text === null) { say(`${page.title} has no ${this.blockId ? `block ^${this.blockId}` : `heading ${this.heading}`}.`); return; }
+        remove?.();
+        body.textContent = "";
+        remove = this.ctx.renderEmbed(body, { ...page, text }, this.target);
+      }, () => { if (!gone && mine === token && first) body.textContent = `${this.target} could not be read.`; });
+    };
+    load(true);
+    const stop = this.ctx.watchEmbed?.(this.target, () => load(false));
+    embedCleanup.set(box, () => { gone = true; stop?.(); remove?.(); });
     return box;
   }
   destroy(dom: HTMLElement) { embedCleanup.get(dom)?.(); }

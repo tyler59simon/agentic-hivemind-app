@@ -102,9 +102,11 @@ const embed = atomView((box, node, env) => {
   let gone = false;
   let remove: (() => void) | undefined;
   // Reads the page and draws it; again when the page changes, with the old drawing up until the new text is there.
+  let token = 0;
   const load = (first: boolean) => {
+    const mine = ++token;
     ctx.readEmbed(e.target).then((page) => {
-      if (gone) return;
+      if (gone || mine !== token) return;
       const draw = (message: string) => { remove?.(); remove = undefined; body.textContent = message; };
       if (!page) { draw(`No page is named ${e.target}.`); return; }
       const text = e.block ? block(page.text, e.block) : section(page.text, e.heading);
@@ -112,7 +114,7 @@ const embed = atomView((box, node, env) => {
       remove?.();
       body.textContent = "";
       remove = ctx.renderEmbed(body, { ...page, text }, e.target);
-    }, () => { if (!gone && first) body.textContent = `${e.target} could not be read.`; });
+    }, () => { if (!gone && mine === token && first) body.textContent = `${e.target} could not be read.`; });
   };
   load(true);
   const stop = ctx.watchEmbed?.(e.target, () => load(false));

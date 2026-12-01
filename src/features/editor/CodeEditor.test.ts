@@ -1,10 +1,11 @@
+import { CompletionContext } from "@codemirror/autocomplete";
 import { language } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import { tags } from "@lezer/highlight";
 import { setSpellcheck } from "../../lib/spellcheck";
-import { editorExtensions, editorHighlight, followSpec, isOwnEdit, replaceSpec, type CodeEditorProps } from "./CodeEditor";
+import { editorExtensions, editorHighlight, fragmentSource, followSpec, isOwnEdit, replaceSpec, type CodeEditorProps } from "./CodeEditor";
 
 const props = (over: Partial<CodeEditorProps> = {}): CodeEditorProps => ({
   doc: "# Title", docVersion: 0, language: "markdown", live: false, readOnly: false, lineNumbers: false,
@@ -177,5 +178,24 @@ describe("highlighting", () => {
     for (const tag of [tags.keyword, tags.string, tags.number, tags.comment, tags.typeName, tags.function(tags.variableName)]) {
       expect(editorHighlight.style([tag])).toBeTruthy();
     }
+  });
+});
+
+describe("[[Page#...]] completion (Codex review of bea5911)", () => {
+  const page = { title: "P", path: "P.md", text: "# Good\n\n## A | B\n\n## [x]\n\n## C#\n\n## ^up\n\nText ^blk\n" };
+  const at = (doc: string) => new CompletionContext(EditorState.create({ doc }), doc.length, true);
+
+  it("offers only headings it can write inside a link", async () => {
+    const r = await fragmentSource(async () => page)(at("[[P#"));
+    expect(r!.options.map((o) => o.label)).toEqual(["Good"]);
+  });
+
+  it("stops treating a heading result as valid once a ^ is typed", async () => {
+    const heads = await fragmentSource(async () => page)(at("[[P#"));
+    expect((heads!.validFor as RegExp).test("Go")).toBe(true);
+    expect((heads!.validFor as RegExp).test("^")).toBe(false);
+    const blocks = await fragmentSource(async () => page)(at("[[P#^"));
+    expect(blocks!.options.map((o) => o.label)).toEqual(["blk"]);
+    expect((blocks!.validFor as RegExp).test("bl")).toBe(true);
   });
 });

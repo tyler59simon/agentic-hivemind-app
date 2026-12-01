@@ -219,6 +219,24 @@ describe("block ids", () => {
   });
 
   it("are listed with their lines", () => {
-    expect(blockIds("A line ^one\n\nplain\n\n^two\n")).toEqual([{ id: "one", line: "A line" }, { id: "two", line: "" }]);
+    expect(blockIds("A line ^one\n\nplain\n\n^two\n")).toEqual([{ id: "one", line: "A line" }, { id: "two", line: "plain" }]);
+  });
+});
+
+describe("block ids, Codex review of bea5911", () => {
+  it("find an id on the last line of a paragraph, and drop it with the line break", () => {
+    expect(block("Text\n^id\n", "id")).toBe("Text");
+    expect(block("One\ntwo ^id\n", "id")).toBe("One\ntwo");
+  });
+
+  it("take the quoted text, not the quote mark, for an id alone in a quote", () => {
+    expect(block("> text\n>\n> ^id\n", "id")).toBe("text");
+  });
+
+  it("list only the ids block() resolves, not ids in code or headings", () => {
+    const page = "A ^one\n\n```\ncode ^two\n```\n\n# Head ^three\n\n- item ^four\n\n^five\n\nB ^six";
+    expect(blockIds(page).map((b) => b.id)).toEqual(["one", "four", "five", "six"]);
+    for (const { id } of blockIds(page)) expect(block(page, id)).not.toBeNull();
+    expect(blockIds("A line ^one\n")).toEqual([{ id: "one", line: "A line" }]);
   });
 });

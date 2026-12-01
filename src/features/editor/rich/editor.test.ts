@@ -2,7 +2,7 @@
 // NS-3A: the rich editor in a real CodeMirror view: the table grid writes the table back, pictures pasted or dropped
 // become links where they landed, and drops on the window go to the page, the terminal or a new tab.
 import { ensureSyntaxTree } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { history, historyKeymap, redo, undo } from "@codemirror/commands";
 import { EditorView, keymap } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string, args?: unknown) =
 
 import { registerDropTarget, routeDrop, setTerminalDrops } from "../../notes/drops";
 import { attachAt, dropPictures, pastedPictures } from "./attach";
+import { editorExtensions, type CodeEditorProps } from "../CodeEditor";
 import { richContext, type RichContext } from "./context";
 import { richEditing, richLanguage, richPreview } from "./index";
 
@@ -345,8 +346,54 @@ describe("block embeds in Live", () => {
     changed();
     await flush();
     expect(drawn).toEqual(["Key point", "Key point, edited"]);
-    expect(stop).toHaveBeenCalledTimes(1); // the first widget was replaced by the redraw
+    expect(stop).not.toHaveBeenCalled(); // the widget draws itself again and keeps its subscription
     view.destroy();
-    expect(stop).toHaveBeenCalledTimes(2);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("embeds in the editor's own wiring (Codex review of bea5911)", () => {
+  const props = (rich: RichContext, doc: string): CodeEditorProps => ({
+    doc, docVersion: 0, language: "markdown", live: true, readOnly: false, lineNumbers: false,
+    onChange: () => {}, onSave: () => {}, titles: () => [], onOpenLink: () => {}, rich,
+  });
+  const mount = (p: CodeEditorProps) => {
+    const sw = { preview: new Compartment(), readOnly: new Compartment(), gutter: new Compartment(), rich: new Compartment() };
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const view = new EditorView({ parent, state: EditorState.create({ doc: p.doc, selection: { anchor: 0 }, extensions: editorExtensions(p, { current: p }, sw, () => false) }) });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5000);
+    view.dispatch({ effects: [] });
+    views.push(view);
+    return view;
+  };
+
+  it("subscribes a Live embed through the page's watchEmbed", async () => {
+    const watchEmbed = vi.fn(() => () => {});
+    const view = mount(props(ctx({ readEmbed: async () => ({ title: "Q1", path: "Q1.md", text: "x" }), watchEmbed }), "Intro\n\n![[Q1]]\n\nEnd"));
+    await flush();
+    expect(view.dom.querySelector(".cm-rich-embed")).not.toBeNull();
+    expect(watchEmbed).toHaveBeenCalledWith("Q1", expect.any(Function));
+  });
+
+  it("redraws only the embed that changed, keeping its box and the other widgets", async () => {
+    let text = "Key point ^key\n";
+    let changed = () => {};
+    const rich = ctx({
+      readEmbed: async (t) => ({ title: t, path: `${t}.md`, text: t === "Q1" ? text : "Other ^o\n" }),
+      renderEmbed: (el, page) => { el.textContent = page.text; return () => {}; },
+      watchEmbed: (t, onChange) => { if (t === "Q1") changed = onChange; return () => {}; },
+    });
+    const view = mount(props(rich, "Intro\n\n![[Q1#^key]]\n\n![[Q2#^o]]"));
+    await flush();
+    const [first, second] = [...view.dom.querySelectorAll(".cm-rich-embed")];
+    expect(first.textContent).toContain("Key point");
+    text = "Key point, edited ^key\n";
+    changed();
+    await flush();
+    const [first2, second2] = [...view.dom.querySelectorAll(".cm-rich-embed")];
+    expect(first2).toBe(first);
+    expect(second2).toBe(second);
+    expect(first2.textContent).toContain("Key point, edited");
   });
 });

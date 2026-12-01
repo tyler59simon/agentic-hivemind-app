@@ -148,13 +148,8 @@ export function headingList(text: string): { level: number; from: number; title:
   return headings;
 }
 
-/** Every block id (`^id` at the end of a line) of `text`, with the line it ends. */
-export function blockIds(text: string): { id: string; line: string }[] {
-  return [...text.matchAll(/^(.*?)(?:^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$/gm)].map((m) => ({ id: m[2], line: m[1].trim() }));
-}
-
-/** A trailing block id: whitespace (or the start of the text) then `^id`, at the end of a paragraph. */
-const BLOCK_ID = /(^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$/;
+/** A trailing block id: whitespace (a line break too) or the start of the text, then `^id`, at the end of a paragraph. */
+const BLOCK_ID = /(^|\s)\^([A-Za-z0-9-]+)[ \t]*$/;
 
 /** The part of a paragraph's text that is its trailing block id, or null. `alone` is a paragraph that is only the id. */
 export function blockMarker(paragraph: string): { index: number; id: string; alone: boolean } | null {
@@ -168,35 +163,47 @@ function dedent(text: string, column: number): string {
   return text.split("\n").map((l, i) => (i === 0 ? l : l.replace(strip, ""))).join("\n");
 }
 
-function findBlock(parent: SyntaxNode, text: string, want: string): string | null {
-  let prev: SyntaxNode | null = null;
-  for (let node = parent.firstChild; node; prev = node, node = node.nextSibling) {
+/** Every block of `parent` (and the lists and quotes in it) that carries an id, in order, with its text. */
+function collectBlocks(parent: SyntaxNode, text: string, out: { id: string; body: string }[]) {
+  let prev: SyntaxNode | null = null; // the block before this node, not counting marks such as `>` and `-`
+  let last: SyntaxNode | null = null;
+  for (let node = parent.firstChild; node; last = node, node = node.nextSibling) {
     if (node.name === "Paragraph") {
       const mark = blockMarker(text.slice(node.from, node.to));
-      if (mark && mark.id.toLowerCase() === want) {
-        // `^id` alone on its line names the block before it (a table, quote or code block).
-        if (mark.alone) { if (prev) return text.slice(prev.from, prev.to); continue; }
+      if (mark) {
         const cut = node.from + mark.index;
-        // The first paragraph of a list item names the whole item, children included.
-        if (parent.name === "ListItem" && prev?.name === "ListMark") {
+        if (mark.alone) {
+          // `^id` alone on its line names the block before it (a table, quote or code block).
+          if (prev) out.push({ id: mark.id, body: text.slice(prev.from, prev.to) });
+        } else if (parent.name === "ListItem" && last?.name === "ListMark") {
+          // The first paragraph of a list item names the whole item, children included.
           const lineFrom = text.lastIndexOf("\n", parent.from - 1) + 1;
-          return dedent(text.slice(parent.from, cut) + text.slice(node.to, parent.to), parent.from - lineFrom).trimEnd();
-        }
-        return text.slice(node.from, cut).trimEnd();
+          out.push({ id: mark.id, body: dedent(text.slice(parent.from, cut) + text.slice(node.to, parent.to), parent.from - lineFrom).trimEnd() });
+        } else out.push({ id: mark.id, body: text.slice(node.from, cut).trimEnd() });
       }
     }
-    if (node.firstChild && /^(BulletList|OrderedList|ListItem|Blockquote)$/.test(node.name)) {
-      const hit = findBlock(node, text, want);
-      if (hit !== null) return hit;
-    }
+    if (node.firstChild && /^(BulletList|OrderedList|ListItem|Blockquote)$/.test(node.name)) collectBlocks(node, text, out);
+    if (!/Mark$/.test(node.name)) prev = node;
   }
-  return null;
+}
+
+/** The blocks of `text` that have an id, as `block()` finds them. */
+function blocksOf(text: string) {
+  const out: { id: string; body: string }[] = [];
+  collectBlocks(headingParser.parse(text).topNode, text, out);
+  return out;
+}
+
+/** Every block id `block()` can resolve, with the first line of its block; not ids in code or headings. */
+export function blockIds(text: string): { id: string; line: string }[] {
+  return blocksOf(text).map(({ id, body }) => ({ id, line: body.split("\n")[0].trim() }));
 }
 
 /** The paragraph or list item that ends with ` ^id`, for `![[Page#^id]]`, without the id; null when it is not found.
  *  A paragraph that is only `^id` names the block before it. */
 export function block(text: string, id: string): string | null {
-  return findBlock(headingParser.parse(text).topNode, text, id.toLowerCase());
+  const want = id.toLowerCase();
+  return blocksOf(text).find((b) => b.id.toLowerCase() === want)?.body ?? null;
 }
 
 /** A name for a pasted picture: `Pasted image 20261121135501.png`, from the local time. */
