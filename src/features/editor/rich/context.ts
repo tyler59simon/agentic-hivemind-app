@@ -37,6 +37,9 @@ export interface RichContext {
   watchEmbed?(target: string, onChange: () => void): () => void;
   /** Draw an embedded page's Markdown into `el`; returns the function that removes it. */
   renderEmbed(el: HTMLElement, page: EmbedPage, target: string): () => void;
+  /** Draw a `dataview` block (OBS-2) for `source` into `el`; returns the function that removes it. Absent where blocks are not run, so
+   *  the fence stays as code. */
+  renderQuery?(el: HTMLElement, source: string): () => void;
   /** Open a `[[target]]`, in a split with `split`. */
   openPage(target: string, split: boolean): void;
   /** Open a link's destination: a web link in the browser, a relative page in a tab, an attachment in its program. */

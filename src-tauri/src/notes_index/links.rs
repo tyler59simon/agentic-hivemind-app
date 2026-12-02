@@ -2,7 +2,7 @@
 //! links, and `#tags` with the `tags` of a frontmatter block. Written by hand, one pass per line, so no regular
 //! expression crate is needed. Code (fenced blocks and spans) holds text but never links, tags or headings.
 
-use super::props::{self, Prop, Task};
+use super::props::{self, Field, Prop, Task};
 use super::units::Line;
 
 /// How a link was written: `wiki` for `[[Page]]`, `md` for `[text](path)`, `file` for a canvas card.
@@ -38,6 +38,8 @@ pub struct Scanned {
     /// Markdown only (NS-7B): the flat properties of the frontmatter and the task lines of the page.
     pub props: Vec<Prop>,
     pub tasks: Vec<Task>,
+    /// Markdown only (OBS-2): the Dataview inline fields (`key:: value`) of the page.
+    pub fields: Vec<Field>,
     /// Markdown only (OBS-1): the names the frontmatter `aliases` (or `alias`) gives the page, in written order.
     pub aliases: Vec<String>,
 }
@@ -425,6 +427,7 @@ pub fn scan_markdown(text: &str) -> Scanned {
         None => 0,
     };
     found.tasks = props::tasks(&lines, first);
+    found.fields = props::fields(&lines, first);
     let mut body: Vec<String> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     for (at, raw) in lines.iter().enumerate().skip(first) {

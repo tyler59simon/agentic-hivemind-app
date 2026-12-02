@@ -1,6 +1,7 @@
 // The rich editor's view of one notebook page (NS-3A): where its pictures load from, which page an `![[embed]]` names
 // and how it draws, where a link leads, and how a pasted or dropped picture becomes an attachment.
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { useMemo } from "react";
 import { attachBytes, attachDropped, readDoc } from "../../documents/io";
@@ -9,11 +10,13 @@ import { keyOf, useDocuments } from "../../documents/store";
 import { watchPage } from "../../documents/watch";
 import { classify } from "../../lib/errors";
 import { createFile, deleteFile, folderOf, isMarkdown, isNotebookPath, pageTitle, readFile, revealFile, saveFile } from "../../lib/notebooks";
+import { queryClient } from "../../lib/queryClient";
 import { toast } from "../../ui/toast";
 import type { RichContext } from "../editor/rich/context";
 import { linkTo, type LinkStyle } from "../links/linkStyle";
 import { resolvePage } from "../links/resolve";
 import { openPage } from "./actions";
+import { DataviewBlock } from "./DataviewBlock";
 import { PageView } from "./PageView";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
 
@@ -66,9 +69,14 @@ export function useRichPage(page: RichPage): RichContext {
       },
       renderEmbed: (el, embedded) => {
         const root = createRoot(el);
-        root.render(<PageView text={embedded.text} tabId={`embed-${++embeds}`} onLink={(target, split) => follow(target, split, embedded.path)}
-          pictures={{ base, folder: folderOf(embedded.path), files, notebook: loose ? undefined : ref.notebook }} nested />);
+        root.render(<QueryClientProvider client={queryClient}><PageView text={embedded.text} tabId={`embed-${++embeds}`} onLink={(target, split) => follow(target, split, embedded.path)}
+          pictures={{ base, folder: folderOf(embedded.path), files, notebook: loose ? undefined : ref.notebook }} nested /></QueryClientProvider>);
         // Unmounted after the editor's own update, never in the middle of a render.
+        return () => queueMicrotask(() => root.unmount());
+      },
+      renderQuery: (el, source) => {
+        const root = createRoot(el);
+        root.render(<QueryClientProvider client={queryClient}><DataviewBlock source={source} /></QueryClientProvider>);
         return () => queueMicrotask(() => root.unmount());
       },
       openPage: follow,

@@ -1,6 +1,6 @@
 //! What the index keeps of each kind of page: Markdown, canvases and plain text.
 use super::links::{self, Link, Scanned};
-use super::props::{Prop, Task};
+use super::props::{Field, Prop, Task};
 use super::units::Line;
 use serde_json::Value;
 
@@ -31,6 +31,8 @@ pub struct Extracted {
     /// NS-7B: what a Markdown page holds of properties and tasks.
     pub props: Vec<Prop>,
     pub tasks: Vec<Task>,
+    /// OBS-2: the inline fields of a Markdown page.
+    pub fields: Vec<Field>,
     /// OBS-1: the names the page's frontmatter gives it.
     pub aliases: Vec<String>,
 }
@@ -80,7 +82,7 @@ pub fn extract(kind: &str, name: &str, bytes: &[u8]) -> Extracted {
     let mut tags = scanned.tags;
     tags.sort();
     tags.dedup();
-    Extracted { title: scanned.title.filter(|t| !t.is_empty()).unwrap_or(stem), headings: scanned.headings.join("\n"), heading_lines: scanned.heading_lines, body: scanned.body, lines: scanned.lines, tags, links: scanned.links, props: scanned.props, tasks: scanned.tasks, aliases: scanned.aliases }
+    Extracted { title: scanned.title.filter(|t| !t.is_empty()).unwrap_or(stem), headings: scanned.headings.join("\n"), heading_lines: scanned.heading_lines, body: scanned.body, lines: scanned.lines, tags, links: scanned.links, props: scanned.props, tasks: scanned.tasks, fields: scanned.fields, aliases: scanned.aliases }
 }
 
 // ---- canvases ------------------------------------------------------------------------------------------------------

@@ -35,6 +35,21 @@ pub struct Prop {
     pub value: String,
 }
 
+/// How many inline fields one page keeps, and how long a value may be (OBS-2).
+pub const MAX_FIELDS: usize = 200;
+pub const FIELD_CHARS: usize = 500;
+
+/// A Dataview inline field, `key:: value` (OBS-2). `item` says the line is a list item or task, so the field belongs to that item and
+/// not to the page. `src/features/notes/inlineFields.ts` is the twin; `fixtures/inline_fields.json` holds the cases both read the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    /// 1-based line in the file.
+    pub line: u32,
+    pub item: bool,
+    pub key: String,
+    pub value: String,
+}
+
 /// The date in `chars` at `at` (after optional spaces): ten characters `dddd-dd-dd`.
 fn date_at(chars: &[char], mut at: usize) -> Option<String> {
     while chars.get(at).is_some_and(|c| c.is_whitespace()) {
@@ -176,6 +191,125 @@ pub fn tasks(lines: &[&str], skip: usize) -> Vec<Task> {
             out.push(Task { line: (at + 1) as u32, done, text, due, owner, priority });
             if out.len() >= MAX_TASKS {
                 break;
+            }
+        }
+    }
+    out
+}
+
+// ---- inline fields (OBS-2) ------------------------------------------------------------------------------------------
+
+/// The key a field name is allowed to be, without the `**` or `__` of a bold key: at most 64 characters and none of `[ ] ( ) ` : |`.
+fn field_key(raw: &str) -> Option<String> {
+    let mut key = raw.trim();
+    for mark in ["**", "__"] {
+        if key.len() > 2 * mark.len() && key.starts_with(mark) && key.ends_with(mark) {
+            key = key[mark.len()..key.len() - mark.len()].trim();
+        }
+    }
+    let bad = |c: char| matches!(c, '[' | ']' | '(' | ')' | '`' | ':' | '|' | '\n' | '\t');
+    (!key.is_empty() && key.chars().count() <= 64 && !key.chars().any(bad)).then(|| key.to_string())
+}
+
+fn field_value(raw: &str) -> Option<String> {
+    let v = raw.trim();
+    (!v.is_empty()).then(|| v.chars().take(FIELD_CHARS).collect())
+}
+
+/// The line without its quote marks, list marker and task box, and whether it has a list marker.
+fn field_content(line: &str) -> (bool, &str) {
+    let mut s = line.trim_start();
+    while let Some(rest) = s.strip_prefix('>') {
+        s = rest.trim_start();
+    }
+    let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
+    let rest = if let Some(rest) = ["-", "*", "+"].iter().find_map(|m| s.strip_prefix(m)) {
+        rest
+    } else if digits > 0 && s[digits..].starts_with(['.', ')']) {
+        &s[digits + 1..]
+    } else {
+        return (false, s);
+    };
+    if !rest.starts_with([' ', '\t']) {
+        return (false, s);
+    }
+    let mut rest = rest.trim_start();
+    // A task box, `[ ]`, `[x]` or a custom status, then a space or the end.
+    let mut chars = rest.chars();
+    if chars.next() == Some('[') && chars.next().is_some() && chars.next() == Some(']') && chars.as_str().starts_with([' ', '\t']) {
+        rest = chars.as_str().trim_start();
+    }
+    (true, rest)
+}
+
+/// The bracketed fields of a line: `[key:: value]` and `(key:: value)`, not inside a code span or a `[[wikilink]]`.
+fn bracket_fields(content: &[char], out: &mut Vec<(String, String)>) {
+    let n = content.len();
+    let mut at = 0;
+    while at < n {
+        let c = content[at];
+        if c == '`' {
+            let run = content[at..].iter().take_while(|x| **x == '`').count();
+            let closing = (at + run..n).find(|&k| content[k..].iter().take_while(|x| **x == '`').count() >= run && (k == 0 || content[k - 1] != '`'));
+            at = closing.map_or(n, |k| k + run);
+            continue;
+        }
+        if c == '[' && content.get(at + 1) == Some(&'[') {
+            let end = (at + 2..n.saturating_sub(1)).find(|&k| content[k] == ']' && content[k + 1] == ']');
+            at = end.map_or(at + 2, |k| k + 2);
+            continue;
+        }
+        if c == '[' || c == '(' {
+            let close = if c == '[' { ']' } else { ')' };
+            let sep = (at + 1..n.saturating_sub(1)).find(|&k| content[k] == ':' && content[k + 1] == ':');
+            let mut depth = 0i32;
+            let end = (at..n).find(|&k| {
+                if content[k] == c { depth += 1 } else if content[k] == close { depth -= 1 }
+                depth == 0
+            });
+            if let (Some(sep), Some(end)) = (sep, end) {
+                if sep < end {
+                    let key: String = content[at + 1..sep].iter().collect();
+                    let value: String = content[sep + 2..end].iter().collect();
+                    if let (Some(key), Some(value)) = (field_key(&key), field_value(&value)) {
+                        out.push((key, value));
+                        at = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        at += 1;
+    }
+}
+
+/// The inline fields of the lines of a page (LF line endings), the first `skip` lines (the frontmatter) left out and fenced code
+/// too. A line is a bare field when it is `key:: value` (after quote marks, a list marker and a task box): the value is the rest of
+/// the line. Any other line gives its `[key:: value]` and `(key:: value)` fields. A field with no value is skipped.
+pub fn fields(lines: &[&str], skip: usize) -> Vec<Field> {
+    let mut out = Vec::new();
+    let mut fence: Option<&str> = None;
+    for (at, line) in lines.iter().enumerate().skip(skip) {
+        if let Some(marker) = fence_of(line) {
+            fence = if fence == Some(marker) { None } else { fence.or(Some(marker)) };
+            continue;
+        }
+        if fence.is_some() || !line.contains("::") {
+            continue;
+        }
+        let (item, content) = field_content(line);
+        let heading = !item && content.starts_with('#') && content.trim_start_matches('#').starts_with(' ');
+        let bare = if heading { None } else { content.find("::").and_then(|i| Some((field_key(&content[..i])?, field_value(&content[i + 2..])?))) };
+        let mut found = Vec::new();
+        match bare {
+            Some(pair) => found.push(pair),
+            None if content.find("::").is_some_and(|i| field_key(&content[..i]).is_some()) && !content.contains(['[', '(']) => {}
+            None => bracket_fields(&content.chars().collect::<Vec<_>>(), &mut found),
+        }
+        for (key, value) in found {
+            out.push(Field { line: (at + 1) as u32, item, key, value });
+            if out.len() >= MAX_FIELDS {
+                return out;
             }
         }
     }
@@ -335,6 +469,35 @@ mod tests {
             assert_eq!(found.len(), 1, "{line}");
             assert_eq!((found[0].due.clone(), found[0].owner.clone(), found[0].priority.clone()), (due, owner, priority), "{line}");
         }
+    }
+
+    /// The cases `src/features/notes/fixtures/inline_fields.json` shares with `inlineFields.ts`.
+    const FIELD_CASES: &str = include_str!("../../../src/features/notes/fixtures/inline_fields.json");
+
+    #[test]
+    fn every_shared_inline_field_case_reads_the_same() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(FIELD_CASES).unwrap();
+        assert!(cases.len() >= 20);
+        for case in &cases {
+            let name = case["name"].as_str().unwrap();
+            let owned: Vec<String> = case["lines"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
+            let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+            let got: Vec<(u64, u64, String, String)> = fields(&lines, 0).into_iter().map(|f| (f.line as u64, f.item as u64, f.key, f.value)).collect();
+            let want: Vec<(u64, u64, String, String)> = case["fields"].as_array().unwrap().iter()
+                .map(|f| (f[0].as_u64().unwrap(), f[1].as_u64().unwrap(), f[2].as_str().unwrap().to_string(), f[3].as_str().unwrap().to_string())).collect();
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn fields_skip_the_frontmatter_lines_and_cap_at_the_most_a_page() {
+        let lines = ["---", "a:: b", "---", "c:: d"];
+        assert_eq!(fields(&lines, 3).len(), 1);
+        let many: Vec<String> = (0..MAX_FIELDS + 20).map(|i| format!("k{i}:: v")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(fields(&refs, 0).len(), MAX_FIELDS);
+        let long = format!("k:: {}", "x".repeat(FIELD_CHARS + 50));
+        assert_eq!(fields(&[long.as_str()], 0)[0].value.chars().count(), FIELD_CHARS);
     }
 
     /// Runs only when HIVEMIND_TEST_LM_SCRIPT points at a living_memory.py: the copy of the fixture here must hold the same cases as

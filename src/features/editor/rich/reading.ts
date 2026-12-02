@@ -4,6 +4,7 @@
 // callouts are remark plugins over the parsed tree.
 import { GFM, parser as baseParser } from "@lezer/markdown";
 import { frontBlock } from "../../notes/frontmatter";
+import { lineFields } from "../../notes/inlineFields";
 import { cellsOfMdast, showCells, type MdTableLike } from "../../tables/sheet";
 import { tagSpans } from "../../tags/tagRule";
 import { blockMarker, columnCount, COLUMNS_MIN, parseCallout, parseEmbed } from "./parse";
@@ -18,6 +19,11 @@ const parser = baseParser.configure([GFM, richSyntax]);
  *  names. A private-use character, like `MATH_MARK`. */
 export const TABLE_ID_MARK = String.fromCharCode(0xe001);
 
+/** Start a code span that stands for an inline field (`key:: value`, OBS-2): the key, `FIELD_SEP`, then the value. Private-use
+ *  characters, like `MATH_MARK`, so no page has them by accident. */
+export const FIELD_MARK = String.fromCharCode(0xe002);
+export const FIELD_SEP = String.fromCharCode(0xe003);
+
 /** A code span holding `text` exactly: a backtick run longer than any inside it, and a space where it would touch one. */
 function codeSpan(text: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
@@ -28,6 +34,25 @@ function codeSpan(text: string): string {
 
 /** The text Reading mode parses, and the source line (from 0) of each of its lines (from 0), for heading anchors. */
 export interface Prepared { text: string; sourceLine: (line: number) => number }
+
+/** The inline fields of the text `text[from, to)` (a paragraph or task, so its lines may carry quote marks) as edits that turn each
+ *  into a marked code span. `skipBox` drops a task's `[ ]` first. A field holding math or a comment is left as it is. */
+function fieldEdits(text: string, from: number, to: number, skipBox: boolean, edits: { from: number; to: number; insert: string }[]) {
+  const body = text.slice(from, to);
+  if (!body.includes("::")) return;
+  let at = from;
+  let first = true;
+  for (const raw of body.split("\n")) {
+    let off = 0;
+    if (first && skipBox) off = /^\[[^\]\n]\][ \t]+/.exec(raw)?.[0].length ?? 0;
+    for (const f of lineFields(raw.slice(off)).fields) {
+      if (/[$]|%%/.test(f.value)) continue;
+      edits.push({ from: at + off + f.from, to: at + off + f.to, insert: codeSpan(FIELD_MARK + f.key + FIELD_SEP + f.value) });
+    }
+    at += raw.length + 1;
+    first = false;
+  }
+}
 
 /** The page text with `$math$` as marked code spans, `$$` blocks as ```math fences, and `%%comments%%` removed. A fence
  *  keeps the quote or list it is in; the lines it adds are mapped back to the source, so the Outline's line numbers
@@ -42,7 +67,7 @@ export function prepare(source: string): Prepared {
     const end = at < 0 ? source.length : at;
     text = source.slice(0, end).replace(/[^\n]/g, "") + source.slice(end);
   }
-  if (!text.includes("$") && !text.includes("%%") && !text.includes("^")) return { text, sourceLine: (n) => n };
+  if (!text.includes("$") && !text.includes("%%") && !text.includes("^") && !text.includes("::")) return { text, sourceLine: (n) => n };
   const edits: { from: number; to: number; insert: string }[] = [];
   const lineStart = (pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
   const lineEnd = (pos: number) => { const n = text.indexOf("\n", pos); return n < 0 ? text.length : n; };
@@ -74,6 +99,11 @@ export function prepare(source: string): Prepared {
         const mark = blockMarker(text.slice(node.from, node.to));
         // The id of a table stays, marked, until the table's plugin has read it.
         if (mark) edits.push({ from: node.from + mark.index, to: node.to, insert: mark.alone && node.node.prevSibling?.name === "Table" ? TABLE_ID_MARK + mark.id : "" });
+        fieldEdits(text, node.from, mark ? node.from + mark.index : node.to, false, edits);
+        return;
+      }
+      if (node.name === "Task") {
+        fieldEdits(text, node.from, node.to, true, edits);
         return;
       }
       if (node.name === "Comment") {

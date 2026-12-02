@@ -1742,6 +1742,70 @@ aliases: [Only one]
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    // ---- OBS-2: inline fields and Dataview queries ----------------------------------------------------------------------
+
+    fn dql_of(index: &Index, query: serde_json::Value) -> structured::DqlResult {
+        let q: structured::DqlQuery = serde_json::from_value(query).unwrap();
+        index.read(|c| structured::dql(c, &q)).unwrap()
+    }
+
+    #[test]
+    fn inline_fields_are_indexed_with_the_page_and_follow_its_edits() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Books/Dune.md", "---\nstatus: read\ntags: [scifi]\n---\n# Dune\nauthor:: Herbert\nSome text (rating:: 5)\n- [ ] reread [due:: 2027-01-01]\n```\nnot:: a field\n```\n");
+        write(&nb.path, "Other/Note.md", "# Note\nauthor:: Someone\n- [ ] a task\n");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let all = dql_of(&index, serde_json::json!({ "tasks": true }));
+        assert!(!all.truncated);
+        let dune = all.pages.iter().find(|p| p.path == "Books/Dune.md").unwrap();
+        let got: Vec<_> = dune.fields.iter().map(|f| (f.line, f.item, f.key.as_str(), f.value.as_str())).collect();
+        assert_eq!(got, [(6, false, "author", "Herbert"), (7, false, "rating", "5"), (8, true, "due", "2027-01-01")]);
+        assert_eq!(dune.tags, ["scifi"]);
+        assert_eq!(dune.props["status"], "read");
+        assert_eq!((dune.tasks.len(), dune.tasks[0].line, dune.tasks[0].due.as_deref()), (1, 8, Some("2027-01-01")));
+        // The folder narrows the source; without `tasks` none are read.
+        let books = dql_of(&index, serde_json::json!({ "from": { "folder": "Books" } }));
+        assert_eq!(books.pages.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), ["Books/Dune.md"]);
+        assert!(books.pages[0].tasks.is_empty());
+        // An edit replaces that page's fields only.
+        write(&nb.path, "Books/Dune.md", "# Dune\ngenre:: epic\n");
+        index.touch(nb.clone(), vec!["Books/Dune.md".into()]);
+        index.flush();
+        let after = dql_of(&index, serde_json::json!({}));
+        let fields = |path: &str| after.pages.iter().find(|p| p.path == path).unwrap().fields.iter().map(|f| f.key.clone()).collect::<Vec<_>>();
+        assert_eq!(fields("Books/Dune.md"), ["genre"]);
+        assert_eq!(fields("Other/Note.md"), ["author"]);
+        // A removed page takes its fields with it.
+        std::fs::remove_file(nb.path.join("Books/Dune.md")).unwrap();
+        index.touch(nb.clone(), vec!["Books/Dune.md".into()]);
+        index.flush();
+        assert_eq!(index.read(|c| c.query_row("SELECT count(*) FROM fields", [], |r| r.get::<_, i64>(0))).unwrap(), 1);
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn an_index_made_before_inline_fields_is_made_again() {
+        let dir = scratch();
+        let db = dir.join("index.sqlite3");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(schema_tables_of_version_7()).unwrap();
+            conn.pragma_update(None, "user_version", 7).unwrap();
+        }
+        let (conn, fresh) = schema::open(&db).unwrap();
+        assert!(fresh, "a version 7 index has no fields table, so it is dropped");
+        assert_eq!(conn.query_row("SELECT count(*) FROM fields", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn schema_tables_of_version_7() -> &'static str {
+        "CREATE TABLE pages (id INTEGER PRIMARY KEY, notebook TEXT, path TEXT, kind TEXT, title TEXT, sha256 TEXT, size INTEGER, mtime_ms INTEGER, indexed_at INTEGER);"
+    }
+
     #[test]
     fn an_index_made_before_tasks_and_properties_is_made_again() {
         let dir = scratch();

@@ -13,12 +13,13 @@ import { Mermaid, mermaidSource } from "../../ui/Mermaid";
 import { useWorkspace } from "../../workspace/store";
 import type { EmbedPage } from "../editor/rich/context";
 import { block, relativePath, section, splitSize } from "../editor/rich/parse";
-import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, remarkTables, remarkTags, WIKI_PICTURE } from "../editor/rich/reading";
+import { FIELD_MARK, FIELD_SEP, MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, remarkTables, remarkTags, WIKI_PICTURE } from "../editor/rich/reading";
 import { readViews, viewRows, viewsOf, type PageViews } from "../tables/views";
 import type { Shown } from "../tables/sheet";
 import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
 import { openTag } from "../tags/openTag";
+import { DataviewBlock, InlineField } from "./DataviewBlock";
 import { QueryBlock } from "./QueryView";
 import { remarkSafeHtml } from "./safeHtml";
 import { folderOf, isMarkdown, readFile } from "../../lib/notebooks";
@@ -285,11 +286,16 @@ export function PageView({ text, tabId, onLink, onPreview, pictures, embed, watc
       code: ({ node: _node, className, children, ...rest }) => {
         const source = String(children ?? "");
         if (source.startsWith(MATH_MARK)) return <MathView tex={source.slice(MATH_MARK.length)} display={false} />;
+        if (source.startsWith(FIELD_MARK)) return <InlineField text={source.slice(FIELD_MARK.length)} sep={FIELD_SEP} />;
         return <code className={className} {...rest}>{children}</code>;
       },
       pre: ({ node: _node, children, ...rest }) => {
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-math")) {
           return <MathView tex={String(children.props.children ?? "").replace(/\n$/, "")} display />;
+        }
+        // A ```dataview block is a Dataview query (OBS-2), drawn as the list or tasks it asks for.
+        if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-dataview")) {
+          return <DataviewBlock source={String(children.props.children ?? "").replace(/\n$/, "")} />;
         }
         // A ```query block is a saved query (NS-7B), drawn as the table or board it asks for.
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-query")) {

@@ -2,7 +2,7 @@
 
 Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md), [obs-1-obsidian-daily-use.md](obs-1-obsidian-daily-use.md), [phase-4a-index-search.md](phase-4a-index-search.md), [phase-7b-tasks-queries.md](phase-7b-tasks-queries.md) and [docos-1h-obsidian-parity.md](docos-1h-obsidian-parity.md) first. On 2026-12-02 the user set the priority to Obsidian parity, with Markdown as the only page format. OBS-1 closed the first-day gaps (previews, aliases, search, tags). OBS-2 closes the gaps of an Obsidian user who runs a vault on plugins: Dataview, Tasks, Periodic Notes, Calendar, core Templates, Properties and Bases.
 
-Status: design written. Stage A is the first stage built; later stages are not started.
+Status: Stage A is built (see "Stage A: what was built"). Stages B to I are not started.
 
 ## Scope
 
@@ -133,3 +133,43 @@ Each stage is one commit plus a review and its own "what was built" section belo
 ### Needs the running app
 
 Live widget focus and cursor entry, the look of fields and blocks in the dark theme, a real vault of Dataview pages, and refresh after an external edit.
+
+## Stage A: what was built
+
+Built whole, in Live and Reading, as one stage (no A1 and A2 split was needed).
+
+### Index
+
+- **Table and version:** `fields` in `notes_index/schema.rs`, `VERSION` 8 (a version 7 index is dropped and read again; test `an_index_made_before_inline_fields_is_made_again`).
+- **Reading fields:** `props::fields` in `notes_index/props.rs` (`Field`, `MAX_FIELDS` 200, `FIELD_CHARS` 500), called from `links::scan_markdown`, carried through `Scanned` and `Extracted`, written and removed in `writer.rs` with the page's other rows. The same fence rule as `tasks`, front matter skipped.
+- **Command:** `index_dql` (`notes_index/commands.rs`) over `structured::dql`, which reuses the source filter that `structured::run` now shares (`source_filter`). It returns pages (tags, front matter props, every inline field with its line and `item` flag) and, when asked, their task lines. Caps: 5,000 pages and 20,000 tasks, with `truncated` set when reached.
+- **Dataview rule differences:** a field on a list item or task belongs to that item (`item`), as Dataview does. A heading line is not a bare field. A bold key (`**Key**:: v`) loses its marks. A field with no value is skipped. A value is one scalar: a comma does not make a list.
+
+### Webview
+
+- **`src/features/notes/inlineFields.ts`:** `lineFields`, `inlineFields`, `fieldName`; the twin of the Rust reader, both checked against `fixtures/inline_fields.json` (24 cases).
+- **`src/features/notes/dql.ts`:** `parseDql` (LIST, TASK, FROM, WHERE, SORT, LIMIT; a plain error for TABLE, CALENDAR, GROUP BY, FLATTEN, WITHOUT ID, `FROM [[page]]` and unknown functions), `evaluate` (pure, over what `index_dql` returns), `runDql`. Functions: `contains icontains startswith endswith length lower upper default choice regextest regexmatch link date number string round floor ceil min max`. Beyond the design: a bare `YYYY-MM-DD` is a date literal, `row["Field name"]` reads a field by a name that is not a plain word, and `date(today)`, `date(now)`, `date(tomorrow)`, `date(yesterday)` work. `.year`, `.month`, `.day`, `.hour`, `.minute` read a date. A TASK query inherits the page's fields and gets `text`, `completed`, `checked`, `status`, `line`, `path`, `link`, `due` (the index's, from the Tasks marker or `due::`), `owner`, `priority` and the task's own inline fields. `LIMIT` on a TASK query limits tasks. A missing value sorts last whichever way the order runs, as the rest of Hivemind does.
+- **`src/features/notes/DataviewBlock.tsx`:** `DataviewBlock` (list of page links with the `LIST expression` value, or tasks grouped under their page, with each task's inline fields as chips) and `InlineField`. Reads under `[INDEX_KEY, "dql", source]`, so the index's refresh and `refreshLists` redraw it. A task checkbox calls `tickTask`, the Tasks view's write.
+- **Reading:** `PageView.tsx` sends a `language-dataview` fence to `DataviewBlock`; `rich/reading.ts` `fieldEdits` turns inline fields of paragraphs and tasks into marked code spans (`FIELD_MARK`, `FIELD_SEP`), drawn by `InlineField`. A field with math or a comment in its value is left as text.
+- **Live:** `rich/dataviewWidget.ts` (`DataviewWidget`) is a block widget over the fence at top level and inside list items and quotes (`rich/blocks.ts`), made only when the page context offers `renderQuery` (`rich/context.ts`, supplied by `richPage.tsx`). The cursor in the fence shows its source; a Source button does the same. `livePreview.ts` `addFields` marks inline fields as pills outside the cursor, and a `[key:: value]` with no address is no longer drawn as a link.
+- **Query client:** `src/lib/queryClient.ts` holds the app's one `QueryClient` (`main.tsx` uses it). A block drawn in a React root of its own (the Live widget, an embedded page from `renderEmbed`) wraps itself in the same provider, so it shares the cache. The embedded-page change also fixes a `query` block inside an embedded page, which had no provider.
+
+### Tests
+
+- Rust: `every_shared_inline_field_case_reads_the_same`, `fields_skip_the_frontmatter_lines_and_cap_at_the_most_a_page` (`props.rs`); `inline_fields_are_indexed_with_the_page_and_follow_its_edits` (storage, `index_dql` source filter and tasks, edit and removal), `an_index_made_before_inline_fields_is_made_again` (`mod.rs`).
+- `inlineFields.test.ts`: the shared fixture, caps, spans, names.
+- `dql.test.ts` (23): parsing and refusals, value typing, FROM (folder, page path, nested tags, and, or, not), push-down folder, LIST (WHERE, null rules, SORT, LIMIT, file fields, functions, lists, dates), TASK (inheritance, filters, sort and grouping, shown text and fields).
+- `DataviewBlock.test.tsx` (15): LIST and TASK drawn, a link opens the page, a refusal asks the index nothing, refresh when a page starts to match and when a task is ticked elsewhere, a tick writes only its source line against the hash shown, a stale page is refused, and Reading draws the fence and every field form.
+- `rich/dataview.test.ts` (10): the Live widget at top level, in a list item and in a quote, source under the cursor, Source button, cleanup, plain code without `renderQuery`, field pills, cursor shows source, code and front matter left alone.
+
+### Not done
+
+- `TABLE`, `GROUP BY`, `FLATTEN`, `WITHOUT ID`, `FROM [[page]]` and `outgoing`/`incoming` sources, durations (`dur()`), `this`, inline `` `= expr` `` queries, and `CALENDAR` (Stage B or left out).
+- Inline fields are not visible to saved JSON queries or Bases (Stage B merges them on the webview side).
+- A comma in a field value does not make a list.
+- A `dataview` block in a page that is open as an embed of another page in Live draws through `renderEmbed`, which uses Reading; it was not exercised in the running app.
+- Exporting a page to DOCX or PDF does not draw the block.
+
+### Needs the running app
+
+The look of the pill, the block and the task chips in light and dark themes; keyboard focus moving into and out of the Live widget; a vault of real Dataview pages (field and query forms from other users); the block refreshing after an edit on disk by another program; the first index of an existing vault after the version 8 bump.

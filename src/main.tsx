@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "@fontsource-variable/plus-jakarta-sans";
@@ -9,6 +9,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { QuickCapture } from "./features/capture/QuickCapture";
 import PopoutApp from "./popout/PopoutApp";
 import { initDefaultMode } from "./lib/appearance";
+import { queryClient } from "./lib/queryClient";
 import { initDocSize } from "./lib/docSize";
 import { initDocZoomDefault } from "./lib/docZoom";
 import { guardBrowserKeys, guardReload } from "./lib/keys";
@@ -51,10 +52,6 @@ function keepRunningOnClose(): void {
   void win.onCloseRequested(async (e) => { e.preventDefault(); await win.hide(); });
 }
 
-const client = new QueryClient({
-  defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1, staleTime: 30_000 } },
-});
-
 // One bundle, three kinds of window: the quick-capture window is opened at #capture, a pop-out at #window=doc-N.
 const isCapture = window.location.hash === "#capture";
 const popout = isPopout();
@@ -64,7 +61,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <ErrorBoundary label={isCapture ? "Quick capture" : popout ? "This window" : "Hivemind"} onError={popout ? undefined : keepRunningOnClose}
       hint={popout ? "Your unsaved edits are kept as drafts. Reload the window to go on." : "Running terminals and agent sessions keep running. Reload the window to go on."}
       retry={{ label: "Reload window", run: () => window.location.reload() }}>
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={queryClient}>
         {isCapture ? <QuickCapture /> : popout ? <PopoutApp /> : <App />}
       </QueryClientProvider>
     </ErrorBoundary>

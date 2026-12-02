@@ -4,6 +4,7 @@ import { syntaxTree } from "@codemirror/language";
 import type { EditorState, Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { clickTarget, previewTarget, wikilinks } from "../../lib/note";
+import { lineFields } from "../notes/inlineFields";
 import { modKey } from "../../lib/platform";
 import { openTag } from "../tags/openTag";
 import { tagSpans } from "../tags/tagRule";
@@ -82,7 +83,8 @@ function build(view: EditorView): DecorationSet {
         } else if (name === "EmphasisMark" || name === "CodeMark" || name === "StrikethroughMark") {
           const parent = node.node.parent;
           if (parent && parent.name !== "FencedCode" && !touches(parent.from, parent.to)) deco.push(hide.range(node.from, node.to));
-        } else if (name === "Link" && !touches(node.from, node.to)) {
+        } else if (name === "Link" && !touches(node.from, node.to) && !(node.node.getChild("URL") === null && state.sliceDoc(node.from, node.to).includes("::"))) {
+          // (A `[key:: value]` with no address is an inline field, drawn by `addFields`, not a link.)
           // [label](url "title") shows just the label: hide "[" and everything from "]" on.
           const marks = node.node.getChildren("LinkMark");
           if (marks.length >= 2 && marks[0].to < marks[1].from) {
@@ -133,6 +135,7 @@ function build(view: EditorView): DecorationSet {
       deco.push(hide.range(b - 2, b));
     }
     addTags(state, tree, from, to, deco);
+    addFields(state, tree, from, to, deco);
   }
   return Decoration.set(deco, true);
 }
@@ -149,6 +152,23 @@ function addTags(state: EditorState, tree: ReturnType<typeof syntaxTree>, from: 
       if (NOT_TEXT.has(tree.resolveInner(a, 1).name)) continue;
       if (state.selection.ranges.some((r) => r.from <= b && r.to >= a)) continue;
       deco.push(Decoration.mark({ class: "cm-tag", attributes: { "data-tag": span.tag, title: `Search for #${span.tag}` } }).range(a, b));
+    }
+  }
+}
+
+/** Inline fields (`key:: value`, `[key:: value]`, `(key:: value)`) outside code and the front matter, drawn as a pill; a field the
+ *  cursor is in shows as typed (OBS-2). The rule is `lineFields`, the index's. */
+function addFields(state: EditorState, tree: ReturnType<typeof syntaxTree>, from: number, to: number, deco: Range<Decoration>[]) {
+  const skip = frontEnd(state);
+  for (let pos = from; pos <= to;) {
+    const line = state.doc.lineAt(pos);
+    pos = line.to + 1;
+    if (line.from < skip || !line.text.includes("::") || NOT_TEXT.has(tree.resolveInner(line.from, 1).name)) continue;
+    for (const span of lineFields(line.text).fields) {
+      const a = line.from + span.from, b = line.from + span.to;
+      if (NOT_TEXT.has(tree.resolveInner(a, 1).name)) continue;
+      if (state.selection.ranges.some((r) => r.from <= b && r.to >= a)) continue;
+      deco.push(Decoration.mark({ class: "cm-dv-field", attributes: { title: `${span.key}: ${span.value}` } }).range(a, b));
     }
   }
 }

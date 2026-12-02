@@ -1828,6 +1828,14 @@ button.owner-chip { cursor: pointer; }
 .props-add input, .props-add select { font-size: .88rem; padding: var(--sp-4) var(--sp-8); }
 
 .query-block { margin: var(--sp-16) 0; border: 1px solid var(--border); border-radius: .5rem; padding: var(--sp-6); }
+.dataview .dv-list { margin: 0; padding-left: var(--sp-18); }
+.dataview .dv-link { padding: 0; font: inherit; }
+.dataview .task-text { flex: 1 1 auto; }
+.md-editor .cm-dv-field { border: 1px solid var(--border-soft); border-radius: .6em; padding: 0 .3em; background: var(--bg-alt); }
+.cm-rich-dataview { margin: var(--sp-6) 0; }
+.dv-field { display: inline-flex; gap: .3em; font-size: .88em; border: 1px solid var(--border-soft); border-radius: .6em; padding: 0 .45em; margin: 0 .15em; vertical-align: baseline; }
+.dv-key { color: var(--muted); }
+.dv-key::after { content: ":"; }
 .query-scroll { overflow-x: auto; }
 .query-table { border-collapse: collapse; width: 100%; font-size: .92rem; }
 .query-table th, .query-table td { text-align: left; border-bottom: 1px solid var(--border-soft); padding: var(--sp-5) var(--sp-10); vertical-align: top; }

@@ -15,6 +15,7 @@ import { Decoration, EditorView, type DecorationSet, type WidgetType } from "@co
 import type { SyntaxNode } from "@lezer/common";
 import { galleryPictures, type MdSpec } from "../../embeds/markdown";
 import { continuation, fenceKind, GALLERY_TITLE, parseFence } from "../../embeds/syntax";
+import { DataviewWidget } from "./dataviewWidget";
 import { idAfter, readViews, viewsOf, type PageViews } from "../../tables/views";
 import { richContext, richDark, richLook, richRefresh, type RichContext } from "./context";
 import { ColumnsWidget } from "./columnsWidget";
@@ -246,7 +247,7 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
   if (name === "FencedCode") {
     const info = node.getChild("CodeInfo");
     const word = info ? state.sliceDoc(info.from, info.to).trim().toLowerCase() : "";
-    if (word !== "mermaid" && !(ctx && fenceKind(word))) return;
+    if (word !== "mermaid" && !(ctx && fenceKind(word)) && !(ctx?.renderQuery && word === "dataview")) return;
   }
   const at = nestedBlock(state, chain, node);
   if (!at) return;
@@ -271,6 +272,10 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
         // A fence of a kind of embed with no key line is an ordinary code block: nothing is drawn over it.
         const spec = parseFence(kind, body);
         if (spec) draw(new MdEmbedWidget(spec, source, lines, body, ctx, d.stamp, marksFor(source, lens)));
+        return;
+      }
+      if (ctx?.renderQuery && info && state.sliceDoc(info.from, info.to).trim().toLowerCase() === "dataview") {
+        draw(new DataviewWidget(body.join("\n"), source, ctx));
         return;
       }
       draw(new MermaidWidget(body.join("\n"), d.dark));
@@ -342,6 +347,11 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
       if (spec && ctx) {
         const source = state.sliceDoc(from, to);
         out.push(replaceBlock(new MdEmbedWidget(spec, source, source.split("\n"), fenceBody, ctx, d.stamp, { first: "", rest: "" })).range(from, to));
+        return;
+      }
+      if (lang === "dataview" && ctx?.renderQuery && !active) {
+        const source = state.sliceDoc(from, to);
+        out.push(replaceBlock(new DataviewWidget(fenceBody.join("\n"), source, ctx)).range(from, to));
         return;
       }
       if (lang === "mermaid" && !active) {

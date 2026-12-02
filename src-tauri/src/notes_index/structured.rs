@@ -210,22 +210,28 @@ struct Candidate {
     seen: HashMap<String, Vec<String>>,
 }
 
-/// The pages of the folder notebooks that meet the query (checked with `check`), sorted by its keys, at most its limit.
-pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
+/// The `FROM ... WHERE` part of the pages a source names, and its arguments.
+fn source_filter(from: &Source) -> (String, Vec<Sql>) {
     let mut filter = String::from(" FROM pages p WHERE p.kind = 'md'");
     let mut args: Vec<Sql> = Vec::new();
-    if !q.from.notebooks.is_empty() {
-        let marks: Vec<String> = q.from.notebooks.iter().map(|n| { args.push(Sql::Text(n.clone())); format!("?{}", args.len()) }).collect();
+    if !from.notebooks.is_empty() {
+        let marks: Vec<String> = from.notebooks.iter().map(|n| { args.push(Sql::Text(n.clone())); format!("?{}", args.len()) }).collect();
         filter.push_str(&format!(" AND p.notebook IN ({})", marks.join(", ")));
     }
-    if let Some(folder) = q.from.folder.as_deref().map(|f| f.trim_matches('/')).filter(|f| !f.is_empty()) {
+    if let Some(folder) = from.folder.as_deref().map(|f| f.trim_matches('/')).filter(|f| !f.is_empty()) {
         args.push(Sql::Text(format!("{}/%", like_escape(folder))));
         filter.push_str(&format!(" AND p.path LIKE ?{} ESCAPE '\\'", args.len()));
     }
-    if let Some(tag) = q.from.tag.as_deref().map(|t| t.trim().trim_start_matches('#').to_lowercase()).filter(|t| !t.is_empty()) {
+    if let Some(tag) = from.tag.as_deref().map(|t| t.trim().trim_start_matches('#').to_lowercase()).filter(|t| !t.is_empty()) {
         args.push(Sql::Text(tag));
         filter.push_str(&format!(" AND EXISTS (SELECT 1 FROM tags t WHERE t.page = p.id AND t.tag = ?{})", args.len()));
     }
+    (filter, args)
+}
+
+/// The pages of the folder notebooks that meet the query (checked with `check`), sorted by its keys, at most its limit.
+pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
+    let (filter, args) = source_filter(&q.from);
     let pages: Vec<(i64, QueryRow)> = {
         let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms{filter} ORDER BY p.notebook, p.path"))?;
         let rows = stmt
@@ -276,6 +282,146 @@ pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
         out = present;
     }
     Ok(out.into_iter().take(q.limit.unwrap_or(500).clamp(1, MAX_ROWS)).map(|c| c.row).collect())
+}
+
+// ---- Dataview-style queries (OBS-2) ----------------------------------------------------------------------------------
+
+/// The most pages and tasks a Dataview block reads. A source with more says so (`truncated`).
+pub const MAX_DQL_PAGES: usize = 5000;
+pub const MAX_DQL_TASKS: usize = 20000;
+
+#[derive(Deserialize, Default, Debug, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DqlQuery {
+    pub from: Source,
+    /// Also return the task lines of those pages.
+    pub tasks: bool,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DqlField {
+    pub line: u32,
+    /// The field is on a list item or task line.
+    pub item: bool,
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DqlTask {
+    pub line: u32,
+    pub done: bool,
+    pub text: String,
+    pub due: Option<String>,
+    pub owner: Option<String>,
+    pub priority: Option<String>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DqlPage {
+    pub notebook: String,
+    pub path: String,
+    pub title: String,
+    pub sha256: String,
+    pub mtime_ms: i64,
+    pub tags: Vec<String>,
+    /// The front matter, as in a saved query's row.
+    pub props: serde_json::Map<String, Value>,
+    pub fields: Vec<DqlField>,
+    pub tasks: Vec<DqlTask>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DqlResult {
+    pub pages: Vec<DqlPage>,
+    /// The source held more pages or tasks than a block reads.
+    pub truncated: bool,
+}
+
+/// The pages of a source with their tags, front matter, inline fields and (when asked) task lines, in notebook and path order.
+pub fn dql(conn: &Connection, q: &DqlQuery) -> rusqlite::Result<DqlResult> {
+    let (filter, args) = source_filter(&q.from);
+    let mut pages: Vec<(i64, DqlPage)> = Vec::new();
+    let mut truncated = false;
+    {
+        let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms{filter} ORDER BY p.notebook, p.path LIMIT {}", MAX_DQL_PAGES + 1))?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
+            Ok((r.get::<_, i64>(0)?, DqlPage { notebook: r.get(1)?, path: r.get(2)?, title: r.get(3)?, sha256: r.get(4)?, mtime_ms: r.get(5)?, tags: vec![], props: Default::default(), fields: vec![], tasks: vec![] }))
+        })?;
+        for row in rows {
+            pages.push(row?);
+        }
+    }
+    if pages.len() > MAX_DQL_PAGES {
+        pages.truncate(MAX_DQL_PAGES);
+        truncated = true;
+    }
+    let mut at: HashMap<i64, usize> = HashMap::new();
+    for (i, (id, _)) in pages.iter().enumerate() {
+        at.insert(*id, i);
+    }
+    {
+        let mut stmt = conn.prepare(&format!("SELECT page, tag FROM tags WHERE page IN (SELECT p.id{filter}) ORDER BY page, tag"))?;
+        for row in stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (page, tag) = row?;
+            if let Some(i) = at.get(&page) {
+                pages[*i].1.tags.push(tag);
+            }
+        }
+    }
+    {
+        let mut own: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+        let mut stmt = conn.prepare(&format!("SELECT page, key, value FROM props WHERE page IN (SELECT p.id{filter}) ORDER BY page, rowid"))?;
+        for row in stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+            let (page, key, value) = row?;
+            own.entry(page).or_default().push((key, value));
+        }
+        for (page, pairs) in own {
+            let Some(i) = at.get(&page) else { continue };
+            let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+            for (key, value) in pairs {
+                match grouped.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, values)) => values.push(value),
+                    None => grouped.push((key, vec![value])),
+                }
+            }
+            for (key, mut values) in grouped {
+                let value = if values.len() == 1 { Value::String(values.remove(0)) } else { Value::Array(values.into_iter().map(Value::String).collect()) };
+                pages[*i].1.props.insert(key, value);
+            }
+        }
+    }
+    {
+        let mut stmt = conn.prepare(&format!("SELECT page, line, item, key, value FROM fields WHERE page IN (SELECT p.id{filter}) ORDER BY page, rowid"))?;
+        for row in stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, i64>(0)?, DqlField { line: r.get(1)?, item: r.get::<_, i64>(2)? != 0, key: r.get(3)?, value: r.get(4)? })))? {
+            let (page, field) = row?;
+            if let Some(i) = at.get(&page) {
+                pages[*i].1.fields.push(field);
+            }
+        }
+    }
+    if q.tasks {
+        let mut stmt = conn.prepare(&format!("SELECT page, line, done, text, due, owner, priority FROM tasks WHERE page IN (SELECT p.id{filter}) ORDER BY page, line"))?;
+        let mut count = 0;
+        for row in stmt.query_map(params_from_iter(args.iter()), |r| {
+            Ok((r.get::<_, i64>(0)?, DqlTask { line: r.get(1)?, done: r.get::<_, i64>(2)? != 0, text: r.get(3)?, due: r.get(4)?, owner: r.get(5)?, priority: r.get(6)? }))
+        })? {
+            let (page, task) = row?;
+            count += 1;
+            if count > MAX_DQL_TASKS {
+                truncated = true;
+                break;
+            }
+            if let Some(i) = at.get(&page) {
+                pages[*i].1.tasks.push(task);
+            }
+        }
+    }
+    Ok(DqlResult { pages: pages.into_iter().map(|(_, p)| p).collect(), truncated })
 }
 
 #[cfg(test)]
