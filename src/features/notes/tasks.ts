@@ -114,3 +114,15 @@ export function tickLine(line: string, done: boolean): string | null {
   if (!m) return null;
   return `${m[1]}${done ? "x" : " "}${m[3]}${done ? m[4] : m[4].replace(DONE_DATE, "")}`;
 }
+
+/** `text` with the box of the task on line `line` (from 0) ticked or cleared, as `tickLine` does; null when that line is not a
+ *  task line. A line ending keeps the form it had. */
+export function tickTextLine(text: string, line: number, done: boolean): string | null {
+  const lines = text.split("\n");
+  if (line < 0 || line >= lines.length) return null;
+  const cr = lines[line].endsWith("\r") ? "\r" : "";
+  const next = tickLine(lines[line].slice(0, lines[line].length - cr.length), done);
+  if (next === null) return null;
+  lines[line] = next + cr;
+  return lines.join("\n");
+}

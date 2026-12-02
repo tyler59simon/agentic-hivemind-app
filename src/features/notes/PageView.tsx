@@ -1,7 +1,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
+import { createContext, isValidElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import Markdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
+
 import { MathView } from "../../ui/Math";
 import { Mermaid, mermaidSource } from "../../ui/Mermaid";
 import { useWorkspace } from "../../workspace/store";
@@ -15,7 +16,8 @@ import { folderOf, isMarkdown } from "../../lib/notebooks";
 import { scrollBehavior } from "../../lib/motion";
 import { webImageNote } from "../../lib/webImage";
 
-const PLUGINS = [remarkGfm, remarkEmbeds, remarkWikilinks, remarkHighlights, remarkCallouts];
+// Live draws only `~~x~~` as strikethrough, so Reading does too (remark-gfm would also take `~x~`).
+const PLUGINS: NonNullable<Options["remarkPlugins"]> = [[remarkGfm, { singleTilde: false }], remarkEmbeds, remarkWikilinks, remarkHighlights, remarkCallouts];
 const keepUrl = (url: string) => (url.startsWith(WIKI_PREFIX) || url.startsWith(WIKI_PICTURE) ? url : defaultUrlTransform(url));
 
 /** Follow a `[[link]]`; `from` is the path of the page it is in when that is an embedded page, so it resolves from that
@@ -61,13 +63,26 @@ function Embed({ target, heading, blockId, read, watch, onLink, pictures, eager 
   );
 }
 
+/** The line (from 1, in the text Reading parses) of the task item being drawn. */
+const TaskLine = createContext<number | null>(null);
+
+function TaskBox({ checked, type, onTask, sourceLine, ...rest }: {
+  checked?: boolean; type?: string; onTask?: (line: number, done: boolean) => void; sourceLine: { current: (line: number) => number };
+}) {
+  const line = useContext(TaskLine);
+  if (type !== "checkbox" || !onTask || line === null) return <input type={type} checked={checked} disabled readOnly {...rest} />;
+  return <input type="checkbox" checked={!!checked} onChange={() => onTask(sourceLine.current(line - 1), !checked)} {...rest} />;
+}
+
 /** A Markdown page as it reads. `[[links]]` call `onLink`; web links open in the browser; nothing else navigates the app.
  *  Pictures beside the page load through `hmfile` from `pictures.base` (the grant's prefix), relative to `folder`.
  *  Callouts, highlights, math, picture widths and `![[embeds]]` render as in Live (NS-3A); `embed` reads an embedded
  *  page, and without it an embed shows as a link. `eager` loads every picture at once instead of as it scrolls into view,
  *  for a copy drawn off screen to print. */
-export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, eager }: {
+export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, eager, onToggleTask }: {
   text: string; tabId: string; onLink: Follow;
+  /** Called with a task's source line (from 0) and whether its box should now be ticked. Without it the boxes stay disabled. */
+  onToggleTask?: (line: number, done: boolean) => void;
   pictures?: Pictures; embed?: (target: string) => Promise<EmbedPage | null>; watch?: Watch; nested?: boolean; eager?: boolean;
 }) {
   const reveal = useWorkspace((s) => s.reveal);
@@ -115,6 +130,13 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
           ? <img src={url} alt={label} loading={eager ? "eager" : "lazy"} width={width} height={height} />
           : <span className="muted" title={raw}>[{label || "image"}]{webImageNote(raw) ? ` ${webImageNote(raw)}` : ""}</span>;
       },
+      // The box has no position of its own, so the task item around it says which line it is.
+      li: ({ node, children, ...rest }) => {
+        const line = node?.position?.start.line;
+        const task = (rest.className ?? "").split(" ").includes("task-list-item") && line !== undefined;
+        return task ? <TaskLine.Provider value={line}><li {...rest}>{children}</li></TaskLine.Provider> : <li {...rest}>{children}</li>;
+      },
+      input: ({ node: _node, checked, type, disabled: _disabled, ...rest }) => <TaskBox checked={checked} type={type} onTask={nested ? undefined : onToggleTask} sourceLine={sourceLine} {...rest} />,
       code: ({ node: _node, className, children, ...rest }) => {
         const source = String(children ?? "");
         if (source.startsWith(MATH_MARK)) return <MathView tex={source.slice(MATH_MARK.length)} display={false} />;
@@ -144,7 +166,7 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
       },
       h1: heading("h1"), h2: heading("h2"), h3: heading("h3"), h4: heading("h4"), h5: heading("h5"), h6: heading("h6"),
     };
-  }, [tabId, onLink, base, folder, files, embed, watch, nested, eager]);
+  }, [tabId, onLink, base, folder, files, embed, watch, nested, eager, onToggleTask]);
   const body = text.trim()
     ? <Markdown remarkPlugins={PLUGINS} components={components} urlTransform={keepUrl}>{prepared.text}</Markdown>
     : nested ? null : <p className="muted">This page is empty. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> to write.</p>;

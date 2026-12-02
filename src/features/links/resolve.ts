@@ -110,6 +110,15 @@ const pageChoice = (ref: FileRef, title: string | null): Choice => ({
 
 const noteChoice = (note: MemoryNote): Choice => ({ label: note.title, detail: `Memory note in ${note.domain}`, explicit: `mem:${note.title}`, open: { note } });
 
+/** The page a PDF link names: `file.pdf#page=3` (or `#page=3|alias`) is 3; any other fragment, or a page that is not a
+ *  positive whole number, is null. */
+export function pdfPageOf(target: string): number | null {
+  const at = target.split("|")[0].indexOf("#");
+  if (at < 0) return null;
+  const m = /^page=([1-9]\d*)$/.exec(target.split("|")[0].slice(at + 1).trim());
+  return m ? Number(m[1]) : null;
+}
+
 /** The page part of a link target: without its `#heading` or `^block` and without an alias. */
 export const pagePart = (target: string) => target.split("|")[0].split(/[#^]/)[0].trim();
 

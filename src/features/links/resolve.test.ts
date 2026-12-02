@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolvePage } from "./resolve";
+import { pdfPageOf, resolvePage } from "./resolve";
 
 const pages = ["Inbox.md", "Projects/Plan.md", "Projects/Notes.md", "Archive/Plan.md", "Archive/Old/Notes.md", "Logs/run.log", "Deep/a/b/Only.md"];
 const from = (path: string) => ({ notebook: "nb-1", path });
@@ -46,5 +46,18 @@ describe("resolvePage", () => {
     }
     // A rich page with no Markdown twin answers to its bare name.
     expect(resolvePage("Only", from("Other.md"), both)).toEqual(at("Dir/Only.hmdoc"));
+  });
+});
+
+describe("pdfPageOf", () => {
+  it("reads #page=N, with or without an alias, and nothing else", () => {
+    expect(pdfPageOf("a.pdf#page=3")).toBe(3);
+    expect(pdfPageOf("a.pdf#page=12|alias")).toBe(12);
+    expect(pdfPageOf("a.pdf#page=0")).toBeNull();
+    expect(pdfPageOf("a.pdf#page=x")).toBeNull();
+    expect(pdfPageOf("a.pdf#page=-2")).toBeNull();
+    expect(pdfPageOf("a.pdf#Heading")).toBeNull();
+    expect(pdfPageOf("a.pdf|page=3")).toBeNull();
+    expect(pdfPageOf("a.pdf")).toBeNull();
   });
 });

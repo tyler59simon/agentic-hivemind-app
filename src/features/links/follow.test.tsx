@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const pages: Record<string, string[]> = { "nb-1": ["Inbox.md", "Own.md"], "nb-2": ["Plan.md", "Solo.md"], "nb-3": ["Plan.md"] };
+const pages: Record<string, string[]> = { "nb-1": ["Inbox.md", "Own.md", "Scan.pdf"], "nb-2": ["Plan.md", "Solo.md"], "nb-3": ["Plan.md"] };
 const files = new Map<string, string>();
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -90,6 +90,19 @@ describe("following a link", () => {
     // Every [[Plan]] of the page that named the page part, with headings and aliases kept, and not the code or other names.
     expect(text()).toBe("Go to [[Side/Plan]] and [[Side/Plan#Part|the plan]], not [[Plan2]] or `[[Plan]]`.\n");
     expect(document.querySelector("[role=dialog]")).toBeNull();
+  });
+
+  it("opens a PDF at the page its link names, and ignores other fragments", async () => {
+    const { usePdfStore } = await import("../pdf/store");
+    usePdfStore.setState({ goto: {} });
+    await act(async () => { await go("Scan.pdf#page=3|the scan"); });
+    expect(opened).toHaveLength(1);
+    expect(usePdfStore.getState().goto).toEqual({ [Object.keys(usePdfStore.getState().goto)[0]]: 3 });
+    usePdfStore.setState({ goto: {} });
+    await act(async () => { await go("Scan.pdf#section"); });
+    await act(async () => { await go("Scan.pdf#page=0"); });
+    expect(opened).toHaveLength(3);
+    expect(usePdfStore.getState().goto).toEqual({});
   });
 
   it("a missing page offers to create it, where a new page would go", async () => {

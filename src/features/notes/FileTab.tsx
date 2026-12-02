@@ -31,6 +31,7 @@ import { PageMergeDialog } from "../editor/MergeDialog";
 import { useFollowLink } from "../links/follow";
 import { linkStyleOf, linkTo } from "../links/linkStyle";
 import { bookmarkOfTab, toggleBookmark } from "./bookmarkActions";
+import { tickTextLine } from "./tasks";
 import { convertToRich, movePath, openPage, renamed, saveBothVersions, saveCopy, trashPath } from "./actions";
 import { DeleteConfirm } from "./DeleteConfirm";
 import { forgetRecent } from "./opening";
@@ -600,6 +601,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
         )
         : mode === "reading"
         ? <PageView text={doc.text} tabId={tab.id} onLink={follow}
+          onToggleTask={doc.status === "readOnly" || arriving ? undefined : (line, done) => { const next = tickTextLine(doc.text, line, done); if (next !== null) edit(key, next); }}
           pictures={{ base: pictures.data, folder: loose ? "" : folderOf(ref.path), files }} embed={loose ? undefined : rich.readEmbed} watch={loose ? undefined : rich.watchEmbed} />
         : (
           <div className={`note file-editor${markdown ? " doc-column" : ""}`}>

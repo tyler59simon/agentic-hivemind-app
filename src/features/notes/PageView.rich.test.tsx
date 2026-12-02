@@ -190,3 +190,38 @@ describe("reading a page", () => {
     expect(el.querySelector("a.wikilink")?.textContent).toBe("Q1");
   });
 });
+
+describe("MD-0 reading fixes", () => {
+  it("does not draw front matter, and keeps line numbers", async () => {
+    const el = await render("---\ntitle: A\ntags: [x]\n---\n# Head\n\ntext");
+    expect(el.querySelector("hr")).toBeNull();
+    expect(el.textContent).not.toContain("title: A");
+    expect(el.querySelector("h1")?.textContent).toBe("Head");
+    expect(el.querySelector("h1")?.id).toBe("t-l4");
+    expect(prepare("---\na: 1\n---\nx").text).toBe("\n\n\nx");
+  });
+
+  it("leaves a rule that is not front matter", async () => {
+    const el = await render("text\n\n---\n\nmore");
+    expect(el.querySelector("hr")).not.toBeNull();
+  });
+
+  it("strikes ~~x~~ but not ~x~", async () => {
+    const el = await render("~~gone~~ and ~kept~");
+    expect(el.querySelector("del")?.textContent).toBe("gone");
+    expect(el.textContent).toContain("~kept~");
+  });
+
+  it("toggles a task through onToggleTask, with the source line, and keeps boxes disabled without it", async () => {
+    const calls: [number, boolean][] = [];
+    const el = await render("---\na: 1\n---\n- [ ] one\n- [x] two", { onToggleTask: (l, d) => calls.push([l, d]) });
+    const boxes = [...el.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect(boxes.map((b) => b.disabled)).toEqual([false, false]);
+    await act(async () => boxes[0].click());
+    await act(async () => boxes[1].click());
+    expect(calls).toEqual([[3, true], [4, false]]);
+    await act(async () => root?.unmount());
+    const off = await render("- [ ] one");
+    expect(off.querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
+  });
+});

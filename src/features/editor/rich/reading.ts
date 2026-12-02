@@ -3,6 +3,7 @@
 // rewritten before Markdown parsing: math becomes code (which keeps its backslashes), comments go. Highlights and
 // callouts are remark plugins over the parsed tree.
 import { GFM, parser as baseParser } from "@lezer/markdown";
+import { frontBlock } from "../../notes/frontmatter";
 import { blockMarker, parseCallout, parseEmbed } from "./parse";
 import { richSyntax } from "./syntax";
 
@@ -25,7 +26,16 @@ export interface Prepared { text: string; sourceLine: (line: number) => number }
 /** The page text with `$math$` as marked code spans, `$$` blocks as ```math fences, and `%%comments%%` removed. A fence
  *  keeps the quote or list it is in; the lines it adds are mapped back to the source, so the Outline's line numbers
  *  still match (Codex review of 398b956 and its re-review). */
-export function prepare(text: string): Prepared {
+export function prepare(source: string): Prepared {
+  // Front matter is shown by the Properties panel, not drawn as a rule and a heading; its lines go empty, so the others
+  // keep their line numbers.
+  const front = frontBlock(source);
+  let text = source;
+  if (front) {
+    const at = source.indexOf("\n", front.close);
+    const end = at < 0 ? source.length : at;
+    text = source.slice(0, end).replace(/[^\n]/g, "") + source.slice(end);
+  }
   if (!text.includes("$") && !text.includes("%%") && !text.includes("^")) return { text, sourceLine: (n) => n };
   const edits: { from: number; to: number; insert: string }[] = [];
   const lineStart = (pos: number) => text.lastIndexOf("\n", pos - 1) + 1;

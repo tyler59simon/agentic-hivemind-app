@@ -6,15 +6,16 @@ import { useCallback, type ReactNode } from "react";
 import { keyOf, edit, useDocuments } from "../../documents/store";
 import type { FileRef } from "../../documents/keys";
 import { classify } from "../../lib/errors";
-import { isRichDoc } from "../../lib/notebooks";
+import { isPdf, isRichDoc } from "../../lib/notebooks";
 import { useApp } from "../../store";
 import { Confirm, Modal } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
 import { createMissingPage, openPage } from "../notes/actions";
+import { requestPdfPage } from "../pdf/store";
 import { mapLinks } from "./rewrite";
 import { loadEnv } from "./env";
-import { resolveLink, samePage, type Choice, type Linked, type MemoryNote, type PageEnv } from "./resolve";
+import { pdfPageOf, resolveLink, samePage, type Choice, type Linked, type MemoryNote, type PageEnv } from "./resolve";
 
 /** Open a memory note from a link. */
 export function openMemoryNote(note: MemoryNote, split: boolean) {
@@ -26,6 +27,13 @@ export function openMemoryNote(note: MemoryNote, split: boolean) {
 export function openChoice(choice: Choice, split: boolean) {
   if ("ref" in choice.open) openPage(choice.open.ref, { split });
   else openMemoryNote(choice.open.note, split);
+}
+
+/** Open a page a link named; a PDF link with `#page=N` opens that page. */
+function openLinked(ref: FileRef, target: string, split: boolean) {
+  openPage(ref, { split });
+  const page = isPdf(ref.path) ? pdfPageOf(target) : null;
+  if (page) requestPdfPage(ref, page);
 }
 
 /** Write the explicit form into the page where the link was followed from: every `[[target]]` there that names the same
@@ -51,7 +59,7 @@ export function useFollowLink(from: FileRef, pages: string[], ask: (node: ReactN
     const source = at === undefined ? from : { ...from, path: at };
     const own = source.notebook === from.notebook ? pages : undefined;
     const hit = resolveLink(target, source, env, own);
-    if ("ref" in hit) return openPage(hit.ref, { split });
+    if ("ref" in hit) return openLinked(hit.ref, target, split);
     if ("note" in hit) return openMemoryNote(hit.note, split);
     if ("absent" in hit) { toast(hit.absent, "warn"); return; }
     if ("ambiguous" in hit) {
@@ -63,7 +71,8 @@ export function useFollowLink(from: FileRef, pages: string[], ask: (node: ReactN
               <li key={choice.explicit + choice.label}>
                 <button className="link" onClick={() => {
                   ask(null);
-                  openChoice(choice, split);
+                  if ("ref" in choice.open) openLinked(choice.open.ref, target, split);
+                  else openChoice(choice, split);
                   if (at === undefined) writeExplicit(from, target, choice, env, pages);
                 }}>{choice.label}</button>
                 {choice.detail && <span className="muted small"> · {choice.detail}</span>}

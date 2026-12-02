@@ -67,7 +67,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { FileTab } = await import("../notes/FileTab");
 const { useWorkspace } = await import("../../workspace/store");
-const { usePdfStore } = await import("./store");
+const { usePdfStore, requestPdfPage } = await import("./store");
 const { setDocZoomOf, useDocZooms } = await import("../../lib/docZoom");
 
 let root: Root | null = null;
@@ -89,7 +89,7 @@ beforeEach(async () => {
   textCalls = 0;
   localStorage.clear();
   useDocZooms.setState({ zooms: {}, loose: {} });
-  usePdfStore.setState({ sessions: {}, refs: {} });
+  usePdfStore.setState({ sessions: {}, refs: {}, goto: {} });
   useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
 });
 afterEach(async () => {
@@ -111,6 +111,23 @@ const allDrawn = () => canvases().length === 3 && canvases().every((c) => c.widt
 async function untilDrawn() {
   for (let i = 0; i < 50 && !allDrawn(); i++) await settle(20);
 }
+
+describe("a link to a page of a PDF", () => {
+  it("scrolls to that page once the viewer has its pages, and takes the request", async () => {
+    const shown: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) { shown.push(this.getAttribute("data-pdf-page") ?? ""); };
+    try {
+      requestPdfPage({ notebook: "nb-1", path: "Report.pdf" }, 3);
+      await mount(false);
+      await untilDrawn();
+      expect(shown).toContain("3");
+      expect(usePdfStore.getState().goto).toEqual({});
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+});
 
 describe("drawing the pages of a PDF", () => {
   it("draws every page from the open document when the load StrictMode threw away finishes last", async () => {

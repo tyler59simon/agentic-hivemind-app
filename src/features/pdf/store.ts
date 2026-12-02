@@ -51,9 +51,25 @@ const initial: PdfSession = {
 interface PdfStoreState {
   sessions: Record<string, PdfSession>;
   refs: Record<string, FileRef>;
+  /** A page (from 1) a link asked a PDF tab to show; the viewer takes it once it has drawn the pages. */
+  goto: Record<string, number>;
 }
 
-export const usePdfStore = create<PdfStoreState>(() => ({ sessions: {}, refs: {} }));
+export const usePdfStore = create<PdfStoreState>(() => ({ sessions: {}, refs: {}, goto: {} }));
+
+/** Ask the viewer of `ref` to scroll to `page` (from 1), now or when it opens. */
+export function requestPdfPage(ref: FileRef, page: number) {
+  usePdfStore.setState((s) => ({ goto: { ...s.goto, [pdfKey(ref)]: page } }));
+}
+
+/** The viewer has acted on the request for `key`. */
+export function clearPdfPage(key: string) {
+  usePdfStore.setState((s) => {
+    if (!(key in s.goto)) return s;
+    const { [key]: _gone, ...goto } = s.goto;
+    return { goto };
+  });
+}
 
 export const pdfKey = (ref: FileRef) => docKey({ kind: "file", file: ref });
 const MAX_UNDO = 100;

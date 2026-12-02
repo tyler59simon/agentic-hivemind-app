@@ -87,3 +87,13 @@ describe("ticking a task changes the box and nothing else", () => {
     expect(tickLine("- plain bullet", true)).toBeNull();
   });
 });
+
+describe("tickTextLine", () => {
+  it("ticks one line of the page and keeps its line ending", async () => {
+    const { tickTextLine } = await import("./tasks");
+    expect(tickTextLine("a\n- [ ] x\n- [ ] y", 1, true)).toBe("a\n- [x] x\n- [ ] y");
+    expect(tickTextLine("- [x] x\r\nb", 0, false)).toBe("- [ ] x\r\nb");
+    expect(tickTextLine("a\nb", 0, true)).toBeNull();
+    expect(tickTextLine("a", 5, true)).toBeNull();
+  });
+});

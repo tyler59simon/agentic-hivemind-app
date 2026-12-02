@@ -42,9 +42,44 @@ function excalidrawAssets(): Plugin {
   };
 }
 
+/** pdf.js's data files, served by Hivemind itself (`src/lib/pdfjs.ts` names `/pdfjs/`): `cmaps` (fonts of Chinese, Japanese
+ *  and Korean documents), `standard_fonts` (the 14 base fonts a PDF may leave out) and `wasm` (the JPEG 2000, JBIG2 and
+ *  colour decoders). They are served from the package in development and copied to `dist/pdfjs/` by the build. */
+function pdfjsAssets(): Plugin {
+  const root = resolve(process.cwd(), "node_modules/pdfjs-dist");
+  const folders = ["cmaps", "standard_fonts", "wasm"];
+  const base = "/pdfjs/";
+  const types: Record<string, string> = { ".wasm": "application/wasm", ".js": "text/javascript", ".bcmap": "application/octet-stream" };
+  const kind = (file: string) => types[file.slice(file.lastIndexOf(".")).toLowerCase()] ?? "application/octet-stream";
+  const walk = (dir: string): string[] => readdirSync(dir).flatMap((n: string) => (statSync(join(dir, n)).isDirectory() ? walk(join(dir, n)) : [join(dir, n)]));
+  return {
+    name: "hivemind-pdfjs-assets",
+    configureServer(server) {
+      server.middlewares.use(base, (req: { url?: string }, res: { statusCode: number; setHeader(k: string, v: string): void; end(b?: unknown): void }, next: () => void) => {
+        // Only a file inside one of the three folders is ever served.
+        const name = decodeURIComponent((req.url ?? "").split("?")[0]).replace(/^\/+/, "");
+        const file = resolve(root, name);
+        if (!folders.some((f) => file.startsWith(resolve(root, f) + sep))) { next(); return; }
+        try {
+          const bytes = readFileSync(file);
+          res.setHeader("Content-Type", kind(file));
+          res.end(bytes);
+        } catch { next(); }
+      });
+    },
+    generateBundle() {
+      for (const folder of folders) {
+        for (const file of walk(resolve(root, folder))) {
+          this.emitFile({ type: "asset", fileName: `pdfjs/${relative(root, file).split(sep).join("/")}`, source: readFileSync(file) });
+        }
+      }
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react(), excalidrawAssets()],
+  plugins: [react(), excalidrawAssets(), pdfjsAssets()],
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

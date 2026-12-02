@@ -23,8 +23,8 @@ import type { Tab } from "../../workspace/store";
 import { extractPdfPageSpecs, type PdfAnnotation, type PdfFormFieldInfo, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
 import { SignatureModal } from "./SignatureModal";
 import {
-  addPdfAnnotation, deletePdfPage, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
-  reorderPdfPages, rotatePdfPage, setPdfFormValue, undoPdf, updatePdfAnnotation, type PdfSession,
+  addPdfAnnotation, clearPdfPage, deletePdfPage, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
+  reorderPdfPages, rotatePdfPage, setPdfFormValue, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
 } from "./store";
 import {
   annotationBounds, arrowHeadSvgPoints, centeredBoxOnPage, extractNestedOutline, findSpanMatches,
@@ -898,7 +898,6 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
       if (session.baseBytes) {
         task = await openPdfJsDocument({
           data: session.baseBytes.slice(),
-          useWasm: false,
           enableXfa: false,
           ...(pwd ? { password: pwd } : {}),
         });
@@ -915,7 +914,6 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
         task = await openPdfJsDocument({
           range: transport,
           rangeChunkSize: RANGE_CHUNK,
-          useWasm: false,
           enableXfa: false,
           ...(pwd ? { password: pwd } : {}),
         });
@@ -960,7 +958,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     void (async () => {
       const loaded: (PDFDocumentProxy | null)[] = [];
       for (const bytes of session.mergedSources) {
-        const task = await openPdfJsDocument({ data: bytes.slice(), useWasm: false, enableXfa: false });
+        const task = await openPdfJsDocument({ data: bytes.slice(), enableXfa: false });
         if (!live) { void task.destroy(); return; }
         tasks.push(task);
         loaded.push(await task.promise.catch(() => null));
@@ -1101,6 +1099,14 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     setActivePage(clamped);
     scrollRef.current?.querySelector(`[data-pdf-page="${clamped + 1}"]`)?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
   }, [pages.length]);
+
+  // A `[[file.pdf#page=3]]` link asked for a page: show it once the pages are laid out, then forget the request.
+  const wantedPage = usePdfStore((s) => s.goto[key]);
+  useEffect(() => {
+    if (!wantedPage || !baseDoc || !pages.length) return;
+    jumpToPage(wantedPage - 1);
+    clearPdfPage(key);
+  }, [wantedPage, baseDoc, pages.length, jumpToPage, key]);
 
   // Full-document asynchronous text search across all pages (including unrendered pages).
   useEffect(() => {
@@ -1349,7 +1355,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           <button type="button" className={tool === "strikeout" ? "on" : ""} onClick={() => setTool("strikeout")} title="Strikethrough"><Strikethrough size="1em" aria-hidden /></button>
           <button type="button" className={tool === "note" ? "on" : ""} onClick={() => setTool("note")} title="Sticky note"><StickyNote size="1em" aria-hidden /></button>
           <button type="button" className={tool === "textbox" ? "on" : ""} onClick={() => setTool("textbox")} title="Text box"><Type size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "whiteout" ? "on" : ""} onClick={() => setTool("whiteout")} title="Whiteout and replace text"><Eraser size="1em" aria-hidden /> Whiteout</button>
+          <button type="button" className={tool === "whiteout" ? "on" : ""} onClick={() => setTool("whiteout")} title="Cover with white box: hides text on screen and in print, but does not remove the text underneath; it can still be selected or extracted from the file" aria-label="Cover with white box. The text underneath is not removed."><Eraser size="1em" aria-hidden /> Cover with white box</button>
           <button type="button" className={tool === "ink" ? "on" : ""} onClick={() => setTool("ink")} title="Freehand draw"><PenTool size="1em" aria-hidden /></button>
           <button type="button" className={tool === "rect" ? "on" : ""} onClick={() => setTool("rect")} title="Rectangle"><Square size="1em" aria-hidden /></button>
           <button type="button" className={tool === "line" ? "on" : ""} onClick={() => setTool("line")} title="Line"><Slash size="1em" aria-hidden /> Line</button>

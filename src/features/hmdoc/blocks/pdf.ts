@@ -1,8 +1,7 @@
 // Drawing one page of a PDF (NS-3D). `pdfjs-dist` and its worker are lazy chunks: nothing loads until a PDF page block
 // first draws. The worker is bundled by Vite (`?worker`), not fetched from anywhere. pdf.js 6 has no `isEvalSupported`
 // option any more: its worker never calls `eval` or `new Function`, which the page's CSP (no `unsafe-eval`) would refuse.
-// WebAssembly is off (the CSP has no `wasm-unsafe-eval`), so the JPEG 2000 and JBIG2 decoders, which need it, do not
-// run: a page that holds such an image draws without it.
+// WebAssembly is on (the CSP has `wasm-unsafe-eval`), so JPEG 2000 and JBIG2 images draw (see `lib/pdfjs.ts`).
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";
 import { openPdfJsDocument } from "../../../lib/pdfjs";
 
@@ -12,7 +11,7 @@ const open = new Map<string, { task: Promise<PDFDocumentLoadingTask>; doc: Promi
 async function acquire(url: string): Promise<PDFDocumentProxy> {
   let entry = open.get(url);
   if (!entry) {
-    const task = openPdfJsDocument({ url, useWasm: false, enableXfa: false });
+    const task = openPdfJsDocument({ url, enableXfa: false });
     const doc = task.then((t) => t.promise);
     entry = { task, doc, users: 0 };
     open.set(url, entry);
