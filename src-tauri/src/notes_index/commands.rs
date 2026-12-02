@@ -23,6 +23,18 @@ pub struct SearchResult {
     pub scan_cap: Option<usize>,
 }
 
+/// What a search reports about meaning search: `off` when it was not asked for, `operators` when it was but the query uses
+/// operators (it is skipped, so the model's state does not matter), else the model's state (`status` is read only then).
+fn meaning_state(asked: bool, query: &str, status: impl FnOnce() -> &'static str) -> &'static str {
+    if !asked {
+        "off"
+    } else if query::uses_operators(query) {
+        "operators"
+    } else {
+        status()
+    }
+}
+
 /// Pages matching `query` under `filters`, best first. With no words, the pages the filters keep. With `meaning`, pages
 /// found by what they are about are fused in, when the model is installed.
 #[tauri::command]
@@ -33,12 +45,12 @@ pub async fn index_search(state: State<'_, AppState>, query: String, filters: Op
         let filters = filters.unwrap_or_default();
         let limit = limit.unwrap_or(30);
         let by_meaning = meaning.unwrap_or(false);
-        let how = if by_meaning { index.semantic_status().state } else { "off" };
+        let how = meaning_state(by_meaning, &query, || index.semantic_status().state);
         // A query with operators is exact: pages found by meaning would ignore them, so those are not fused in.
         let fused = by_meaning && !query::uses_operators(&query);
         let found = index.read(|c| {
             if fused {
-                query::search_meaning(c, index.semantic(), &query, &filters, limit).map(|hits| query::Found { hits, scan_capped: None })
+                query::search_meaning(c, index.semantic(), &query, &filters, limit).map(|hits| query::Found { hits, scan_capped: None, text_reads: 0 })
             } else {
                 query::search_found(c, &query, &filters, limit)
             }
@@ -160,4 +172,19 @@ pub async fn index_query(state: State<'_, AppState>, query: Query) -> Result<Vec
         index.read(|c| structured::run(c, &query))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::meaning_state;
+
+    #[test]
+    fn an_operator_query_reports_meaning_skipped_and_never_the_model_state() {
+        let missing = || "missing";
+        assert_eq!(meaning_state(true, "tag:plan", missing), "operators");
+        assert_eq!(meaning_state(true, "a -b", missing), "operators");
+        assert_eq!(meaning_state(true, "plain words", missing), "missing");
+        assert_eq!(meaning_state(false, "tag:plan", missing), "off");
+        assert_eq!(meaning_state(true, "tag:plan", || panic!("the model state is not read")), "operators");
+    }
 }

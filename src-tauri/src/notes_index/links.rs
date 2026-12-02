@@ -28,6 +28,8 @@ pub struct Scanned {
     /// The first heading's text.
     pub title: Option<String>,
     pub headings: Vec<String>,
+    /// For each heading, the index of its line in `body` (0-based), for cutting the page into sections.
+    pub heading_lines: Vec<u32>,
     pub body: String,
     /// The same text as lines with their paragraph breaks and heading levels, for cutting the page into units.
     pub lines: Vec<Line>,
@@ -453,6 +455,7 @@ pub fn scan_markdown(text: &str) -> Scanned {
             let shown = inline(text, &mut cx).trim().to_string();
             if !shown.is_empty() {
                 found.title.get_or_insert_with(|| shown.clone());
+                found.heading_lines.push(body.len() as u32);
                 body.push(shown.clone());
                 found.lines.push(Line::Heading(level, shown.clone()));
                 found.headings.push(shown);

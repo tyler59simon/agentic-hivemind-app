@@ -140,6 +140,8 @@ pub struct Found {
     /// Set (to the cap) when `line:`, `section:` or a `/regex/` needed to read more pages than `scan::MAX_SCANNED`. The pages
     /// it did not read are left out of the results.
     pub scan_capped: Option<usize>,
+    /// How many times the text of a page was read for `line:`, `section:` or a regex (tests).
+    pub text_reads: usize,
 }
 
 /// True when `input` uses anything beyond plain words and phrases.
@@ -205,7 +207,12 @@ impl Build {
             }
             Node::Regex(_) | Node::Line(_) | Node::Section(_) => {
                 self.posts.push(Post::compile(node));
-                format!("hm_post(p.id, {}, (SELECT body FROM fts WHERE rowid = p.id), (SELECT headings FROM fts WHERE rowid = p.id))", self.posts.len() - 1)
+                // NULL (not false) for a page past the cap, so neither the test nor its negation lets it through, and the text is
+                // fetched only for a page that was admitted.
+                format!(
+                    "CASE WHEN hm_admit(p.id) THEN hm_post(p.id, {}, (SELECT body FROM fts WHERE rowid = p.id), (SELECT group_concat(line) FROM heads WHERE page = p.id)) END",
+                    self.posts.len() - 1
+                )
             }
             Node::Word { .. } | Node::Phrase { .. } => "1".into(),
         }
@@ -244,7 +251,7 @@ pub fn search_capped(conn: &Connection, input: &str, filters: &Filters, limit: u
         sql = format!("SELECT {HIT_FIELDS}, p.title, '' FROM pages p WHERE 1 = 1");
         apply_filters(filters, &mut sql, &mut b.args);
     } else {
-        let Some(node) = syntax::parse(input) else { return Ok(Found { hits: Vec::new(), scan_capped: None }) };
+        let Some(node) = syntax::parse(input) else { return Ok(Found { hits: Vec::new(), scan_capped: None, text_reads: 0 }) };
         let kids: Vec<&Node> = match &node {
             Node::And(v) => v.iter().collect(),
             n => vec![n],
@@ -280,14 +287,17 @@ pub fn search_capped(conn: &Connection, input: &str, filters: &Filters, limit: u
     let shared: scan::Shared = std::sync::Arc::new(std::sync::Mutex::new(scan::Scan::new(cap)));
     if scanning {
         let (posts, state) = (std::sync::Arc::new(std::mem::take(&mut b.posts)), shared.clone());
+        let admit_state = shared.clone();
+        conn.create_scalar_function("hm_admit", 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
+            let page: i64 = ctx.get(0)?;
+            Ok(admit_state.lock().unwrap_or_else(|e| e.into_inner()).admit(page))
+        })?;
         conn.create_scalar_function("hm_post", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
             let (page, at): (i64, i64) = (ctx.get(0)?, ctx.get(1)?);
-            let (body, headings): (Option<String>, Option<String>) = (ctx.get(2)?, ctx.get(3)?);
+            let (body, heads): (Option<String>, Option<String>) = (ctx.get(2)?, ctx.get(3)?);
             let Some(post) = usize::try_from(at).ok().and_then(|i| posts.get(i)) else { return Ok(false) };
-            if !state.lock().unwrap_or_else(|e| e.into_inner()).admit(page) {
-                return Ok(false);
-            }
-            let found = post.find(&body.unwrap_or_default(), &headings.unwrap_or_default());
+            state.lock().unwrap_or_else(|e| e.into_inner()).reads += 1;
+            let found = post.find(&body.unwrap_or_default(), &heads.unwrap_or_default());
             let hit = found.is_some();
             if let Some(found) = found {
                 state.lock().unwrap_or_else(|e| e.into_inner()).note(page, found);
@@ -302,22 +312,24 @@ pub fn search_capped(conn: &Connection, input: &str, filters: &Filters, limit: u
     })();
     if scanning {
         let _ = conn.remove_function("hm_post", 4);
+        let _ = conn.remove_function("hm_admit", 1);
     }
     let mut rows = rows?;
     let mut scan_capped = None;
+    let mut text_reads = 0;
     if scanning {
         let state = shared.lock().unwrap_or_else(|e| e.into_inner());
-        rows.retain(|(id, _)| !state.skipped.contains(id));
         for (id, hit) in &mut rows {
             hit.matches = state.matches.get(id).cloned().unwrap_or_default();
         }
         scan_capped = (!state.skipped.is_empty()).then_some(cap);
+        text_reads = state.reads;
     }
     rows.truncate(limit);
     if let (false, Some(node)) = (joined, &root) {
         mark_words(conn, node, &mut rows)?;
     }
-    Ok(Found { hits: rows.into_iter().map(|(_, h)| h).collect(), scan_capped })
+    Ok(Found { hits: rows.into_iter().map(|(_, h)| h).collect(), scan_capped, text_reads })
 }
 
 /// Mark the words of the query in the title and snippet of hits that were not found through one MATCH (the query has an

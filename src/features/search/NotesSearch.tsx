@@ -266,7 +266,7 @@ export function NotesSearchBox({ inputRef }: { inputRef: RefObject<HTMLInputElem
           <div className="search-tools"><BookmarkSearch query={query} /><SyntaxHelp /></div>
           {scanning && <p className="muted small pad">Still indexing, so some pages may be missing.</p>}
           {meaning && <SemanticHint state={how ?? "off"} />}
-          {scanCap !== null && <p className="muted small pad" role="status">line:, section: and regex searches read only the first {scanCap} pages the other terms found, so some pages may be missing. Add words, path: or tag: to narrow the search.</p>}
+          {askedPages && scanCap !== null && <p className="muted small pad" role="status">line:, section: and regex searches read only the first {scanCap} pages the other terms found, so some pages may be missing. Add words, path: or tag: to narrow the search.</p>}
           {!asked && <p className="muted small pad">Type to search memory notes and notebook pages, or pick a filter.</p>}
           {asked && !rows.length && !busy && <p className="muted pad">No matches.</p>}
           <div role="listbox" aria-label="Results">

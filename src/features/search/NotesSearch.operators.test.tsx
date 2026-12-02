@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 let scanCap: number | null = null;
+let meaningOut = "off";
 const MARK = (s: string) => `\u0001${s}\u0002`;
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
@@ -25,7 +26,7 @@ vi.mock("@tauri-apps/api/core", () => ({
             { notebook: "nb-1", path: "Notes.md", kind: "md", title: "Notes", titleMarked: "Notes", mtimeMs: 1, snippet: "", matches: [{ kind: "regex", heading: "", text: `${MARK("Release 2.0")} candidate` }] },
             { notebook: "nb-1", path: "Plain.md", kind: "md", title: "Plain", titleMarked: "Plain", mtimeMs: 1, snippet: "a snippet" },
           ],
-          ms: 1, state: "idle", meaning: "off", scanCap,
+          ms: 1, state: "idle", meaning: meaningOut, scanCap,
         };
       }
       case "lm": return { exit_code: 0, error: null, result: {} };
@@ -65,6 +66,7 @@ async function mount() {
 beforeEach(() => {
   calls.length = 0;
   scanCap = null;
+  meaningOut = "off";
   useNotesSearch.setState({ query: "", filters: NO_FILTERS, meaning: false, open: false, focusTick: 0 });
   useApp.setState({ domain: "demo", project: null });
   useWorkspace.setState({
@@ -137,5 +139,41 @@ describe("results of line:, section: and /regex/", () => {
     await setValue(input(), "/beta/");
     await settle();
     expect(document.querySelector(".search-panel")?.textContent).not.toContain("read only the first");
+  });
+
+  it("drops the cap note when a memory-only filter hides the notebook results", async () => {
+    scanCap = 5000;
+    await mount();
+    await act(async () => input().focus());
+    await setValue(input(), "/beta/");
+    await settle();
+    expect(document.querySelector(".search-panel")?.textContent).toContain("read only the first 5000 pages");
+    await act(async () => { useNotesSearch.getState().setFilters({ noteType: "plan" }); });
+    await settle();
+    expect(document.querySelector(".search-panel")?.textContent).not.toContain("read only the first");
+  });
+});
+
+describe("meaning search with operators", () => {
+  it("says meaning was skipped and does not show the model install prompt", async () => {
+    meaningOut = "operators";
+    useNotesSearch.setState({ meaning: true });
+    await mount();
+    await act(async () => input().focus());
+    await setValue(input(), "tag:plan");
+    await settle();
+    const text = document.querySelector(".search-panel")?.textContent ?? "";
+    expect(text).toContain("Meaning search is skipped for searches that use operators");
+    expect(text).not.toContain("Semantic search needs");
+  });
+
+  it("still shows the install prompt when the query uses meaning and the model is missing", async () => {
+    meaningOut = "missing";
+    useNotesSearch.setState({ meaning: true });
+    await mount();
+    await act(async () => input().focus());
+    await setValue(input(), "plain words");
+    await settle();
+    expect(document.querySelector(".search-panel")?.textContent).toContain("Semantic search needs");
   });
 });

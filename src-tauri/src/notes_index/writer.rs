@@ -119,6 +119,7 @@ pub fn remove_page(conn: &Connection, sem: &Semantic, id: i64) -> rusqlite::Resu
     conn.prepare_cached("DELETE FROM tasks WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM props WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM aliases WHERE page = ?1")?.execute([id])?;
+    conn.prepare_cached("DELETE FROM heads WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM pages WHERE id = ?1")?.execute([id])?;
     Ok(())
 }
@@ -260,6 +261,13 @@ pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &s
         let mut insert = conn.prepare_cached("INSERT INTO props (page, key, value) VALUES (?1, ?2, ?3)").map_err(sql)?;
         for prop in &page.props {
             insert.execute(params![id, prop.key, prop.value]).map_err(sql)?;
+        }
+    }
+    conn.prepare_cached("DELETE FROM heads WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;
+    {
+        let mut insert = conn.prepare_cached("INSERT INTO heads (page, line) VALUES (?1, ?2)").map_err(sql)?;
+        for line in &page.heading_lines {
+            insert.execute(params![id, line]).map_err(sql)?;
         }
     }
     conn.prepare_cached("DELETE FROM aliases WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;

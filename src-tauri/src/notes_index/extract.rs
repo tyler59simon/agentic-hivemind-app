@@ -21,6 +21,8 @@ pub fn kind_of(name: &str) -> Option<&'static str> {
 pub struct Extracted {
     pub title: String,
     pub headings: String,
+    /// The line of `body` each heading is on.
+    pub heading_lines: Vec<u32>,
     pub body: String,
     /// The text as lines with paragraph breaks and heading levels, for cutting the page into units.
     pub lines: Vec<Line>,
@@ -78,7 +80,7 @@ pub fn extract(kind: &str, name: &str, bytes: &[u8]) -> Extracted {
     let mut tags = scanned.tags;
     tags.sort();
     tags.dedup();
-    Extracted { title: scanned.title.filter(|t| !t.is_empty()).unwrap_or(stem), headings: scanned.headings.join("\n"), body: scanned.body, lines: scanned.lines, tags, links: scanned.links, props: scanned.props, tasks: scanned.tasks, aliases: scanned.aliases }
+    Extracted { title: scanned.title.filter(|t| !t.is_empty()).unwrap_or(stem), headings: scanned.headings.join("\n"), heading_lines: scanned.heading_lines, body: scanned.body, lines: scanned.lines, tags, links: scanned.links, props: scanned.props, tasks: scanned.tasks, aliases: scanned.aliases }
 }
 
 // ---- canvases ------------------------------------------------------------------------------------------------------

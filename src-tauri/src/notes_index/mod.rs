@@ -776,6 +776,42 @@ mod tests {
     }
 
     #[test]
+    fn pages_past_the_scan_cap_are_neither_read_nor_let_through_by_an_exclusion() {
+        let dir = scratch();
+        let index = ops(&dir);
+        let run = |q: &str, cap: usize| index.read(|c| query::search_capped(c, q, &Filters::default(), 50, cap)).unwrap();
+        // Cap 0: no page is read, and `-/x/` does not list pages it did not read.
+        let none = run("-/zzzz/", 0);
+        assert_eq!((none.hits.len(), none.text_reads, none.scan_capped), (0, 0, Some(0)));
+        // A page another branch of an OR matches stays, read or not.
+        let either = run("-/zzzz/ OR path:archive", 0);
+        assert_eq!(either.hits.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["Archive/Old.md"]);
+        // With a cap of two over four pages, only two are read at all.
+        let two = run("/e/", 2);
+        assert_eq!((two.text_reads, two.hits.len()), (2, 2));
+        let excluded = run("-/zzzz/", 2);
+        assert_eq!((excluded.text_reads, excluded.hits.len()), (2, 2));
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn a_paragraph_that_repeats_a_heading_does_not_move_a_section_boundary() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Tricky.md", &"# T__Risks__alpha__## Risks__beta__```__# Not a heading__gamma__```__delta".replace("__", "\n"));
+        let index = started(&dir);
+        index.sync(vec![nb]);
+        index.flush();
+        assert!(ask(&index, "section:(alpha beta)").is_empty(), "alpha is under T, beta under the real Risks heading");
+        assert_eq!(ask(&index, "section:(alpha risks)"), ["Tricky.md"], "the paragraph line stays in the section it is in");
+        assert_eq!(ask(&index, "section:(beta delta)"), ["Tricky.md"]);
+        assert!(ask(&index, "section:(beta gamma)").len() == 1, "code is text of its section, not a heading");
+        let hit = index.read(|c| query::search_found(c, "section:(beta)", &Filters::default(), 5)).unwrap().hits;
+        assert_eq!(hit[0].matches[0].heading, "Risks");
+        finish(index, &dir);
+    }
+
+    #[test]
     fn links_tags_and_unlinked_mentions() {
         let dir = scratch();
         let (index, _, _) = corpus(&dir);

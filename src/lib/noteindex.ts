@@ -25,8 +25,9 @@ export interface IndexFilters {
   modifiedAfterMs?: number;
 }
 /** How meaning search stood for a search: `off` when it was not asked for, `missing` when the Living Memory model is not
- *  installed, `building` while the pages are still being read into the index, `error` when the model cannot be read. */
-export type MeaningState = "off" | "ready" | "building" | "missing" | "error";
+ *  installed, `building` while the pages are still being read into the index, `error` when the model cannot be read, `operators` when the
+ *  query uses search operators, so meaning search was skipped. */
+export type MeaningState = "off" | "ready" | "building" | "missing" | "error" | "operators";
 /** `scanCap` is set (to the number of pages) when `line:`, `section:` or a regex could not read every page the rest of the query
  *  let through; the pages past the cap are not in `hits`. */
 export interface IndexSearch { hits: IndexHit[]; ms: number; state: "idle" | "scanning"; meaning?: MeaningState; scanCap?: number | null }

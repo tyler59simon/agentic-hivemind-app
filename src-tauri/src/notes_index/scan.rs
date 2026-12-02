@@ -108,7 +108,7 @@ impl Post {
     }
 
     /// The first place in a page's text where this matches, or None.
-    pub fn find(&self, body: &str, headings: &str) -> Option<LineMatch> {
+    pub fn find(&self, body: &str, heads: &str) -> Option<LineMatch> {
         match self {
             Post::Never => None,
             Post::Regex(re) => {
@@ -123,7 +123,7 @@ impl Post {
                 Some(LineMatch { kind: "line", heading: String::new(), text: marked(line, &ranges(&t.marks, line)) })
             }
             Post::Section(t) => {
-                for (heading, lines) in sections(body, headings) {
+                for (heading, lines) in sections(body, heads) {
                     let text = lines.join("\n");
                     if !t.test.holds(&text) {
                         continue;
@@ -139,16 +139,14 @@ impl Post {
 }
 
 /// The text of a page cut at its headings: the lines before the first heading (with no heading), then each heading with the
-/// lines up to the next one. The index keeps the body as lines and the headings as the lines that are headings, in order, so a
-/// line equal to the next heading starts a section.
-pub fn sections<'a>(body: &'a str, headings: &str) -> Vec<(String, Vec<&'a str>)> {
-    let mut wanted = headings.lines();
-    let mut next = wanted.next();
+/// lines up to the next one. `heads` is the body line of each heading, as the extractor found them (`heads` table), so a
+/// paragraph that repeats a heading's words does not move a boundary.
+pub fn sections<'a>(body: &'a str, heads: &str) -> Vec<(String, Vec<&'a str>)> {
+    let at: HashSet<usize> = heads.split(',').filter_map(|n| n.trim().parse().ok()).collect();
     let mut out: Vec<(String, Vec<&str>)> = vec![(String::new(), Vec::new())];
-    for line in body.lines() {
-        if next == Some(line) {
+    for (i, line) in body.lines().enumerate() {
+        if at.contains(&i) {
             out.push((line.to_string(), Vec::new()));
-            next = wanted.next();
         }
         if let Some(last) = out.last_mut() {
             last.1.push(line);
@@ -215,12 +213,14 @@ pub struct Scan {
     seen: HashSet<i64>,
     /// Pages the function refused to read because `MAX_SCANNED` was reached; they are left out of the results.
     pub skipped: HashSet<i64>,
+    /// How many times the text of a page was read and tested.
+    pub reads: usize,
     pub matches: HashMap<i64, Vec<LineMatch>>,
 }
 
 impl Scan {
     pub fn new(cap: usize) -> Scan {
-        Scan { cap, seen: HashSet::new(), skipped: HashSet::new(), matches: HashMap::new() }
+        Scan { cap, seen: HashSet::new(), skipped: HashSet::new(), reads: 0, matches: HashMap::new() }
     }
 
     /// True when `page` may be read: it was read already, or the cap is not reached. A page refused is remembered.
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn a_section_holds_its_terms_between_two_headings_and_shows_the_heading() {
         let body = "intro line\nPlans\nship the beta\nbudget notes\nRisks\nthe beta may slip";
-        let headings = "Plans\nRisks";
+        let headings = "1,4";
         let found = post("section:(beta budget)").find(body, headings).unwrap();
         assert_eq!((found.kind, found.heading.as_str(), plain(&found.text)), ("section", "Plans", "ship the |beta|".to_string()));
         assert!(post("section:(beta intro)").find(body, headings).is_none(), "intro is in another section");
@@ -286,6 +286,12 @@ mod tests {
         assert_eq!(before.heading, "");
         assert_eq!(sections(body, headings).len(), 3);
         assert_eq!(sections("a\nb", "").len(), 1);
+        // A paragraph that says the heading before the heading itself does not move the boundary.
+        let tricky = "intro\nRisks\nreal text\nRisks\nmitigation";
+        let cut = sections(tricky, "3");
+        assert_eq!(cut.len(), 2);
+        assert_eq!((cut[1].0.as_str(), cut[1].1.len()), ("Risks", 2));
+        assert!(post("section:(intro mitigation)").find(tricky, "3").is_none());
     }
 
     #[test]

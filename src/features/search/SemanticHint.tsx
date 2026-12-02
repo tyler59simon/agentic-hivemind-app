@@ -10,6 +10,7 @@ const copy = () => navigator.clipboard.writeText(INSTALL_COMMAND).then(() => toa
 /** One line under the search box or in the rail; nothing when meaning search is working. */
 export function SemanticHint({ state }: { state: MeaningState }) {
   if (state === "building") return <p className="muted small pad">Meaning search is still reading your pages, so it finds only some of them.</p>;
+  if (state === "operators") return <p className="muted small pad">Meaning search is skipped for searches that use operators.</p>;
   if (state !== "missing" && state !== "error") return null;
   return (
     <p className="muted small pad semantic-hint">
