@@ -681,6 +681,11 @@ input[type="checkbox"] { accent-color: var(--success); }
 .md-editor .cm-quote { border-left: 3px solid var(--accent); padding-left: .7rem !important; background: var(--bg-alt); }
 .md-editor .cm-wikilink, .md-editor .cm-link { color: var(--accent); border-bottom: 1px dashed var(--accent); cursor: pointer; }
 .md-editor .cm-wikilink-source { color: var(--accent); }
+/* Tags drawn as pills in Live and Reading (OBS-1 stage D). Exports copy `.markdown .tag-pill`, so they show the same pill. */
+.md-editor .cm-tag, .markdown .tag-pill { color: var(--accent); background: var(--accent-soft); border-radius: .8em; padding: 0 .45em; font-size: .92em; }
+.md-editor .cm-tag { cursor: pointer; }
+.markdown .tag-pill[role="link"] { cursor: pointer; }
+.markdown .tag-pill[role="link"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Rich page editor (NS-3A). */
 .md-toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-5) 0; margin-bottom: var(--sp-6); background: var(--bg); border-bottom: 1px solid var(--border-soft); }

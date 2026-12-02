@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   taxonomy: vi.fn(),
   list: vi.fn(),
   indexTags: vi.fn(),
+  indexGraph: vi.fn(),
   indexSearch: vi.fn(),
   listNotebooks: vi.fn(),
 }));
@@ -27,6 +28,7 @@ vi.mock("../../lib/noteindex", async (orig) => {
     ...actual,
     indexTags: mocks.indexTags,
     indexSearch: mocks.indexSearch,
+    graphQuery: () => ({ queryKey: [actual.INDEX_KEY, "graph"], queryFn: mocks.indexGraph }),
     tagsQuery: () => ({ queryKey: [actual.INDEX_KEY, "tags"], queryFn: mocks.indexTags }),
   };
 });
@@ -62,6 +64,11 @@ describe("TaxonomyView (unified Tags view)", () => {
       notes: [{ ref: "sandbox:n1", id: "n1", domain: "sandbox", title: "SQLite Search", type: "decision", status: "active", tags: ["technology/rust"], updated: "2026-11-23" }],
     });
     mocks.indexTags.mockResolvedValue([{ tag: "technology/rust", count: 1 }, { tag: "q4-plan", count: 2 }]);
+    const page = (path: string, tags: string[]) => ({ notebook: "nb1", path, kind: "md", title: path, tags });
+    mocks.indexGraph.mockResolvedValue({
+      pages: [page("a.md", ["technology/rust"]), page("b.md", ["q4-plan", "plan/q1", "plan"]), page("c.md", ["q4-plan", "plan/q1/risks"])],
+      links: [],
+    });
     mocks.listNotebooks.mockResolvedValue([{ id: "nb1", path: "C:/nb", title: "Work", added: "2026-11-20" }]);
     mocks.indexSearch.mockResolvedValue({
       hits: [{ notebook: "nb1", path: "Docs/Architecture.md", kind: "md", title: "Architecture", titleMarked: "Architecture", mtimeMs: 1, snippet: "" }],
@@ -128,9 +135,29 @@ describe("TaxonomyView (unified Tags view)", () => {
     const levels = headings.map(([level]) => level);
     levels.forEach((level, i) => { if (i) expect(level).toBeLessThanOrEqual(levels[i - 1] + 1); });
     const titles = (level: number) => headings.filter(([l]) => l === level).map(([, t]) => t);
-    expect(titles(2)).toEqual(expect.arrayContaining(["concern 1", "technology 1", "Page tags 1"]));
+    expect(titles(2)).toEqual(expect.arrayContaining(["concern 1", "technology 1", "Page tags 5"]));
     expect(titles(2).some((t) => t.startsWith("Tagged technology/rust"))).toBe(true);
     expect(titles(3)).toEqual(["Memory notes 1", "Pages 1"]);
     expect(levels).not.toContain(4);
+  });
+
+  it("shows page tags as a tree with each page counted once under its parents, opens branches, and searches for a node", async () => {
+    mount();
+    await flush();
+    await flush();
+    const tree = host!.querySelector('[role="tree"]')!;
+    const names = () => [...tree.querySelectorAll(".tag-row")].map((r) => r.querySelector(".tag")!.textContent);
+    // Branches start closed; `plan` counts b.md (both `plan` and `plan/q1`) and c.md once each.
+    expect(names()).toEqual(["#plan", "#q4-plan", "#technology"]);
+    expect(tree.textContent).toContain("#plan 2 pages");
+    const open = (label: string) => act(() => { tree.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(); });
+    open("Expand #plan");
+    expect(names()).toEqual(["#plan", "#plan/q1", "#q4-plan", "#technology"]);
+    open("Expand #plan/q1");
+    expect(names()).toContain("#plan/q1/risks");
+    const q1 = [...tree.querySelectorAll<HTMLButtonElement>("button.link-row")].find((b) => b.textContent?.startsWith("#plan/q1 "))!;
+    act(() => { q1.click(); });
+    expect(useNotesSearch.getState().query).toBe("tag:#plan/q1");
+    expect(useNotesSearch.getState().open).toBe(true);
   });
 });

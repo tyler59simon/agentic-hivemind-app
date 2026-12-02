@@ -5,6 +5,8 @@ import type { EditorState, Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { clickTarget, previewTarget, wikilinks } from "../../lib/note";
 import { modKey } from "../../lib/platform";
+import { openTag } from "../tags/openTag";
+import { tagSpans } from "../tags/tagRule";
 import { richContext } from "./rich/context";
 import { isPicture } from "./rich/parse";
 
@@ -47,6 +49,16 @@ function activeLines(state: EditorState): Set<number> {
 }
 
 export const CODE = new Set(["FencedCode", "CodeBlock", "InlineCode", "CodeText"]);
+/** Nodes whose text is not page text: code, and what the rich syntax reads as comments or math. */
+const NOT_TEXT = new Set([...CODE, "CodeMark", "Comment", "InlineMath", "BlockMath", "HTMLBlock", "CommentBlock"]);
+
+/** The first position after the front matter block (0 when the page has none): its lines are properties, not text. */
+function frontEnd(state: EditorState): number {
+  const doc = state.doc;
+  if (doc.lines < 2 || !/^---\s*$/.test(doc.line(1).text)) return 0;
+  for (let n = 2; n <= doc.lines; n++) if (/^(---|\.\.\.)\s*$/.test(doc.line(n).text)) return n < doc.lines ? doc.line(n + 1).from : doc.length + 1;
+  return 0;
+}
 
 function build(view: EditorView): DecorationSet {
   const { state } = view;
@@ -120,14 +132,44 @@ function build(view: EditorView): DecorationSet {
       }).range(shown, b - 2));
       deco.push(hide.range(b - 2, b));
     }
+    addTags(state, tree, from, to, deco);
   }
   return Decoration.set(deco, true);
 }
 
-export const livePreview = ViewPlugin.fromClass(class {
+/** `#tag`s outside code, links, addresses and the front matter, as pills; a tag the cursor is in shows as typed. */
+function addTags(state: EditorState, tree: ReturnType<typeof syntaxTree>, from: number, to: number, deco: Range<Decoration>[]) {
+  const skip = frontEnd(state);
+  for (let pos = from; pos <= to;) {
+    const line = state.doc.lineAt(pos);
+    pos = line.to + 1;
+    if (line.from < skip || !line.text.includes("#") || NOT_TEXT.has(tree.resolveInner(line.from, 1).name)) continue;
+    for (const span of tagSpans(line.text)) {
+      const a = line.from + span.from, b = line.from + span.to;
+      if (NOT_TEXT.has(tree.resolveInner(a, 1).name)) continue;
+      if (state.selection.ranges.some((r) => r.from <= b && r.to >= a)) continue;
+      deco.push(Decoration.mark({ class: "cm-tag", attributes: { "data-tag": span.tag, title: `Search for #${span.tag}` } }).range(a, b));
+    }
+  }
+}
+
+const livePreviewPlugin = ViewPlugin.fromClass(class {
   decorations: DecorationSet;
   constructor(view: EditorView) { this.decorations = build(view); }
   update(u: ViewUpdate) {
     if (u.docChanged || u.viewportChanged || u.selectionSet || syntaxTree(u.startState) !== syntaxTree(u.state)) this.decorations = build(u.view);
   }
 }, { decorations: (v) => v.decorations });
+
+/** A click on a drawn tag opens notebook search for it (a click with Shift, Alt or the link key places the cursor instead). */
+const tagClicks = EditorView.domEventHandlers({
+  mousedown: (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-tag]");
+    if (!el || e.button !== 0 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return false;
+    e.preventDefault();
+    openTag(el.dataset.tag!);
+    return true;
+  },
+});
+
+export const livePreview = [livePreviewPlugin, tagClicks];

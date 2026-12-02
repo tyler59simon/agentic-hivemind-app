@@ -199,3 +199,30 @@ Built on 2026-12-02. No index table changed, so the schema `VERSION` stays 7.
 ### Needs the running app
 
 The feel of the switcher with a real index (recents after a restart, the Create row against a large notebook), the jump landing on the right heading and block in Live and Reading, Ctrl+Enter opening the second pane, and the Link button end to end: a mention in a page that is open (the editor shows the link as an unsaved edit), in a page that is not, and a page edited elsewhere between listing and clicking.
+
+## Stage D design
+
+Built on 2026-12-02 in two commits: D1 (tags drawn and clickable, the tag tree, the counts) and D2 (tag rename). No index table changed, so the schema `VERSION` stays 7.
+
+### Tags drawn and clickable as built
+
+- **One rule:** `src/features/tags/tagRule.ts` (`tagSpans`, `isTagName`, `tagKey`) is the TypeScript form of the index's rule (`tag_at` and `inline` in `src-tauri/src/notes_index/links.rs`): a `#` at the start of a line or after a space or one of `( [ { , ;`, then letters, digits, `_`, `-` and `/`, a trailing `/` or `-` dropped, and at least one character that is not a digit or a slash (`#123` is not a tag). Like the index it skips code spans, the body of `[[wikilinks]]` and `![[embeds]]`, the destination of `[text](dest)` (the text is scanned, as the index does), HTML tags, `\#` escapes and `[^footnote]` marks. It also skips two things the index counts: a `scheme://` address and a ` ^block-id` token. Heading marks need no rule: `# ` has no name after the `#`. `src/features/tags/tagRule.test.ts` runs the Rust tests' own strings.
+- **Live:** `addTags` in `src/features/editor/livePreview.ts` marks each tag of the visible lines with `.cm-tag` (`data-tag` holds the name). Lines in fenced or indented code, in a rich comment or math node, and in the front matter are left alone. A tag the cursor or selection touches (inclusive of both ends) shows as typed, the others as pills. A plain click on a pill opens search (`tagClicks`); Shift, Alt, Ctrl and Cmd clicks go to the editor, so the cursor can still be placed. Because the extension is `livePreview`, the rich page editor and its columns get it too.
+- **Reading:** `remarkTags` in `src/features/editor/rich/reading.ts` splits text nodes into `span.tag-pill` (`data-tag`), skipping code, raw HTML and links (a pill inside a link would be a link in a link), and a text node whose source holds `\#`. A text node that follows other inline text passes the character before it, so `a#b` stays text. `PageView.tsx` makes the pill a `role="link"` span with Enter support; a copy drawn with `eager` (the PDF, HTML and Print exports) leaves it as a styled span. `.markdown .tag-pill` in `src/App.css` is a selector the HTML export copies, so the pill keeps its style there.
+- **Search:** `openTag` in `src/features/tags/openTag.ts` calls the new `bySearch` of `useNotesSearch`, which types `tag:#name` into the search box (stage B's syntax, which also finds `name/child`) and clears the filters. A front matter tag with a space is quoted.
+- **Front matter tags** are shown in the properties panel as before; they are not pills.
+
+### Tag tree as built
+
+`src/features/tags/tagTree.ts` (`buildTagTree`) builds the tree from each page's tags (`index_graph`, so every notebook): `a/b/c` is `c` under `b` under `a`. A node's count is the number of pages that use the tag or any tag below it, each page once. The "Page tags" section of the Tags view (`TaxonomyView.tsx`, `PageTagTree.tsx`) draws it: branches start closed, the arrow opens one, a click on a node searches `tag:#parent/child`, the filter box keeps the matching tags and their parents and opens every branch. The section lists every page tag now, not only the ones no memory note uses; the facet sections for Living Memory tags are unchanged and still show their own page counts.
+
+### Counts as built
+
+`src/features/power/counts.ts` (`countText`) and `useCounts` in `StatusLine.tsx`. The rule, as far as it could be matched to Obsidian's word-count plugin without Obsidian at hand:
+
+- Front matter is not counted (a selection is counted as selected, front matter or not).
+- The Markdown source is counted as written; no marks are stripped.
+- A word is a run of non-space characters that holds a letter or a digit, so `-`, `---` and `[ ]` are not words. Each Han, Hiragana, Katakana or Hangul character is a word of its own.
+- A character is one Unicode code point. Spaces count; line breaks (`\n` and `\r`) do not.
+
+The status line shows `N words M characters` for a Markdown page, and `N words M characters selected` while text is selected (the selection of the editor in Live or Source; Reading has no editor, so it shows the page). The page is recounted 250 ms after the last edit (`COUNT_DELAY_MS`), the selection 250 ms after the last selection change; the first count of a page is made at once. The editor is listed for this in `registry.ts` (`setShownEditor`, `selectedText`, `onSelection`), apart from `setEditor`, which stays source-mode only. Other text files show no counts.

@@ -49,6 +49,8 @@ interface SearchState {
   focus: () => void;
   /** Search for pages and memory notes carrying a tag. */
   byTag: (tag: string) => void;
+  /** Open the panel with `query` typed in the box and no filters (a tag clicked in a page asks for `tag:#name`). */
+  bySearch: (query: string) => void;
   /** Open the panel filtered to a memory status (active, archived, any). */
   byStatus: (status: MemoryStatus) => void;
 }
@@ -66,6 +68,7 @@ export const useNotesSearch = create<SearchState>((set) => ({
   close: () => set({ open: false }),
   focus: () => set((s) => ({ open: true, focusTick: s.focusTick + 1 })),
   byTag: (tag) => set((s) => ({ query: "", filters: { ...NO_FILTERS, tag }, open: true, focusTick: s.focusTick + 1 })),
+  bySearch: (query) => set((s) => ({ query, filters: NO_FILTERS, open: true, focusTick: s.focusTick + 1 })),
   byStatus: (status) => set((s) => ({ query: "", filters: { ...NO_FILTERS, status }, open: true, focusTick: s.focusTick + 1 })),
 }));
 

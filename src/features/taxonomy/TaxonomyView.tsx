@@ -4,7 +4,7 @@ import { useConnection, useNoteTypesEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { retag, taxonomy, taxonomyAdd } from "../../lib/lm";
 import { folderOf, notebooksQuery, pageTitle } from "../../lib/notebooks";
-import { INDEX_KEY, indexSearch, tagsQuery } from "../../lib/noteindex";
+import { graphQuery, INDEX_KEY, indexSearch, tagsQuery } from "../../lib/noteindex";
 import { typeClass } from "../../lib/noteTypes";
 import { Modal } from "../../ui/Modal";
 import { useApp } from "../../store";
@@ -13,7 +13,9 @@ import { openPage } from "../notes/actions";
 import { listMemoryNotes } from "../notes/MemoryTree";
 import { DirectDialog, finishDirect, undoToast } from "../plans/DirectDialog";
 import { useNotesSearch } from "../search/store";
+import { buildTagTree } from "../tags/tagTree";
 import { NoteTypesSection } from "./NoteTypesSection";
+import { filterTree, PageTagTree } from "./PageTagTree";
 import { facetsOf, formatTagCounts, parseTags, tagUsage, type TagUsage } from "./taxonomy";
 
 /** Rename a tag everywhere, or fold it into another existing tag (LM's `retag`, across every domain). */
@@ -46,6 +48,9 @@ export function TaxonomyView() {
   const notes = useQuery({ queryKey: ["list", "*", "any"], queryFn: ({ signal }) => listMemoryNotes(signal, "any"), enabled: listEnabled });
   const pageTags = useQuery(tagsQuery());
   const notebooks = useQuery(notebooksQuery());
+  // The tree counts each page once under every tag above its own, so it needs each page's tags, not the per-tag totals.
+  const graph = useQuery(graphQuery());
+  const pageTree = useMemo(() => buildTagTree(graph.data?.pages ?? []), [graph.data]);
   const usage = useMemo(
     () => tagUsage(tax.data?.tags ?? [], notes.data ?? [], facetsOf(tax.data), pageTags.data ?? []),
     [tax.data, notes.data, pageTags.data],
@@ -90,14 +95,14 @@ export function TaxonomyView() {
   };
 
   const managed = (tag: string) => tag.startsWith("project/") || tag.startsWith("system/");
-  const row = (t: TagUsage, pageOnly = false) => (
+  const row = (t: TagUsage) => (
     <li key={t.tag} className={`tag-row ${selected === t.tag ? "on" : ""}`}>
       <button type="button" className="link-row" onClick={() => setSelected(selected === t.tag ? null : t.tag)}>
-        <span className={`tag ${t.known || pageOnly ? "" : "unknown"}`}>{pageOnly ? `#${t.tag}` : t.tag}</span>{" "}
+        <span className={`tag ${t.known ? "" : "unknown"}`}>{t.tag}</span>{" "}
         <span className="muted small">{formatTagCounts(t)}</span>
       </button>
-      {!pageOnly && !managed(t.tag) && !t.known && <button type="button" className="ghost small" onClick={() => add([t.tag])}>Register</button>}
-      {!pageOnly && !managed(t.tag) && <button type="button" className="ghost small" onClick={() => setDialog(<RenameTag from={t} taxonomyTags={tax.data?.tags ?? []} onClose={close} />)}>Rename…</button>}
+      {!managed(t.tag) && !t.known && <button type="button" className="ghost small" onClick={() => add([t.tag])}>Register</button>}
+      {!managed(t.tag) && <button type="button" className="ghost small" onClick={() => setDialog(<RenameTag from={t} taxonomyTags={tax.data?.tags ?? []} onClose={close} />)}>Rename…</button>}
     </li>
   );
 
@@ -112,7 +117,8 @@ export function TaxonomyView() {
   );
 
   const filteredUnknown = usage.unknown.filter(matchesFilter);
-  const filteredPageOnly = usage.pageOnly.filter(matchesFilter);
+  const shownTree = useMemo(() => filterTree(pageTree, needle), [pageTree, needle]);
+  const pageTagCount = useMemo(() => new Set((graph.data?.pages ?? []).flatMap((p) => p.tags)).size, [graph.data]);
   const facetEntries = Object.entries(usage.byFacet).map(([facet, list]) => [facet, list.filter(matchesFilter)] as const);
 
   return (
@@ -195,11 +201,11 @@ export function TaxonomyView() {
             </section>
           )
         ))}
-        {(filteredPageOnly.length > 0 || (!needle && usage.pageOnly.length > 0)) && (
+        {shownTree.length > 0 && (
           <section className="facet">
-            <h2>Page tags <span className="muted small">{filteredPageOnly.length}</span></h2>
-            <p className="muted small">Free-form <code>#tags</code> used only on folder notebook pages.</p>
-            <ul className="tag-list">{filteredPageOnly.map((t) => row(t, true))}</ul>
+            <h2>Page tags <span className="muted small">{pageTagCount}</span></h2>
+            <p className="muted small">The <code>#tags</code> of folder notebook pages, as a tree: a tag counts the pages that use it or a tag below it. Click one to search for it.</p>
+            <PageTagTree nodes={shownTree} filtering={!!needle} />
           </section>
         )}
       </div>

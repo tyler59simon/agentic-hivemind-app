@@ -22,7 +22,7 @@ import { powerExtensions } from "../power/extensions";
 import { isReplaying, replayDone } from "../power/macros";
 import { describe, support } from "../power/language";
 import { PowerBar } from "../power/PowerBar";
-import { setEditor } from "../power/registry";
+import { notifySelection, setEditor, setShownEditor } from "../power/registry";
 
 export { editorHighlight };
 
@@ -336,6 +336,8 @@ export function editorExtensions(
     sw.readOnly.of(readOnlyExt(props.readOnly)),
     sw.gutter.of(gutterExt(props.lineNumbers)),
     EditorView.updateListener.of((u) => {
+      // The status line recounts the selection.
+      if ((u.selectionSet || u.docChanged) && latest.current.power?.id) notifySelection(latest.current.power.id);
       // A macro replay reports once, when it ends (NS-6A); every other edit is reported as it is made.
       if (u.transactions.some((tr) => tr.annotation(replayDone))) latest.current.onChange(u.state.doc.toString());
       else if (u.transactions.some(isOwnEdit) && !isReplaying(u.view)) latest.current.onChange(u.state.doc.toString());
@@ -435,6 +437,14 @@ export function CodeEditor(props: CodeEditorProps) {
   useEffect(() => {
     view.current?.dispatch({ effects: sw.current.readOnly.reconfigure(readOnlyExt(props.readOnly)) });
   }, [props.readOnly]);
+
+  // The status line reads the selection of the editor in any mode.
+  useEffect(() => {
+    const v = view.current, id = props.power?.id;
+    if (!v || !id) return;
+    setShownEditor(id, v);
+    return () => setShownEditor(id, null);
+  }, [props.power?.id]);
 
   // Power editing follows the mode: on for source, off where the page is drawn (NS-6A).
   const powered = !!props.power?.on;

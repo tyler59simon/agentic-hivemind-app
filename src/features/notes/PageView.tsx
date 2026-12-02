@@ -13,11 +13,12 @@ import { Mermaid, mermaidSource } from "../../ui/Mermaid";
 import { useWorkspace } from "../../workspace/store";
 import type { EmbedPage } from "../editor/rich/context";
 import { block, relativePath, section, splitSize } from "../editor/rich/parse";
-import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, remarkTables, WIKI_PICTURE } from "../editor/rich/reading";
+import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, remarkTables, remarkTags, WIKI_PICTURE } from "../editor/rich/reading";
 import { readViews, viewRows, viewsOf, type PageViews } from "../tables/views";
 import type { Shown } from "../tables/sheet";
 import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
+import { openTag } from "../tags/openTag";
 import { QueryBlock } from "./QueryView";
 import { remarkSafeHtml } from "./safeHtml";
 import { folderOf, isMarkdown, readFile } from "../../lib/notebooks";
@@ -26,7 +27,7 @@ import { scrollBehavior } from "../../lib/motion";
 import { webImageNote } from "../../lib/webImage";
 
 // Live draws only `~~x~~` as strikethrough, so Reading does too (remark-gfm would also take `~x~`).
-const PLUGINS: NonNullable<Options["remarkPlugins"]> = [[remarkGfm, { singleTilde: false }], remarkEmbeds, remarkWikilinks, remarkHighlights, remarkCallouts, remarkTables, remarkSafeHtml];
+const PLUGINS: NonNullable<Options["remarkPlugins"]> = [[remarkGfm, { singleTilde: false }], remarkEmbeds, remarkWikilinks, remarkHighlights, remarkCallouts, remarkTables, remarkTags, remarkSafeHtml];
 const keepUrl = (url: string) => (url.startsWith(WIKI_PREFIX) || url.startsWith(WIKI_PICTURE) ? url : defaultUrlTransform(url));
 
 /** Follow a `[[link]]`; `from` is the path of the page it is in when that is an embedded page, so it resolves from that
@@ -340,6 +341,13 @@ export function PageView({ text, tabId, onLink, onPreview, pictures, embed, watc
           return <p><a href="#" className="wikilink" onClick={(e) => { e.preventDefault(); onLink(target, e.ctrlKey || e.metaKey); }}>{blockId ? `${target} › ^${blockId}` : heading ? `${target} › ${heading}` : target}</a></p>;
         }
         return <Embed target={target} heading={heading} blockId={blockId} read={embed} watch={watch} onLink={onLink} pictures={pictures} eager={eager} />;
+      },
+      // A `#tag` is a pill; on screen a click opens search for it, in a copy drawn to export or print it is only styled text.
+      span: ({ node: _node, children, ...rest }) => {
+        const tag = (rest as { "data-tag"?: string })["data-tag"];
+        if (!tag || eager) return <span {...rest}>{children}</span>;
+        return <span {...rest} role="link" tabIndex={0} title={`Search for #${tag}`} onClick={() => openTag(tag)}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); openTag(tag); } }}>{children}</span>;
       },
       table: ({ node, children, ...rest }) => {
         const { "data-table-id": id, ...props } = rest as Record<string, unknown>;

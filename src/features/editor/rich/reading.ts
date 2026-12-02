@@ -5,6 +5,7 @@
 import { GFM, parser as baseParser } from "@lezer/markdown";
 import { frontBlock } from "../../notes/frontmatter";
 import { cellsOfMdast, showCells, type MdTableLike } from "../../tables/sheet";
+import { tagSpans } from "../../tags/tagRule";
 import { blockMarker, columnCount, COLUMNS_MIN, parseCallout, parseEmbed } from "./parse";
 import { richSyntax } from "./syntax";
 
@@ -121,7 +122,7 @@ export const prepareForReading = (text: string) => prepare(text).text;
 
 interface MdNode {
   type: string; value?: string; url?: string; alt?: string; children?: MdNode[]; data?: Record<string, unknown>;
-  position?: { start: { line: number }; end: { line: number } };
+  position?: { start: { line: number; offset?: number }; end: { line: number; offset?: number } };
 }
 
 /** `==text==` inside a text node becomes `<mark>`. */
@@ -334,4 +335,42 @@ function walkTables(node: MdNode, source: string) {
 
 export function remarkTables() {
   return (tree: MdNode, file: { value: unknown }) => walkTables(tree, String(file.value));
+}
+
+/** Nodes whose text is not page text for a tag: code, raw HTML, and links (a pill inside a link would be a link in a link). */
+const NO_TAGS = new Set(["code", "inlineCode", "html", "link", "linkReference", "definition", "yaml", "math", "inlineMath"]);
+
+/** `#tag` in a text node becomes a pill (`span.tag-pill`, `data-tag` the name without `#`); the view makes it clickable. The rule
+ *  is the index's (`tagSpans`). A text node that follows other inline text knows the character before it, so `a#b` stays text. */
+function walkTags(node: MdNode, source: string) {
+  if (!node.children || NO_TAGS.has(node.type)) return;
+  const out: MdNode[] = [];
+  node.children.forEach((child, i) => {
+    const text = child.value ?? "";
+    const raw = child.position ? source.slice(child.position.start.offset ?? 0, child.position.end.offset ?? 0) : "";
+    if (child.type !== "text" || !text.includes("#") || raw.includes("\\#")) {
+      walkTags(child, source);
+      out.push(child);
+      return;
+    }
+    const prev = node.children![i - 1];
+    const before = !prev || prev.type === "break" ? "" : prev.type === "text" ? (prev.value ?? "").slice(-1) : "x";
+    const spans = tagSpans(text, before);
+    if (!spans.length) { out.push(child); return; }
+    let at = 0;
+    for (const span of spans) {
+      if (span.from > at) out.push({ type: "text", value: text.slice(at, span.from) });
+      out.push({
+        type: "tag", data: { hName: "span", hProperties: { className: ["tag-pill"], "data-tag": span.tag } },
+        children: [{ type: "text", value: text.slice(span.from, span.to) }],
+      });
+      at = span.to;
+    }
+    if (at < text.length) out.push({ type: "text", value: text.slice(at) });
+  });
+  node.children = out;
+}
+
+export function remarkTags() {
+  return (tree: MdNode, file: { value: unknown }) => walkTags(tree, String(file.value));
 }

@@ -1,7 +1,7 @@
 // The status line below a file's editor (NS-1B showed it; NS-6A makes each part clickable): encoding, line endings,
 // indentation, language and size. Its menus reopen the file in another encoding, choose the encoding and line endings the
 // next save writes, and pick the language.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { reformat, reopenAs } from "../../documents/store";
 import { isUnsaved, type DocState } from "../../documents/session";
 import { classify } from "../../lib/errors";
@@ -10,7 +10,8 @@ import { Menu } from "../../ui/Menu";
 import { toast } from "../../ui/toast";
 import { lineTool, runLineTool } from "./lineTools";
 import { describe, detectIndent, languageList, PLAIN } from "./language";
-import { editorOf } from "./registry";
+import { countText, type Counts } from "./counts";
+import { editorOf, onSelection, selectedText } from "./registry";
 
 /** The encodings a file can be reopened or saved in: the ones Hivemind writes back exactly (the same list as
  *  `files::encoding::EDITABLE` in Rust, which refuses any other). */
@@ -60,6 +61,36 @@ function useLanguageName(fileName: string, override: string | undefined, markdow
   return markdown ? "Markdown" : name ?? "";
 }
 
+/** How long the counts wait after the last edit or selection change, so a large page is not counted on every key. */
+export const COUNT_DELAY_MS = 250;
+
+/** The page's counts and the selection's, each recounted a moment after the last change. The first count is made at once. */
+export function useCounts(text: string, tabId: string, markdown: boolean, enabled: boolean): { page: Counts | null; selection: Counts | null } {
+  const [page, setPage] = useState<Counts | null>(() => (enabled ? countText(text, markdown) : null));
+  const [selection, setSelection] = useState<Counts | null>(null);
+  const counted = useRef(enabled);
+  useEffect(() => {
+    if (!enabled) { counted.current = false; setPage(null); return; }
+    // The first count of a page is made at once; later ones wait for a pause in the typing.
+    if (!counted.current) { counted.current = true; setPage(countText(text, markdown)); return; }
+    const t = setTimeout(() => setPage(countText(text, markdown)), COUNT_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [text, markdown, enabled]);
+  useEffect(() => {
+    if (!enabled) { setSelection(null); return; }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = () => { const picked = selectedText(tabId); setSelection(picked ? countText(picked) : null); };
+    const stop = onSelection((id) => { if (id === tabId) { clearTimeout(timer); timer = setTimeout(read, COUNT_DELAY_MS); } });
+    read();
+    return () => { stop(); clearTimeout(timer); };
+  }, [tabId, enabled]);
+  return { page, selection };
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** `12 words 70 characters`, or for a selection `3 words 18 characters selected`. */
+export const countsLabel = (c: Counts, selected = false) => `${plural(c.words, "word")} ${plural(c.characters, "character")}${selected ? " selected" : ""}`;
+
 export function StatusLine({ doc, docKey, tabId, fileName, markdown, language, onLanguage }: {
   doc: DocState; docKey: string; tabId: string; fileName: string; markdown: boolean; language?: string; onLanguage: (name: string | undefined) => void;
 }) {
@@ -69,6 +100,8 @@ export function StatusLine({ doc, docKey, tabId, fileName, markdown, language, o
     if (!markdown) void languageList().then((all) => setNames(all.map((l) => l.name).sort((a, b) => a.localeCompare(b))), () => {});
   }, [markdown]);
   const indent = useMemo(() => detectIndent(doc.text), [doc.text]);
+  const counted = markdown && !!doc.base && !doc.base.binary;
+  const counts = useCounts(doc.text, tabId, markdown, counted);
   if (!doc.base) return null;
   const f = doc.base.format;
   const binary = doc.base.binary;
@@ -147,6 +180,7 @@ export function StatusLine({ doc, docKey, tabId, fileName, markdown, language, o
               </Menu>
             )}
           <span aria-hidden> · </span>
+          {counts.page && <><span aria-live="off">{counts.selection ? countsLabel(counts.selection, true) : countsLabel(counts.page)}</span><span aria-hidden> · </span></>}
         </>
       )}
       <span>{size(doc.base.stamp.size)}</span>
