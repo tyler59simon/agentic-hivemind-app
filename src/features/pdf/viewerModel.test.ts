@@ -2,7 +2,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { describe, expect, it } from "vitest";
 import type { PdfAnnotation } from "./pdfWriter";
 import {
-  annotationBounds, arrowHeadSvgPoints, centeredBoxOnPage, extractNestedOutline,
+  annotationBounds, arrowHeadSvgPoints, panelPlacement, centeredBoxOnPage, extractNestedOutline,
   findSpanMatches, resizeAnnotationBox, translateAnnotation,
 } from "./viewerModel";
 
@@ -55,5 +55,19 @@ describe("PDF viewerModel (Phase 0)", () => {
     const pts = arrowHeadSvgPoints(0, 0, 100, 0, 10);
     expect(pts.startsWith("100,0 ")).toBe(true);
     expect(centeredBoxOnPage(612, 792, 180, 120)).toEqual({ x: 216, y: 336 });
+  });
+});
+
+describe("panelPlacement", () => {
+  const page = { width: 800, height: 1000 };
+  const panel = { width: 224, height: 190 };
+  it("goes below the frame when there is room", () => {
+    expect(panelPlacement({ left: 100, top: 100, height: 40 }, page, panel)).toEqual({ left: 100, top: 146 });
+  });
+  it("flips above the frame near the bottom edge, and is kept inside the width near the right edge", () => {
+    expect(panelPlacement({ left: 700, top: 900, height: 40 }, page, panel)).toEqual({ left: 576, bottom: 106 });
+  });
+  it("stays below when there is no room above either", () => {
+    expect(panelPlacement({ left: 0, top: 50, height: 900 }, page, panel)).toEqual({ left: 0, top: 956 });
   });
 });

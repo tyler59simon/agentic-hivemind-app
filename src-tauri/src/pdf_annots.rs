@@ -157,6 +157,20 @@ fn fmt_num(v: f64) -> String {
     if s.is_empty() || s == "-0" { "0".into() } else { s.into() }
 }
 
+/// Operands and operator that set a colour of 1 (gray), 3 (RGB) or 4 (CMYK) components, for fill or stroke.
+fn col_op(c: &[f64], stroke: bool) -> String {
+    let nums = c.iter().map(|v| fmt_num(*v)).collect::<Vec<_>>().join(" ");
+    let op = match (c.len(), stroke) {
+        (1, false) => "g",
+        (1, true) => "G",
+        (4, false) => "k",
+        (4, true) => "K",
+        (_, false) => "rg",
+        (_, true) => "RG",
+    };
+    format!("{nums} {op}")
+}
+
 fn write_name(out: &mut Vec<u8>, name: &[u8]) {
     out.push(b'/');
     for &b in name {
@@ -277,21 +291,20 @@ fn pdf_date(created: Option<&str>) -> String {
 }
 
 /// The appearance stream content of a text markup: it draws the same markup in a viewer that ignores QuadPoints.
-fn markup_content(subtype: &str, quads: &[f64], rgb: [f64; 3]) -> String {
-    let [r, g, b] = rgb.map(fmt_num);
+fn markup_content(subtype: &str, quads: &[f64], rgb: &[f64]) -> String {
     let mut s = String::new();
     for q in quads.chunks(8) {
         let (tl, tr, bl, br) = ((q[0], q[1]), (q[2], q[3]), (q[4], q[5]), (q[6], q[7]));
         match subtype {
             "Highlight" => {
                 if s.is_empty() {
-                    s.push_str(&format!("/GS gs {r} {g} {b} rg\n"));
+                    s.push_str(&format!("/GS gs {}\n", col_op(rgb, false)));
                 }
                 s.push_str(&format!("{} {} m {} {} l {} {} l {} {} l h f\n", fmt_num(bl.0), fmt_num(bl.1), fmt_num(br.0), fmt_num(br.1), fmt_num(tr.0), fmt_num(tr.1), fmt_num(tl.0), fmt_num(tl.1)));
             }
             _ => {
                 if s.is_empty() {
-                    s.push_str(&format!("/GS gs {r} {g} {b} RG 1 w\n"));
+                    s.push_str(&format!("/GS gs {} 1 w\n", col_op(rgb, true)));
                 }
                 let (x1, y1, x2, y2) = if subtype == "Underline" {
                     (bl.0, bl.1, br.0, br.1)
@@ -307,13 +320,12 @@ fn markup_content(subtype: &str, quads: &[f64], rgb: [f64; 3]) -> String {
 
 #[cfg(test)]
 fn appearance_content(a: &NewAnnot, rgb: [f64; 3]) -> String {
-    markup_content(&a.subtype, &a.quad_points, rgb)
+    markup_content(&a.subtype, &a.quad_points, &rgb)
 }
 
 /// Strokes with round caps and joins. A stroke of one point is drawn as a dot (a 0.01 pt line with round caps, which readers that skip zero-length lines still draw).
-fn ink_content(ink: &[Vec<f64>], width: f64, rgb: [f64; 3]) -> String {
-    let [r, g, b] = rgb.map(fmt_num);
-    let mut s = format!("/GS gs {r} {g} {b} RG {} w 1 J 1 j\n", fmt_num(width));
+fn ink_content(ink: &[Vec<f64>], width: f64, rgb: &[f64]) -> String {
+    let mut s = format!("/GS gs {} {} w 1 J 1 j\n", col_op(rgb, true), fmt_num(width));
     for stroke in ink {
         let mut pts = stroke.chunks(2);
         let Some(first) = pts.next() else { continue };
@@ -332,12 +344,12 @@ fn ink_content(ink: &[Vec<f64>], width: f64, rgb: [f64; 3]) -> String {
 }
 
 /// A speech bubble with three text lines, drawn in the annotation's rectangle, so a viewer that draws no icon of its own still shows the note.
-fn text_icon_content(rect: [f64; 4], rgb: [f64; 3]) -> String {
-    let [r, g, b] = rgb.map(fmt_num);
+fn text_icon_content(rect: [f64; 4], rgb: &[f64]) -> String {
+    let fill = col_op(rgb, false);
     let (x, y, w, h) = (rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]);
     let p = |fx: f64, fy: f64| format!("{} {}", fmt_num(x + w * fx), fmt_num(y + h * fy));
     format!(
-        "/GS gs {r} {g} {b} rg 0.25 0.25 0.25 RG 1 w 1 j\n{} m {} l {} l {} l {} l {} l {} l h B\n0.25 0.25 0.25 RG 0.75 w\n{} m {} l S\n{} m {} l S\n{} m {} l S\n",
+        "/GS gs {fill} 0.25 0.25 0.25 RG 1 w 1 j\n{} m {} l {} l {} l {} l {} l {} l h B\n0.25 0.25 0.25 RG 0.75 w\n{} m {} l S\n{} m {} l S\n{} m {} l S\n",
         p(0.1, 0.3),
         p(0.9, 0.3),
         p(0.9, 0.95),
@@ -442,16 +454,15 @@ fn wrap_text(text: &str, width: f64, size: f64) -> Result<Vec<Vec<u8>>, String> 
     Ok(lines)
 }
 
-fn freetext_content(rect: [f64; 4], text: &str, size: f64, rgb: [f64; 3], align: u8, fill: Option<[f64; 3]>) -> Result<Vec<u8>, String> {
+fn freetext_content(rect: [f64; 4], text: &str, size: f64, rgb: &[f64], align: u8, fill: Option<&[f64]>) -> Result<Vec<u8>, String> {
     const PAD: f64 = 2.0;
     let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
     let lines = wrap_text(text, (w - 2.0 * PAD).max(size), size)?;
     let mut out = b"/GS gs q\n".to_vec();
-    if let Some([r, g, b]) = fill {
-        out.extend(format!("{} {} {} rg {} {} {} {} re f\n", fmt_num(r), fmt_num(g), fmt_num(b), fmt_num(rect[0]), fmt_num(rect[1]), fmt_num(w), fmt_num(h)).bytes());
+    if let Some(f) = fill {
+        out.extend(format!("{} {} {} {} {} re f\n", col_op(f, false), fmt_num(rect[0]), fmt_num(rect[1]), fmt_num(w), fmt_num(h)).bytes());
     }
-    let [r, g, b] = rgb.map(fmt_num);
-    out.extend(format!("{} {} {} {} re W n\nBT /Helv {} Tf {r} {g} {b} rg\n", fmt_num(rect[0]), fmt_num(rect[1]), fmt_num(w), fmt_num(h), fmt_num(size)).bytes());
+    out.extend(format!("{} {} {} {} re W n\nBT /Helv {} Tf {}\n", fmt_num(rect[0]), fmt_num(rect[1]), fmt_num(w), fmt_num(h), fmt_num(size), col_op(rgb, false)).bytes());
     for (i, line) in lines.iter().enumerate() {
         let lw = line.iter().map(|&c| helv_width(c)).sum::<f64>() * size / 1000.0;
         let x = match align {
@@ -475,12 +486,12 @@ struct Shape<'a> {
     quads: &'a [f64],
     ink: &'a [Vec<f64>],
     width: f64,
-    rgb: [f64; 3],
+    rgb: &'a [f64],
     opacity: f64,
     text: &'a str,
     size: f64,
     align: u8,
-    fill: Option<[f64; 3]>,
+    fill: Option<&'a [f64]>,
 }
 
 /// The `/AP` `/N` form XObject of an annotation, with the graphics state (opacity, Multiply for a highlight) and, for a text box, the font.
@@ -608,8 +619,7 @@ fn add_annotation(rev: &mut Revision, a: &NewAnnot, page_id: ObjectId) -> Result
             if text.trim().is_empty() {
                 return Err("The text box has no text".into());
             }
-            let [r, g, b] = rgb.map(fmt_num);
-            d.set("DA", Object::string_literal(format!("/Helv {} Tf {r} {g} {b} rg", fmt_num(size))));
+            d.set("DA", Object::string_literal(format!("/Helv {} Tf {}", fmt_num(size), col_op(&rgb, false))));
             d.set("Q", i64::from(align));
             let mut bs = Dictionary::new();
             bs.set("W", 0i64);
@@ -621,7 +631,7 @@ fn add_annotation(rev: &mut Revision, a: &NewAnnot, page_id: ObjectId) -> Result
         }
         other => return Err(format!("{other} annotations cannot be added")),
     };
-    let ap = appearance(&Shape { subtype: &a.subtype, rect, quads: &a.quad_points, ink: &a.ink_list, width, rgb, opacity, text, size, align, fill })?;
+    let ap = appearance(&Shape { subtype: &a.subtype, rect, quads: &a.quad_points, ink: &a.ink_list, width, rgb: &rgb, opacity, text, size, align, fill: fill.as_ref().map(|f| &f[..]) })?;
     let ap_id = rev.alloc();
     rev.objects.insert(ap_id, (0, Object::Stream(ap)));
     d.set("Rect", real_array(&rect));
@@ -656,13 +666,14 @@ fn dict_nums(doc: &Document, d: &Dictionary, key: &[u8]) -> Vec<f64> {
     d.get(key).map(|o| nums(doc, o)).unwrap_or_default()
 }
 
-/// Size and colour from a `/DA` string such as `/Helv 12 Tf 0 0 0 rg` or `0 g /Helv 12 Tf`.
-fn parse_da(da: &str) -> (Option<f64>, Option<[f64; 3]>) {
+/// Size and colour (gray, RGB or CMYK) from a `/DA` string such as `/Helv 12 Tf 0 0 0 rg` or `0 g /Helv 12 Tf`.
+fn parse_da(da: &str) -> (Option<f64>, Option<Vec<f64>>) {
     let t: Vec<&str> = da.split_whitespace().collect();
-    let n = |s: &str| s.parse::<f64>().ok();
-    let size = t.iter().position(|w| *w == "Tf").and_then(|i| i.checked_sub(1)).and_then(|i| n(t[i]));
-    let colour = t.iter().position(|w| *w == "rg").and_then(|i| i.checked_sub(3).map(|j| (j, i))).and_then(|(j, i)| Some([n(t[j])?, n(t[j + 1])?, n(t[i - 1])?])).or_else(|| {
-        t.iter().position(|w| *w == "g").and_then(|i| i.checked_sub(1)).and_then(|i| n(t[i])).map(|v| [v, v, v])
+    let size = t.iter().position(|w| *w == "Tf").and_then(|i| i.checked_sub(1)).and_then(|i| t[i].parse::<f64>().ok());
+    let colour = [("rg", 3usize), ("g", 1), ("k", 4)].iter().find_map(|(op, n)| {
+        let i = t.iter().position(|w| w == op)?;
+        let from = i.checked_sub(*n)?;
+        t[from..i].iter().map(|v| v.parse::<f64>().ok()).collect::<Option<Vec<f64>>>()
     });
     (size, colour)
 }
@@ -697,8 +708,17 @@ fn edit_annotation(rev: &mut Revision, doc: &Document, id: ObjectId, a: &NewAnno
         let old_rect = if let [x1, y1, x2, y2] = old_rect[..] { [x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)] } else { return Err("The annotation has no rectangle".into()) };
         let (da_size, da_colour) = parse_da(&d.get(b"DA").ok().and_then(|o| doc.dereference(o).ok()).and_then(|(_, o)| o.as_str().ok().map(decode_text)).unwrap_or_default());
         let old_c = dict_nums(doc, &d, b"C");
-        let old_rgb = |v: &[f64]| if let [r, g, b] = v[..] { Some([r, g, b]) } else { None };
-        let rgb = if recolour { parse_color(&a.color)? } else if subtype == "FreeText" { da_colour.unwrap_or([0.0; 3]) } else { old_rgb(&old_c).unwrap_or([1.0, 0.92, 0.23]) };
+        // A colour keeps its colour space (gray, RGB or CMYK) unless the user picks a new one, which is RGB.
+        let valid = |v: &Vec<f64>| matches!(v.len(), 1 | 3 | 4);
+        let rgb: Vec<f64> = if recolour {
+            parse_color(&a.color)?.to_vec()
+        } else if subtype == "FreeText" {
+            da_colour.unwrap_or_else(|| vec![0.0; 3])
+        } else if valid(&old_c) {
+            old_c.clone()
+        } else {
+            vec![1.0, 0.92, 0.23]
+        };
         let opacity = clamp_opt(a.opacity).or_else(|| d.get(b"CA").ok().and_then(|o| o.as_float().ok()).map(|v| f64::from(v).clamp(0.0, 1.0))).unwrap_or(1.0);
         let rect = match &a.rect {
             Some(_) if subtype == "Text" => icon_rect(rect4(&a.rect)?),
@@ -731,10 +751,9 @@ fn edit_annotation(rev: &mut Revision, doc: &Document, id: ObjectId, a: &NewAnno
             .unwrap_or(1.0);
         let size = a.font_size.filter(|v| v.is_finite()).map(|v| v.clamp(4.0, 200.0)).or(da_size).unwrap_or(12.0);
         let align = a.align.map(|v| v.min(2)).or_else(|| d.get(b"Q").ok().and_then(|o| o.as_i64().ok()).map(|v| v.clamp(0, 2) as u8)).unwrap_or(0);
-        let fill = if subtype == "FreeText" { old_rgb(&old_c) } else { None };
+        let fill: Option<Vec<f64>> = if subtype == "FreeText" { [dict_nums(doc, &d, b"IC"), old_c.clone()].into_iter().find(|v| valid(v)) } else { None };
         if subtype == "FreeText" {
-            let [r, g, b] = rgb.map(fmt_num);
-            d.set("DA", Object::string_literal(format!("/Helv {} Tf {r} {g} {b} rg", fmt_num(size))));
+            d.set("DA", Object::string_literal(format!("/Helv {} Tf {}", fmt_num(size), col_op(&rgb, false))));
             d.set("Q", i64::from(align));
             // The rich-text sources would disagree with the new text.
             d.remove(b"RC");
@@ -751,7 +770,7 @@ fn edit_annotation(rev: &mut Revision, doc: &Document, id: ObjectId, a: &NewAnno
         if moved {
             d.set("Rect", real_array(&rect));
         }
-        let ap = appearance(&Shape { subtype: &subtype, rect, quads: &quads, ink: &ink, width, rgb, opacity, text: &contents, size, align, fill })?;
+        let ap = appearance(&Shape { subtype: &subtype, rect, quads: &quads, ink: &ink, width, rgb: &rgb, opacity, text: &contents, size, align, fill: fill.as_deref() })?;
         let ap_id = rev.alloc();
         rev.objects.insert(ap_id, (0, Object::Stream(ap)));
         let mut apd = Dictionary::new();
@@ -1509,6 +1528,52 @@ startxref
         assert!(ap.contains("/Helv 18 Tf") && ap.contains("0 0.5 0 rg") && ap.contains("(after) Tj") && ap.contains("1 1 0.8 rg"), "{ap}");
         assert!(d.get(b"RC").is_err());
         assert_eq!(d.get(b"Q").unwrap().as_i64().unwrap(), 2);
+    }
+
+    fn imported(annot: &str) -> Vec<u8> {
+        hand_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+            annot,
+        ])
+    }
+
+    #[test]
+    fn moving_an_imported_gray_or_cmyk_annotation_keeps_its_colour_space() {
+        let mut mv = edit(4);
+        mv.rect = Some(vec![60.0, 60.0, 160.0, 160.0]);
+        let gray_ink = imported("<< /Type /Annot /Subtype /Ink /Rect [50 50 150 150] /InkList [[50 50 150 150]] /C [0] /BS << /W 2 >> >>");
+        let out = append_with(&gray_ink, &[mv.clone()], TAIL).unwrap();
+        let (doc, d) = dict_of(&out, (4, 0));
+        let ap = ap_content(&doc, &d);
+        assert!(ap.contains("0 G") && !ap.contains(" RG"), "{ap}");
+        assert_eq!(floats(&d, b"C"), vec![0.0]);
+
+        let cmyk_ink = imported("<< /Type /Annot /Subtype /Ink /Rect [50 50 150 150] /InkList [[50 50 150 150]] /C [0 0 0 1] >>");
+        let out = append_with(&cmyk_ink, &[mv.clone()], TAIL).unwrap();
+        let (doc, d) = dict_of(&out, (4, 0));
+        assert!(ap_content(&doc, &d).contains("0 0 0 1 K"));
+
+        // A new colour from the user is RGB.
+        let mut recolour = mv;
+        recolour.color = "#ff0000".into();
+        let out = append_with(&gray_ink, &[recolour], TAIL).unwrap();
+        let (doc, d) = dict_of(&out, (4, 0));
+        assert!(ap_content(&doc, &d).contains("1 0 0 RG"));
+        assert_eq!(floats(&d, b"C"), vec![1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn an_imported_text_box_keeps_gray_text_and_a_cmyk_fill() {
+        let original = imported("<< /Type /Annot /Subtype /FreeText /Rect [50 600 250 650] /Contents (hi) /DA (0.5 g /Helv 12 Tf) /IC [0 0 0 0.1] /C [0] >>");
+        let mut e = edit(4);
+        e.contents = Some("changed".into());
+        let out = append_with(&original, &[e], TAIL).unwrap();
+        let (doc, d) = dict_of(&out, (4, 0));
+        let ap = ap_content(&doc, &d);
+        assert!(ap.contains("0 0 0 0.1 k") && ap.contains("0.5 g"), "{ap}");
+        assert!(d.get(b"DA").unwrap().as_str().unwrap().ends_with(b"0.5 g"));
     }
 
     #[test]

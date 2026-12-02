@@ -208,8 +208,13 @@ export function addPdfMarkup(key: string, markup: PdfMarkup) {
   mutatePdf(key, (e) => ({ ...e, markups: [...(e.markups ?? []), markup] }));
 }
 
+/** While a save is in flight the pending annotations are locked: the save records each as written, so a later change to one would be
+ *  filtered out of the next save and lost on the reload. The viewer shows them read-only meanwhile. */
+const isSaving = (key: string) => !!usePdfStore.getState().sessions[key]?.saving;
+
 /** Change a pending annotation (its text, colour or place). */
 export function updatePdfMarkup(key: string, id: string, patch: Partial<PdfMarkup>, typing: string | null = null) {
+  if (isSaving(key)) return;
   mutatePdf(key, (e) => {
     if (!(e.markups ?? []).some((m) => m.id === id)) return e;
     return { ...e, markups: (e.markups ?? []).map((m) => (m.id === id ? { ...m, ...patch } : m)) };
@@ -217,6 +222,7 @@ export function updatePdfMarkup(key: string, id: string, patch: Partial<PdfMarku
 }
 
 export function removePdfMarkup(key: string, id: string) {
+  if (isSaving(key)) return;
   mutatePdf(key, (e) => ((e.markups ?? []).some((m) => m.id === id) ? { ...e, markups: (e.markups ?? []).filter((m) => m.id !== id) } : e));
 }
 
@@ -337,6 +343,38 @@ export const SIGNED_REASON = "This PDF has a digital signature. Changing pages o
 /** Existing annotations are found by object number, and a rewrite renumbers the objects: the two cannot share a save. */
 export const CHANGES_NEED_OWN_SAVE = "Changes to annotations already in the file cannot be saved together with page edits or flattened content. Save one of them first.";
 
+/** An overwrite after another app rewrote the file would aim object numbers of the old file at the new one. */
+export const CHANGES_NEED_RELOAD = "Another program changed this file, and the annotations you changed may no longer be the same objects in it. Reload the file and redo those changes.";
+
+/** Is every annotation the changes name, by object number, the same annotation (same page, subtype and rectangle) in the new bytes as in the old? */
+async function changeTargetsUnchanged(oldBytes: Uint8Array, newBytes: Uint8Array, changes: PdfAnnotEdit[], pages: PdfPageSpec[]): Promise<boolean> {
+  const { openPdfJsDocument } = await import("../../lib/pdfjs");
+  const tasks: { destroy(): Promise<void> }[] = [];
+  try {
+    const open = async (bytes: Uint8Array) => {
+      const task = await openPdfJsDocument({ data: bytes.slice(), enableXfa: false });
+      tasks.push(task);
+      return task.promise;
+    };
+    const [before, after] = [await open(oldBytes), await open(newBytes)];
+    for (const c of changes) {
+      const index = pages.find((p) => p.id === c.pageId)?.sourcePageIndex;
+      if (index === undefined || index >= before.numPages || index >= after.numPages) return false;
+      const find = async (doc: typeof before) => {
+        const list = (await (await doc.getPage(index + 1)).getAnnotations({ intent: "display" })) as { id: string; subtype: string; rect: number[] }[];
+        return list.find((a) => a.id === c.id);
+      };
+      const [was, now] = [await find(before), await find(after)];
+      if (!was || !now || was.subtype !== now.subtype || was.rect.length !== now.rect.length || was.rect.some((v, i) => Math.abs(v - now.rect[i]) > 0.01)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await Promise.all(tasks.map((t) => t.destroy().catch(() => undefined)));
+  }
+}
+
 export const CERTIFIED_REASON = "This PDF is certified: its author allows no changes, so annotations cannot be added.";
 
 /** A certifying signature with permission 1 or 2 forbids new annotations. */
@@ -399,6 +437,11 @@ export async function savePdfSession(key: string, opts: { forceOverwrite?: boole
       try {
         const fresh = await pdfMeta(ref.notebook, ref.path);
         pre = { sha256: fresh.sha256, size: fresh.size, mtimeMs: fresh.mtimeMs };
+        const changed = s.edits.annotEdits ?? [];
+        if (changed.length && s.baseBytes && !(await changeTargetsUnchanged(s.baseBytes, await pdfBytes(ref.notebook, ref.path), changed, s.edits.pages))) {
+          setSession(key, (p) => ({ ...p, error: CHANGES_NEED_RELOAD }));
+          return false;
+        }
       } catch (e) {
         setSession(key, (p) => ({ ...p, saving: false, error: e instanceof Error ? e.message : String(e) }));
         return false;

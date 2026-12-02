@@ -429,3 +429,40 @@ describe("signed and certified files", () => {
     expect(el.querySelectorAll("[data-annot-item]")).toHaveLength(0);
   });
 });
+
+describe("review fixes: frames and pending text boxes", () => {
+  it("every frame has an accessible name, and Enter selects it and opens the panel", async () => {
+    await mount("edit");
+    await whenFramed(3);
+    expect(frame("Ink")!.getAttribute("aria-label")).toBe("Freehand drawing annotation");
+    expect(frame("Text")!.getAttribute("aria-label")).toBe("Sticky note: Check this");
+    expect(frame("FreeText")!.getAttribute("aria-label")).toMatch(/^Text box: Hello wrapped text/);
+    expect(el.querySelector(".pdf-annot-panel")).toBeNull();
+    await act(async () => { frame("Text")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(frame("Text")!.className).toContain(" on");
+    expect(panelText()!.value).toBe("Check this");
+    await act(async () => { frame("Ink")!.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true })); });
+    expect(frame("Ink")!.className).toContain(" on");
+  });
+
+  const makeBox = async () => {
+    await act(async () => toolButton("Text box").click());
+    await pointer(card(), "pointerdown", 100, 100);
+    await pointer(card(), "pointermove", 300, 160);
+    await pointer(card(), "pointerup", 300, 160);
+  };
+
+  it("a pending text box is selected again when its text gets the focus, and has a grip to drag it by", async () => {
+    await mount("edit");
+    await makeBox();
+    await pointer(card(), "pointerdown", 600, 600);
+    expect(pendingFrame("FreeText")!.className).not.toContain(" on");
+    await act(async () => el.querySelector<HTMLTextAreaElement>('[data-annot-kind="FreeText"].pending textarea')!.focus());
+    expect(pendingFrame("FreeText")!.className).toContain(" on");
+    const before = session().edits.markups![0].rect!.slice();
+    await pointer(pendingFrame("FreeText")!.querySelector(".pdf-ann-grip")!, "pointerdown", 100, 100);
+    await pointer(window, "pointermove", 140, 100);
+    await pointer(window, "pointerup", 140, 100);
+    expect(session().edits.markups![0].rect![0]).toBeCloseTo(before[0] + 40 / PX, 2);
+  });
+});

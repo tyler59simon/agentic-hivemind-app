@@ -30,7 +30,7 @@ import {
 } from "./store";
 import {
   annotationBounds, arrowHeadSvgPoints, centeredBoxOnPage, extractNestedOutline, findSpanMatches,
-  resizeAnnotationBox, translateAnnotation, type OutlineItem, type SearchMatch,
+  panelPlacement, resizeAnnotationBox, translateAnnotation, type OutlineItem, type SearchMatch,
 } from "./viewerModel";
 
 type Tool = "select" | "highlight" | "underline" | "strikeout" | "note" | "textbox" | "whiteout" | "ink" | "rect" | "line" | "arrow";
@@ -242,6 +242,8 @@ interface PageCardProps {
   markups: PdfMarkup[];
   /** Changes waiting to be saved to annotations already in the file, on this page. */
   changes: PdfAnnotEdit[];
+  /** A save is in flight: pending annotations are read-only until it ends. */
+  locked: boolean;
   /** The file's own annotations can be selected and changed (Edit mode, and the file allows annotations). */
   canEditExisting: boolean;
   /** A digital signature is on the file: form values would need a full rewrite. */
@@ -263,7 +265,7 @@ interface PageCardProps {
 
 function PdfPageCard({
   spec, index, inWindow, baseDoc, mergedDocs, scale, displayScale, editing, tool, color, selectedAnn,
-  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, canEditExisting, formsLocked, registerMarkupSource,
+  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, locked, canEditExisting, formsLocked, registerMarkupSource,
   onSelectAnn, onAddMarkup, onUpdateMarkup, onRemoveMarkup, onChangeExisting, onToolDone, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
 }: PageCardProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -1010,7 +1012,9 @@ function PdfPageCard({
       {(editing || markups.length > 0) && shownItems.map((it) => {
         const visual = it.pending && (it.subtype === "Text" || it.subtype === "FreeText");
         if (!visual && !editing) return null;
-        const live = itemsLive && !it.deleted;
+        const live = itemsLive && !it.deleted && !(it.pending && locked);
+        const kind = annotKind(it.subtype).replace(/^./, (c) => c.toUpperCase());
+        const label = it.text.trim() && TEXTUAL.includes(it.subtype) ? `${kind}: ${it.text.trim().slice(0, 40)}` : `${kind} annotation`;
         const pm = it.pending ? markups.find((m) => m.id === it.key) : undefined;
         const b = itemBox(it);
         return (
@@ -1020,19 +1024,26 @@ function PdfPageCard({
             data-annot-kind={it.subtype}
             className={`pdf-annot-item${selItem?.key === it.key ? " on" : ""}${it.deleted ? " deleted" : ""}${it.changed ? " changed" : ""}${it.pending ? " pending" : ""}`}
             tabIndex={live ? 0 : -1}
+            role="button"
+            aria-label={label}
+            aria-pressed={selItem?.key === it.key}
             title={it.deleted ? "Will be deleted when you save" : undefined}
             style={{ ...b, pointerEvents: live ? "auto" : "none", cursor: it.movable ? "move" : "pointer" }}
             onPointerDown={live ? (e) => onItemDown(it, e) : undefined}
             onKeyDown={live ? (e) => {
               if ((e.target as HTMLElement).closest("textarea, input")) return;
+              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onSelectAnn(it.key); return; }
               if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); e.stopPropagation(); deleteItem(it); }
             } : undefined}
           >
+            {live && it.movable && it.pending && it.subtype === "FreeText" && <div className="pdf-ann-grip" title="Drag to move" aria-hidden><Move size="0.75em" aria-hidden /></div>}
             {it.pending && it.subtype === "Text" && <span className="pdf-annot-note-glyph" style={{ background: it.color ?? "#fef08a" }}><StickyNote size="1em" aria-hidden /></span>}
             {it.pending && it.subtype === "FreeText" && (editing ? (
               <textarea
                 aria-label="Text box text"
                 value={it.text}
+                readOnly={locked}
+                onFocus={() => { if (live && selItem?.key !== it.key) onSelectAnn(it.key); }}
                 placeholder="Type text..."
                 style={{ color: it.color ?? "#111827", fontSize: (pm?.fontSize ?? 13) * scale }}
                 onChange={(e) => onUpdateMarkup(it.key, { text: e.target.value }, `text:${it.key}`)}
@@ -1045,10 +1056,10 @@ function PdfPageCard({
         const b = itemBox(selItem);
         const bad = selItem.subtype === "FreeText" ? unsupportedChars(selItem.text) : [];
         return (
-          <div className="pdf-ann-interactive pdf-annot-panel" role="group" aria-label="Annotation" style={{ left: b.left, top: b.top + b.height + 6 }}>
+          <div className="pdf-ann-interactive pdf-annot-panel" role="group" aria-label="Annotation" style={panelPlacement(b, { width: mapper.width, height: mapper.height }, { width: 224, height: 190 })}>
             <div className="small muted">{annotKind(selItem.subtype)}{selItem.pending ? " (not saved)" : ""}</div>
             {selItem.hasText && !(selItem.pending && selItem.subtype === "FreeText") && (
-              <textarea aria-label="Annotation text" rows={3} value={selItem.text} autoFocus={selItem.pending} onChange={(e) => setItemText(selItem, e.target.value)} />
+              <textarea aria-label="Annotation text" rows={3} value={selItem.text} readOnly={locked && selItem.pending} autoFocus={selItem.pending} onChange={(e) => setItemText(selItem, e.target.value)} />
             )}
             {bad.length > 0 && (
               <div className="pdf-annot-warn small" role="alert">The text box cannot draw {bad.slice(0, 5).join(" ")}: its font covers Western European text. Saving is refused until they are removed.</div>
@@ -1056,11 +1067,11 @@ function PdfPageCard({
             {selItem.recolor && (
               <div className="pdf-annot-swatches">
                 {COLORS.map((hex) => (
-                  <button key={hex} type="button" className={`canvas-swatch${selItem.color === hex ? " on" : ""}`} style={{ background: hex }} aria-label={`Annotation colour ${hex}`} onClick={() => setItemColor(selItem, hex)} />
+                  <button key={hex} type="button" className={`canvas-swatch${selItem.color === hex ? " on" : ""}`} style={{ background: hex }} disabled={locked && selItem.pending} aria-label={`Annotation colour ${hex}`} onClick={() => setItemColor(selItem, hex)} />
                 ))}
               </div>
             )}
-            <button type="button" aria-label="Delete annotation" onClick={() => deleteItem(selItem)}><Trash2 size="0.9em" aria-hidden /> Delete</button>
+            <button type="button" aria-label="Delete annotation" disabled={locked && selItem.pending} onClick={() => deleteItem(selItem)}><Trash2 size="0.9em" aria-hidden /> Delete</button>
           </div>
         );
       })()}
@@ -1814,6 +1825,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
                 activeMatchSpans={matchMaps.activeByPage.get(spec.id) ?? emptySet}
                 markups={markups.filter((m) => m.pageId === spec.id)}
                 changes={annotEdits.filter((c) => c.pageId === spec.id)}
+                locked={session.saving}
                 canEditExisting={editing && !noMarkup}
                 formsLocked={signed}
                 registerMarkupSource={registerMarkupSource}

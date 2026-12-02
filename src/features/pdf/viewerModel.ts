@@ -193,3 +193,12 @@ export function centeredBoxOnPage(pageW: number, pageH: number, boxW: number, bo
     y: Math.max(16, Math.round((pageH - boxH) / 2)),
   };
 }
+
+/** Where the annotation panel goes: below the frame, flipped above it when the page has no room below, and kept inside the page's width
+ *  (the page card clips what sticks out). `bottom` is the distance from the page's bottom edge, for the flipped case. */
+export function panelPlacement(box: { left: number; top: number; height: number }, page: { width: number; height: number }, panel: { width: number; height: number }): { left: number; top?: number; bottom?: number } {
+  const left = Math.max(0, Math.min(box.left, page.width - panel.width));
+  const below = box.top + box.height + 6;
+  if (below + panel.height <= page.height || box.top - 6 - panel.height < 0) return { left, top: below };
+  return { left, bottom: page.height - box.top + 6 };
+}
