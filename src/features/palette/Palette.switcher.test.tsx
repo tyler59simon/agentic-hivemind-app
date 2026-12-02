@@ -115,6 +115,15 @@ describe("Create", () => {
   });
 });
 
+describe("folder/Name", () => {
+  it("lists the page that exists at that path, which is also why Create is not offered", async () => {
+    await open();
+    await type("Projects/Deep");
+    expect(rows()[0]).toBe("Deep | Main · Projects");
+    expect(rows().some((r) => r.startsWith("Create"))).toBe(false);
+  });
+});
+
 describe("Page# and Page#^", () => {
   it("lists the headings of the matched page, narrows them as typed and opens at the chosen one", async () => {
     await open();

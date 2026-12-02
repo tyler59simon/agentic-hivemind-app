@@ -876,6 +876,26 @@ Costs and [[Costs]].");
     }
 
     #[test]
+    fn a_canvas_is_listed_as_a_mention_without_positions_so_its_json_is_never_rewritten() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Text.md", "# Text");
+        write(&nb.path, "Board.canvas", r#"{"nodes":[{"id":"1","type":"text","text":"Text review","x":0,"y":0,"width":1,"height":1}],"edges":[]}"#);
+        write(&nb.path, "Page.md", "# Page
+Some text here.");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let read = |rel: &str| std::fs::read(nb.path.join(rel)).ok();
+        let found = index.read(|c| query::unlinked(c, "nb-1", "Text.md", 20, &read)).unwrap();
+        let board = found.iter().find(|m| m.path == "Board.canvas").expect("the canvas is listed");
+        assert!(!board.linkable && board.matched.is_empty() && board.sha256.is_empty());
+        let page = found.iter().find(|m| m.path == "Page.md").unwrap();
+        assert!(page.linkable && page.matched == "text");
+        finish(index, &dir);
+    }
+
+    #[test]
     fn aliases_are_listed_with_the_page_and_count_for_backlinks_and_unlinked_mentions() {
         let dir = scratch();
         let nb = root(&dir, "nb-1");

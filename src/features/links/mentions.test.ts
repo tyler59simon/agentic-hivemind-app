@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 
-const { linkAt, linkFor, linkMention } = await import("./mentions");
+const { inPlainText, linkAt, linkFor, linkMention } = await import("./mentions");
 const { keyOf, useDocuments } = await import("../../documents/store");
 
 const mention = (over: Partial<Mention>): Mention => ({
@@ -52,6 +52,14 @@ describe("the link text", () => {
   it("writes in a table row with the bar escaped", () => {
     const text = "| a | costs |";
     expect(linkAt(text, mention({ line: 0, start: 6, end: 11, matched: "costs" }), "Costs")).toBe("| a | [[Costs\\|costs]] |");
+  });
+});
+
+describe("inPlainText", () => {
+  it("is false in front matter, fences, code spans, links, URLs, tags and block ids, and inside a word", () => {
+    const text = ["---", "title: costs", "---", "plain costs", "`costs`", "[[costs]] and [x](costs.md)", "see https://a.test/costs", "#costs ^costs", "```", "costs", "```", "acostsb"].join("\n");
+    const at = (line: number, word = "costs") => inPlainText(text, line, text.split("\n")[line].indexOf(word), text.split("\n")[line].indexOf(word) + word.length);
+    expect([1, 3, 4, 5, 6, 7, 9, 11].map((l) => at(l))).toEqual([false, true, false, false, false, false, false, false]);
   });
 });
 
@@ -103,6 +111,14 @@ describe("linking in an open page", () => {
     expect(done.ok).toBe(true);
     expect(useDocuments.getState().docs[keyOf(ref)].text).toBe("# Page\nSome costs and [[Costs]].");
     expect(calls.some((c) => c.cmd === "file_save" || c.cmd === "file_read")).toBe(false);
+  });
+
+  it("checks a draft with unsaved edits by the index's rules: the word now in a code span is refused", async () => {
+    const draft = "# Page\nSome `costs and Costs`.";
+    useDocuments.setState({ docs: { [keyOf(ref)]: { status: "dirty", text: draft, version: 1, base: { text: "# Page\nSome costs and Costs.", stamp: { sha256: "sha-1", size: 1, mtimeMs: 1 }, format: { encoding: "UTF-8", bom: false, eol: "lf", confidence: "valid" }, readOnly: null, binary: false } } as never } });
+    const done = await linkMention(mention({ line: 1, start: 15, end: 20, matched: "Costs" }), "Costs");
+    expect(done.ok).toBe(false);
+    expect(useDocuments.getState().docs[keyOf(ref)].text).toBe(draft);
   });
 
   it("keeps the user's unsaved edits and refuses when the position moved or the hash differs", async () => {

@@ -42,6 +42,13 @@ describe("recent pages", () => {
     expect(paths()).toEqual(["Old/C.md", "Other.md", "New/A.md"]);
   });
 
+  it("holds a page once when a move lands on a name the list already has", () => {
+    const s = useRecentPages.getState();
+    s.push(ref("Old/A.md")); s.push(ref("New/A.md")); s.push(ref("Old/B.md"));
+    s.moved("nb-1", "Old", "New");
+    expect(paths()).toEqual(["New/B.md", "New/A.md"]);
+  });
+
   it("records the page on screen when the active tab changes, and not a file from outside a notebook", () => {
     watchRecentPages();
     const ws = useWorkspace.getState();

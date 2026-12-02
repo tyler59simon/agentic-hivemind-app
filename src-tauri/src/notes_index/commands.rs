@@ -107,13 +107,15 @@ pub async fn index_links(state: State<'_, AppState>, notebook: String, path: Str
             if meta.len() > crate::files::MAX_READ { return None; }
             std::fs::read(full).ok()
         };
-        index.read(|c| {
+        // Everything the index answers, under its reader lock; the page files are read after the lock is released.
+        let (outgoing, incoming, candidates) = index.read(|c| {
             // Links written with one of the page's aliases reach it too (OBS-1); the resolver confirms each.
             let aliases = query::aliases_of(c, &notebook, &path)?;
             let mut incoming = query::incoming_named(c, std::slice::from_ref(&path), &aliases, 1000)?;
             incoming.retain(|l| !(l.notebook == notebook && l.path == path));
-            Ok(Links { outgoing: query::outgoing(c, &notebook, &path)?, incoming, unlinked: query::unlinked(c, &notebook, &path, 30, &read)? })
-        })
+            Ok((query::outgoing(c, &notebook, &path)?, incoming, query::unlinked_candidates(c, &notebook, &path, 30)?))
+        })?;
+        Ok(Links { outgoing, incoming, unlinked: query::unlinked_mentions(&candidates, &read) })
     })
     .await
 }

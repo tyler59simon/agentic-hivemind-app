@@ -12,7 +12,7 @@ import { linkMention } from "./mentions";
 import { createMissingPage, openPage } from "../notes/actions";
 import { buildEnv, memoryNotesQuery } from "./env";
 import { openMemoryNote, useFollowLink } from "./follow";
-import { pagePart, resolveWritten, samePage, type PageEnv } from "./resolve";
+import { pagePart, resolveWritten, samePage, unambiguousName, type PageEnv } from "./resolve";
 
 const PAGE_EXTENSIONS = ["md", "markdown", "txt", "canvas"];
 /** A link to a picture or another file that is not a page is not an outgoing page link. */
@@ -83,7 +83,7 @@ export function Backlinks({ file }: { file: FileRef }) {
   };
   const link = async (m: Mention) => {
     try {
-      const r = await linkMention(where(m), pageTitle(file.path));
+      const r = await linkMention(where(m), unambiguousName(file.path, env?.pagesOf(file.notebook) ?? [file.path]));
       if (!r.ok) { toast(r.why, "warn"); client.invalidateQueries({ queryKey: [INDEX_KEY] }); return; }
       setDone((d) => new Set(d).add(`${m.sha256}\n${spot(m)}`));
       setMoved((x) => [...x, { page: pageOf(m), line: m.line, at: m.start, by: r.delta }]);
@@ -110,7 +110,7 @@ export function Backlinks({ file }: { file: FileRef }) {
               <span className="back-title">{m.title}</span>
               <span className="back-context muted small"><Snippet text={m.snippet} /></span>
             </button>
-            <button className="link small" onClick={() => void link(m)} title={`Turn this mention into a link to ${pageTitle(file.path)}`}>Link</button>
+            {m.linkable !== false && <button className="link small" onClick={() => void link(m)} title={`Turn this mention into a link to ${pageTitle(file.path)}`}>Link</button>}
           </div>
         )) : <p className="muted small">No other page uses this page's name.</p>}
       </section>

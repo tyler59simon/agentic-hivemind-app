@@ -22,7 +22,102 @@ export function linkAt(text: string, m: Mention, stem: string): string | null {
   return lines.join("\n");
 }
 
-export type Linked = { ok: true; delta: number } | { ok: false; why: string };
+const tagChar = (c: string) => /[\p{L}\p{N}_/-]/u.test(c);
+
+/** Which characters of one line a link must not be written into: code spans, links and embeds, HTML, URLs, `#tags` and `^ids`.
+ *  The same rules as `blocked` in `src-tauri/src/notes_index/mentions.rs`. */
+function blockedChars(line: string): boolean[] {
+  const c = [...line];
+  const n = c.length;
+  const b = new Array<boolean>(n).fill(false);
+  const mask = (from: number, to: number) => { for (let k = from; k < Math.min(to, n); k++) b[k] = true; };
+  const find = (from: number, pat: string) => { for (let k = from; k + pat.length <= n; k++) if (c.slice(k, k + pat.length).join("") === pat) return k; return -1; };
+  const word = /[A-Za-z0-9-]/;
+  let i = 0;
+  while (i < n) {
+    const ch = c[i];
+    if (ch === "`") {
+      let run = 0;
+      while (c[i + run] === "`") run++;
+      let j = i + run, end = -1;
+      while (j < n) {
+        if (c[j] === "`") { let r = 0; while (c[j + r] === "`") r++; if (r === run) { end = j + r; break; } j += r; } else j++;
+      }
+      if (end >= 0) { mask(i, end); i = end; } else i += run;
+    } else if (ch === "[") {
+      if (c[i + 1] === "[") {
+        const e = find(i + 2, "]]");
+        if (e >= 0) { mask(i > 0 && c[i - 1] === "!" ? i - 1 : i, e + 2); i = e + 2; continue; }
+      } else {
+        const close = c.indexOf("]", i + 1);
+        if (close >= 0) {
+          const after = c[close + 1];
+          const stop = after === "(" ? c.indexOf(")", close + 2) : after === "[" ? c.indexOf("]", close + 2) : -1;
+          if (stop >= 0) { mask(i > 0 && c[i - 1] === "!" ? i - 1 : i, stop + 1); i = stop + 1; continue; }
+        }
+      }
+      i++;
+    } else if (ch === "<" && i + 1 < n && (/\p{L}/u.test(c[i + 1]) || c[i + 1] === "/" || c[i + 1] === "!")) {
+      const e = c.indexOf(">", i + 1);
+      if (e >= 0) { mask(i, e + 1); i = e + 1; } else i++;
+    } else if (ch === "^" && (i === 0 || /\s/.test(c[i - 1])) && i + 1 < n && word.test(c[i + 1])) {
+      let e = i + 1; while (e < n && word.test(c[e])) e++;
+      mask(i, e); i = e;
+    } else if (ch === "#" && (i === 0 || /\s/.test(c[i - 1])) && i + 1 < n && tagChar(c[i + 1])) {
+      let e = i + 1; while (e < n && tagChar(c[e])) e++;
+      mask(i, e); i = e;
+    } else if (ch === ":" && c[i + 1] === "/" && c[i + 2] === "/") {
+      let from = i; while (from > 0 && /[A-Za-z0-9+.-]/.test(c[from - 1])) from--;
+      let e = i; while (e < n && !/[\s)>]/.test(c[e])) e++;
+      mask(from, e); i = e;
+    } else i++;
+  }
+  return b;
+}
+
+/** Whether the span of `text` (a 0-based line, UTF-16 columns) is plain text a link may go into: not in front matter, fenced or
+ *  indented code, or any of what `blockedChars` lists, and not touching a letter, a `^` or a `#`. Used on a draft with unsaved
+ *  edits, whose text may no longer mean what the index read. */
+export function inPlainText(text: string, line: number, start: number, end: number): boolean {
+  const lines = text.split("\n");
+  let from = 0;
+  if (/^---[ \t]*$/.test(lines[0] ?? "")) {
+    const close = lines.findIndex((l, i) => i > 0 && /^(---|\.\.\.)[ \t]*$/.test(l));
+    if (close > 0) from = close + 1;
+  }
+  if (line < from || line >= lines.length) return false;
+  let fence: { ch: string; size: number } | null = null;
+  let inList = false, prevBlank = true, codeRun: boolean = false;
+  for (let i = from; i <= line; i++) {
+    const l = lines[i].replace(/\r$/, "");
+    const f = /^(`{3,}|~{3,})(.*)$/.exec(l.trimStart());
+    if (f) {
+      const [ch, size] = [f[1][0], f[1].length];
+      if (!fence) { fence = { ch, size }; prevBlank = false; if (i === line) return false; continue; }
+      if (fence.ch === ch && size >= fence.size && !f[2].trim()) { fence = null; prevBlank = false; if (i === line) return false; continue; }
+    }
+    if (fence) { if (i === line) return false; continue; }
+    if (!l.trim()) { prevBlank = true; codeRun = false; if (i === line) return false; continue; }
+    const indented = l.startsWith("\t") || l.startsWith("    ");
+    const code: boolean = indented && !inList && (prevBlank || codeRun);
+    if (!indented) inList = /^\s*([-*+]|\d+[.)])[ \t]/.test(l);
+    codeRun = code;
+    prevBlank = false;
+    if (i === line && code) return false;
+  }
+  const chars = [...lines[line].replace(/\r$/, "")];
+  // The span is in UTF-16 units; walk to the character index.
+  let a = 0, units = 0;
+  while (a < chars.length && units < start) { units += chars[a].length; a++; }
+  let z = a, span = 0;
+  while (z < chars.length && span < end - start) { span += chars[z].length; z++; }
+  if (a >= z || z > chars.length) return false;
+  if (blockedChars(lines[line].replace(/\r$/, "")).slice(a, z).some(Boolean)) return false;
+  const before = chars[a - 1], after = chars[z];
+  return !(before && (/[\p{L}\p{N}]/u.test(before) || before === "^" || before === "#")) && !(after && /[\p{L}\p{N}]/u.test(after));
+}
+
+export type Linked ={ ok: true; delta: number } | { ok: false; why: string };
 
 /** Link one mention of the page `stem` names. `delta` is how many characters the line grew by, for the mentions after it on the
  *  same line, whose columns move until the index reads the page again. */
@@ -35,6 +130,8 @@ export async function linkMention(m: Mention, stem = pageTitle(m.path)): Promise
     if (doc.base?.stamp.sha256 !== m.sha256) return stale;
     const next = linkAt(doc.text, m, stem);
     if (next === null) return stale;
+    // Unsaved edits may have changed what the span means (the word now in a code span, say): check the draft by the index's rules.
+    if (doc.base.text !== doc.text && !inPlainText(doc.text, m.line, m.start, m.end)) return stale;
     edit(keyOf(ref), next, true);
     return { ok: true, delta: next.length - doc.text.length };
   }

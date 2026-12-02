@@ -698,6 +698,8 @@ pub struct Mention {
     pub alias: bool,
     /// The hash of the bytes the position was read from: the Link button writes only while the page still has it.
     pub sha256: String,
+    /// False for a page that is not Markdown (a canvas): it is listed, but there is nothing to write a link into.
+    pub linkable: bool,
 }
 
 /// Occurrences kept per page.
@@ -723,6 +725,20 @@ fn snippet_of(f: &super::mentions::Found) -> String {
 /// links, tags, URLs, block ids and front matter, in pages that have no link written with any of those names. `read` gives a
 /// page's bytes by its path; the positions come from them, not from the index, so they match the file.
 pub fn unlinked(conn: &Connection, notebook: &str, path: &str, limit: usize, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> rusqlite::Result<Vec<Mention>> {
+    Ok(unlinked_mentions(&unlinked_candidates(conn, notebook, path, limit)?, read))
+}
+
+/// The pages the index offers as unlinked mentions, before any file is read: the part that needs the reading connection.
+pub struct Candidates {
+    names: Vec<(String, bool)>,
+    wanted: usize,
+    /// Notebook, path, title and the index's snippet of each page.
+    pages: Vec<(String, String, String, String)>,
+}
+
+/// The index's side of `unlinked`: names and candidate pages. Callers that hold the index's reader lock use this, release the
+/// lock, then call `unlinked_mentions`, so reading and hashing page files does not block other queries.
+pub fn unlinked_candidates(conn: &Connection, notebook: &str, path: &str, limit: usize) -> rusqlite::Result<Candidates> {
     let stem = super::extract::stem(path.rsplit('/').next().unwrap_or(path));
     let mut names = vec![(stem, false)];
     names.extend(aliases_of(conn, notebook, path)?.into_iter().map(|a| (a, true)));
@@ -736,7 +752,7 @@ pub fn unlinked(conn: &Connection, notebook: &str, path: &str, limit: usize, rea
         }
     }
     if phrases.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Candidates { names, wanted: 0, pages: Vec::new() });
     }
     // A link written with the file name or with any alias counts as a link, whichever name the page's text uses.
     let mut keys: Vec<String> = names.iter().map(|(n, _)| alias_key(n)).chain(std::iter::once(page_key(path))).collect();
@@ -747,31 +763,47 @@ pub fn unlinked(conn: &Connection, notebook: &str, path: &str, limit: usize, rea
     // The index finds the pages that contain a name; some of them hold it only as a link or in code, so ask for more than
     // `wanted` and keep the pages where the text really has a mention.
     let mut stmt = conn.prepare(&format!(
-        "SELECT p.notebook, p.path, p.title FROM fts JOIN pages p ON p.id = fts.rowid          WHERE fts MATCH ? AND p.notebook = ? AND p.path <> ?          AND NOT EXISTS (SELECT 1 FROM links l WHERE l.page = p.id AND l.target_name IN ({marks})) ORDER BY bm25(fts, 8.0, 3.0, 1.0, 4.0), p.path LIMIT {}",
+        "SELECT p.notebook, p.path, p.title, snippet(fts, 2, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) FROM fts JOIN pages p ON p.id = fts.rowid          WHERE fts MATCH ? AND p.notebook = ? AND p.path <> ?          AND NOT EXISTS (SELECT 1 FROM links l WHERE l.page = p.id AND l.target_name IN ({marks})) ORDER BY bm25(fts, 8.0, 3.0, 1.0, 4.0), p.path LIMIT {}",
         wanted * 4
     ))?;
     let query = format!("{{body}} : ({})", phrases.join(" OR "));
     let mut args = vec![query, notebook.to_string(), path.to_string()];
     args.extend(keys);
-    let pages: Vec<(String, String, String)> = stmt.query_map(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let pages = stmt.query_map(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+    Ok(Candidates { names, wanted, pages })
+}
+
+/// Only Markdown pages take a link: a canvas or text file is listed (its page names the page) but has no position to write at.
+fn linkable(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+/// The file side of `unlinked`: read each candidate and locate its mentions.
+pub fn unlinked_mentions(found: &Candidates, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<Mention> {
     let mut out = Vec::new();
     let mut with = 0;
-    for (nb, page, title) in pages {
-        if with >= wanted {
+    for (nb, page, title, snippet) in &found.pages {
+        if with >= found.wanted {
             break;
         }
-        let Some(bytes) = read(&page) else { continue };
+        if !linkable(page) {
+            with += 1;
+            out.push(Mention { notebook: nb.clone(), path: page.clone(), title: title.clone(), snippet: snippet.clone(), line: 0, start: 0, end: 0, matched: String::new(), name: String::new(), alias: false, sha256: String::new(), linkable: false });
+            continue;
+        }
+        let Some(bytes) = read(page) else { continue };
         let sha256 = crate::files::sha256(&bytes);
-        let found = super::mentions::locate(&super::extract::text_of(&bytes), &names, MENTIONS_PER_PAGE);
-        if found.is_empty() {
+        let places = super::mentions::locate(&super::extract::text_of(&bytes), &found.names, MENTIONS_PER_PAGE);
+        if places.is_empty() {
             continue;
         }
         with += 1;
-        for f in found {
-            out.push(Mention { notebook: nb.clone(), path: page.clone(), title: title.clone(), snippet: snippet_of(&f), line: f.line, start: f.start, end: f.end, matched: f.matched, name: f.name, alias: f.alias, sha256: sha256.clone() });
+        for f in places {
+            out.push(Mention { notebook: nb.clone(), path: page.clone(), title: title.clone(), snippet: snippet_of(&f), line: f.line, start: f.start, end: f.end, matched: f.matched, name: f.name, alias: f.alias, sha256: sha256.clone(), linkable: true });
         }
     }
-    Ok(out)
+    out
 }
 
 /// How many pages each notebook has in the index.

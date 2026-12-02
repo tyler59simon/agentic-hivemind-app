@@ -41,7 +41,9 @@ export interface IncomingLink extends OutgoingLink { notebook: string; path: str
 /** One place a page names another without linking it (OBS-1 C). `line` is 0-based and `start`/`end` are UTF-16 offsets in that
  *  line of the page's text (LF endings); `matched` is the text as written, `name` the page name or alias it matched, and `sha256`
  *  the hash of the bytes the position was read from. */
-export interface Mention { notebook: string; path: string; title: string; snippet: string; line: number; start: number; end: number; matched: string; name: string; alias: boolean; sha256: string }
+export interface Mention { notebook: string; path: string; title: string; snippet: string; line: number; start: number; end: number; matched: string; name: string; alias: boolean; sha256: string;
+  /** False for a page that is not Markdown (a canvas): listed, but with no position to write a link at. */
+  linkable?: boolean }
 export interface IndexLinks { outgoing: OutgoingLink[]; incoming: IncomingLink[]; unlinked: Mention[] }
 
 /** `aliases`: the names the page's frontmatter `aliases` or `alias` gives it (OBS-1). */

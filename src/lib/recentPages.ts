@@ -25,7 +25,8 @@ export const useRecentPages = create<RecentPages>()(persist((set) => ({
   pages: [],
   push: (ref) => set((s) => (s.pages[0] && same(s.pages[0], ref) ? s : { pages: [{ notebook: ref.notebook, path: ref.path }, ...s.pages.filter((p) => !same(p, ref))].slice(0, RECENT_PAGES) })),
   moved: (notebook, from, to) => set((s) => ({
-    pages: s.pages.map((p) => (p.notebook !== notebook ? p : p.path === from ? { notebook, path: to } : p.path.startsWith(`${from}/`) ? { notebook, path: `${to}${p.path.slice(from.length)}` } : p)),
+    // A page moved onto a name already listed would be there twice: the first (newest) entry stays.
+    pages: s.pages.map((p) => (p.notebook !== notebook ? p : p.path === from ? { notebook, path: to } : p.path.startsWith(`${from}/`) ? { notebook, path: `${to}${p.path.slice(from.length)}` } : p)).filter((p, i, all) => all.findIndex((q) => same(q, p)) === i),
   })),
   forget: (ref) => set((s) => ({ pages: s.pages.filter((p) => !same(p, ref)) })),
 }), { name: "hivemind.recent-pages", storage: createJSONStorage(() => safeStorage), partialize: (s) => ({ pages: s.pages }) as never }));

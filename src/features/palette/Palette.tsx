@@ -73,7 +73,12 @@ const SHOWN = 50;
 function rank(list: Entry[], query: string): Entry[] {
   return list
     .map((e) => {
-      const name = fuzzy(query, e.label);
+      let name = fuzzy(query, e.label);
+      // `folder/Name` also finds the page by its path, as the Create row's own exact check does.
+      if (e.page && query.includes("/")) {
+        const byPath = fuzzy(query.split(String.fromCharCode(92)).join("/"), e.page.path.replace(/[.](md|markdown)$/i, ""));
+        if (byPath !== null && (name === null || byPath > name)) name = byPath;
+      }
       const hit = (e.also ?? []).map((a) => ({ a, score: fuzzy(query, a) })).filter((x) => x.score !== null).sort((x, y) => y.score! - x.score!)[0];
       if (hit && (name === null || hit.score! - 1 > name)) return { e: { ...e, detail: [`alias ${hit.a}`, e.detail].filter(Boolean).join(" · ") }, score: hit.score! - 1 };
       return { e, score: name };
