@@ -12,7 +12,9 @@ import { richColumns, richContext, richDark, type RichContext } from "./context"
 export interface ColumnSource { text: string; cursor: number }
 
 /** What a click on these puts to its own use instead of opening the source. */
-const OWN_CLICK = ".cm-callout-fold, a, button, input, textarea, select, [data-href], [data-wikilink]";
+const OWN_CLICK = ".cm-callout-fold, a, button, input, textarea, select";
+/** Links follow on Ctrl+click (Cmd on macOS) as in Live; a plain click on one opens the source, as on any other text. */
+const LINK = "[data-href], [data-wikilink]";
 
 const views = new WeakMap<HTMLElement, { views: EditorView[]; watch: ResizeObserver | null }>();
 
@@ -62,6 +64,7 @@ export class ColumnsWidget extends WidgetType {
     box.addEventListener("mousedown", (e) => {
       const target = e.target as Element;
       if (target.closest(OWN_CLICK)) return;
+      if ((e.ctrlKey || e.metaKey) && target.closest(LINK)) return;
       let from: number;
       try { from = view.posAtDOM(box); } catch { return; }
       const col = Number((target.closest(".cm-columns-col") as HTMLElement | null)?.dataset.col ?? 0);

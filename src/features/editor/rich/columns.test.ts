@@ -219,9 +219,10 @@ describe("links in a drawn column", () => {
     // The click did not open the source: the cursor is where it was and the grid is still there.
     expect(view.state.selection.main.head).toBe(doc.length);
     expect(view.dom.querySelector(".cm-columns")).not.toBeNull();
-    // A plain click on a link does not open the source either.
+    // A plain click on a link opens the source, as a click on other text in a column does.
     web.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-    expect(view.dom.querySelector(".cm-columns")).not.toBeNull();
+    expect(view.state.selection.main.head).not.toBe(doc.length);
+    expect(view.dom.querySelector(".cm-columns")).toBeNull();
   });
 });
 
