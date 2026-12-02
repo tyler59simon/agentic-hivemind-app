@@ -27,14 +27,14 @@ import { annotKind, editLabel, markupLabel, markupOpacity, rectsToQuads, selecti
 import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, noteAnnotations, nonEmptyDivs, noteTitle, pageLinkService, selectableAnnotations, textNotes, type NoteData } from "./pageLayers";
 import { AnnotationList } from "./AnnotationList";
 import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex, type FileAnnot, type ListEntry, type PageAnnots } from "./annotationEntries";
-import { classifyUrl, describeAction, destFraction, linkActionOf, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
+import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
 import { SignatureModal } from "./SignatureModal";
 import {
   addPdfAnnotation, addPdfMarkup, changePdfAnnotation, clearPdfPage, deletePdfPage, removePdfMarkup, updatePdfMarkup, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
   CERTIFIED_REASON, forbidsMarkup, reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
 } from "./store";
 import {
-  annotationBounds, arrowHeadSvgPoints, centeredBoxOnPage, extractNestedOutline, findSpanMatches,
+  annotationBounds, arrowHeadSvgPoints, centeredBoxOnPage, extractNestedOutline, findSpanMatches, notePopoverStyle,
   panelPlacement, resizeAnnotationBox, translateAnnotation, type OutlineItem, type SearchMatch,
 } from "./viewerModel";
 
@@ -253,7 +253,9 @@ interface PageCardProps {
   /** Links are followed: always in View mode, in Edit mode with the Select tool while Ctrl or Cmd is held (so the editing frames still work). */
   linksLive: boolean;
   /** A link in the page was clicked; `doc` is the document the page came from, which its destinations name pages of. */
-  onLink: (action: LinkAction, doc: PDFDocumentProxy | null) => void;
+  onLink: (action: LinkAction, doc: PDFDocumentProxy | null, id: string) => void;
+  /** Checks an address against the action the file has for it (see `PdfViewer`'s `resolveLink`). */
+  resolveLink: (action: LinkAction, doc: PDFDocumentProxy | null, id: string) => Promise<LinkAction>;
   /** The annotation the sidebar just pointed at: it flashes briefly. */
   flash: { key: string; pageId: string; rect: number[]; rev: number } | null;
   registerMarkupSource: (pageId: string, source: MarkupSource | null) => void;
@@ -273,7 +275,7 @@ interface PageCardProps {
 
 function PdfPageCard({
   spec, index, inWindow, baseDoc, mergedDocs, scale, displayScale, editing, tool, color, selectedAnn,
-  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, locked, canEditExisting, formsLocked, linksLive, onLink, flash, registerMarkupSource,
+  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, locked, canEditExisting, formsLocked, linksLive, onLink, resolveLink, flash, registerMarkupSource,
   onSelectAnn, onAddMarkup, onUpdateMarkup, onRemoveMarkup, onChangeExisting, onToolDone, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
 }: PageCardProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -322,8 +324,8 @@ function PdfPageCard({
 
   const srcDoc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
   // What a click on a link needs to know, read when it happens.
-  const linkRef = useRef({ onLink, editing, srcDoc });
-  linkRef.current = { onLink, editing, srcDoc };
+  const linkRef = useRef({ onLink, resolveLink, editing, srcDoc });
+  linkRef.current = { onLink, resolveLink, editing, srcDoc };
   const [openNote, setOpenNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -468,18 +470,38 @@ function PdfPageCard({
       } as never);
       try { await layer.render({ annotations: annotSrc.links, renderForms: false } as never); } catch { return; }
       if (cancelled) return;
+      const view = (annotSrc.page as unknown as { view?: number[] }).view ?? [0, 0, 612, 792];
       for (const data of annotSrc.links as unknown as LinkData[]) {
-        const a = host.querySelector<HTMLAnchorElement>(`section[data-annotation-id="${data.id}"] a`);
-        if (!a) continue;
         const action = linkActionOf(data);
-        a.href = "#";
-        a.onclick = (ev) => {
+        if (action.kind === "none") continue;
+        let a = host.querySelector<HTMLAnchorElement>(`section[data-annotation-id="${data.id}"] a`);
+        if (!a && data.rect?.length === 4) {
+          // pdf.js draws nothing for a link it will not follow (`javascript:`, `file:`, a Launch or GoToR address): the viewer gives it
+          // an inert target of its own, so the reader is told why it does nothing.
+          const w = view[2] - view[0], h = view[3] - view[1];
+          const section = document.createElement("section");
+          section.className = "linkAnnotation";
+          section.setAttribute("data-annotation-id", data.id);
+          Object.assign(section.style, {
+            left: `${((data.rect[0] - view[0]) / w) * 100}%`, top: `${((view[3] - data.rect[3]) / h) * 100}%`,
+            width: `${((data.rect[2] - data.rect[0]) / w) * 100}%`, height: `${((data.rect[3] - data.rect[1]) / h) * 100}%`,
+          });
+          a = document.createElement("a");
+          section.append(a);
+          host.append(section);
+        }
+        if (!a) continue;
+        const anchor = a;
+        anchor.href = "#";
+        anchor.onclick = (ev) => {
           ev.preventDefault();
           const { onLink: follow, editing: ed, srcDoc: doc } = linkRef.current;
-          if (action.kind !== "none" && (!ed || ev.ctrlKey || ev.metaKey)) follow(action, doc);
+          if (!ed || ev.ctrlKey || ev.metaKey) follow(action, doc, data.id);
           return false;
         };
-        void describeAction(linkRef.current.srcDoc, action).then((t) => { if (!cancelled && t) a.title = t; });
+        void linkRef.current.resolveLink(action, linkRef.current.srcDoc, data.id)
+          .then((checked) => describeAction(linkRef.current.srcDoc, checked))
+          .then((t) => { if (!cancelled && t) anchor.title = t; });
       }
       host.querySelectorAll("a").forEach((a) => a.setAttribute("tabindex", linkRef.current.editing ? "-1" : "0"));
     })();
@@ -797,7 +819,7 @@ function PdfPageCard({
       {/* Link rectangles from the file's annotations (pdf.js AnnotationLayer). They take the pointer only while links are live. */}
       <div
         ref={annotHostRef}
-        className={`pdf-annot-layer annotationLayer${linksLive ? " links-live" : ""}`}
+        className={`pdf-annot-layer annotationLayer${linksLive ? " links-live" : ""}${linksLive && editing ? " links-over" : ""}`}
         style={{ "--total-scale-factor": layerScale } as React.CSSProperties}
         onClickCapture={(e) => e.preventDefault()}
       />
@@ -833,7 +855,7 @@ function PdfPageCard({
         return (
           <div
             className="pdf-note-popover" role="dialog" aria-label="Note" tabIndex={-1} ref={(el) => el?.focus({ preventScroll: true })}
-            style={panelPlacement(box, { width: mapper.width, height: mapper.height }, { width: 240, height: 140 })}
+            style={notePopoverStyle(box, { width: mapper.width, height: mapper.height })}
           >
             <div className="pdf-note-popover-head small muted">{n.titleObj?.str || "Unknown author"}{date && ` · ${date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`}</div>
             <div className="pdf-note-popover-text">{n.contentsObj?.str || "(empty note)"}</div>
@@ -1300,8 +1322,15 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     else markupSources.current.delete(pageId);
   }, []);
 
+  // Where the last jump is to end up. A page far from the reader is laid out at its real size only once it has been drawn, which moves
+  // what lies below it: the jump is placed again when a page reports a size different from the one assumed, until the reader scrolls
+  // or jumps somewhere else.
+  const pendingPlace = useRef<{ page: number; frac: number; margin: number; across?: number; fx?: number; ids: string[] } | null>(null);
+  const placeRef = useRef<() => void>(() => {});
   const recordPageSize = useCallback((pageId: string, w: number, h: number) => {
+    const prev = pageSizesRef.current.get(pageId) ?? { w: 612, h: 792 };
     pageSizesRef.current.set(pageId, { w, h });
+    if (pendingPlace.current && (prev.w !== w || prev.h !== h)) (typeof requestAnimationFrame === "function" ? requestAnimationFrame : setTimeout)(() => placeRef.current());
   }, []);
 
   const loadBase = useCallback(async (pwd?: string, live: () => boolean = () => true) => {
@@ -1576,52 +1605,90 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     return () => clearTimeout(t);
   }, [flash]);
 
-  const currentPos = (): ReadingAnchor => readAnchor(scrollRef.current) ?? { page: activePage, frac: 0, across: 0.5 };
+  const currentPos = (): ReadingAnchor & { pageId?: string } => {
+    const at = readAnchor(scrollRef.current) ?? { page: activePage, frac: 0, across: 0.5 };
+    return { ...at, pageId: pages[at.page]?.id };
+  };
 
-  /** Scroll so that `frac` of the way down page `page` is `margin` pixels under the top of the area (and the sideways position, if given). */
-  const scrollToPos = useCallback((page: number, frac: number, margin = 0, across?: number) => {
+  /** Scroll so that `frac` of the way down page `page` is `margin` pixels under the top of the area, and pan sideways to the sideways
+   *  position `across` (a fraction of the scrollable width) or, when `fx` (a fraction of the page's width) is outside the view, to it. */
+  const scrollToPos = (page: number, frac: number, margin = 0, across?: number, fx?: number) => {
     jumpSuppressUntil.current = Date.now() + 450;
     setActivePage(page);
-    const place = () => {
-      const area = scrollRef.current;
-      const card = area?.querySelector<HTMLElement>(`[data-pdf-index="${page}"]`);
-      if (!area || !card) return;
-      const r = card.getBoundingClientRect();
-      area.scrollTop = Math.max(0, r.top - area.getBoundingClientRect().top + area.scrollTop + frac * r.height - margin);
-      if (across !== undefined) area.scrollLeft = Math.max(0, across * area.scrollWidth - area.clientWidth / 2);
-    };
-    place();
-    // A page far from the reader is laid out at its real size only once it has been drawn: place it again then.
-    setTimeout(place, 300);
-  }, []);
+    pendingPlace.current = { page, frac, margin, across, fx, ids: pages.slice(0, page + 1).map((p) => p.id) };
+    placeRef.current();
+  };
+  placeRef.current = () => {
+    const p = pendingPlace.current, area = scrollRef.current;
+    const card = area?.querySelector<HTMLElement>(`[data-pdf-index="${p?.page}"]`);
+    if (!p || !area || !card) return;
+    const r = card.getBoundingClientRect(), ar = area.getBoundingClientRect();
+    area.scrollTop = Math.max(0, r.top - ar.top + area.scrollTop + p.frac * r.height - p.margin);
+    if (p.across !== undefined) {
+      area.scrollLeft = Math.max(0, p.across * area.scrollWidth - area.clientWidth / 2);
+    } else if (p.fx !== undefined) {
+      const x = r.left + p.fx * r.width;
+      if (x < ar.left + 16 || x > ar.left + area.clientWidth - 16) area.scrollLeft = Math.max(0, area.scrollLeft + x - (ar.left + area.clientWidth / 2));
+    }
+    // Once every page above the target has its real size, nothing more will move it.
+    if (p.ids.every((id) => pageSizesRef.current.has(id))) pendingPlace.current = null;
+  };
+  // The reader taking over (wheel, a key, a press or touch on the scrolling area, its scrollbar included) ends the correction.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const stop = () => { pendingPlace.current = null; };
+    const events = ["wheel", "pointerdown", "keydown", "touchstart"] as const;
+    events.forEach((ev) => el.addEventListener(ev, stop, { passive: true }));
+    return () => events.forEach((ev) => el.removeEventListener(ev, stop));
+  }, [baseDoc, needPassword, loadError]);
 
   /** A jump by a link or the outline: where the reader was goes on the Back stack. */
-  const jumpTo = (idx: number, frac: number) => {
+  const jumpTo = (idx: number, to: { fy: number; fx?: number }) => {
     nav.current.push(currentPos());
     bumpNav((n) => n + 1);
-    scrollToPos(idx, frac, 8);
+    scrollToPos(idx, to.fy, 8, undefined, to.fx);
   };
 
   const navigate = (dir: -1 | 1) => {
     const now = currentPos();
-    const to = dir < 0 ? nav.current.goBack(now) : nav.current.goForward(now);
-    if (!to) return;
+    // A page that was deleted since is skipped; one that moved is found by its id.
+    const where = (p: { page: number; pageId?: string }) => (p.pageId ? pages.findIndex((x) => x.id === p.pageId) : p.page < pages.length ? p.page : -1);
+    const ok = (p: { page: number; pageId?: string }) => where(p) >= 0;
+    const to = dir < 0 ? nav.current.goBack(now, ok) : nav.current.goForward(now, ok);
     bumpNav((n) => n + 1);
-    scrollToPos(Math.max(0, Math.min(to.page, pages.length - 1)), to.frac, 0, to.across);
+    if (!to) return;
+    scrollToPos(where(to), to.frac, 0, to.across);
   };
 
   /** The place in `pages` of page `pageIndex` of `doc`, or -1 when the page is not in the document as it is now (deleted). */
   const specIndexOf = (doc: PDFDocumentProxy | null, pageIndex: number) => (doc ? pages.findIndex((p) => p.sourcePageIndex === pageIndex
     && (doc === baseDoc ? p.source === "base" : p.source === "merged" && p.mergedIndex !== undefined && mergedDocs[p.mergedIndex] === doc)) : -1);
 
-  /** How far down its page a point is, for the page as shown (rotation included). */
-  const fractionIn = async (doc: PDFDocumentProxy, spec: PdfPageSpec, at: { x?: number; y?: number }): Promise<number> => {
+  /** Where a point lies on its page, as fractions of the page's height and (when the point has an x) width, for the page as shown. */
+  const fractionIn = async (doc: PDFDocumentProxy, spec: PdfPageSpec, at: { x?: number; y?: number }): Promise<{ fy: number; fx?: number }> => {
     try {
       const page = await doc.getPage((spec.sourcePageIndex ?? 0) + 1);
-      return destFraction(page.getViewport({ scale: 1, rotation: (page.rotate + spec.rotation) % 360 }), at);
+      return destPoint(page.getViewport({ scale: 1, rotation: (page.rotate + spec.rotation) % 360 }), at);
     } catch {
-      return 0;
+      return { fy: 0 };
     }
+  };
+
+  /** The bytes of the file `doc` was opened from. */
+  const bytesOf = (doc: PDFDocumentProxy | null): Uint8Array | null => {
+    if (!doc) return null;
+    if (doc === baseDoc) return session.baseBytes ?? null;
+    const i = mergedDocs.indexOf(doc);
+    return i >= 0 ? session.mergedSources[i] ?? null : null;
+  };
+
+  /** pdf.js gives a Launch, GoToR or script address the same data as a URI action: only an address whose action in the file is a URI action
+   *  stays one. */
+  const resolveLink = async (action: LinkAction, doc: PDFDocumentProxy | null, id: string): Promise<LinkAction> => {
+    if (action.kind !== "url") return action;
+    const bytes = bytesOf(doc);
+    return checkedAddress(action, bytes ? await linkActionType(bytes, id) : null);
   };
 
   /** An address in a link: http and https open in the system browser, mailto asks first, every other kind is refused. */
@@ -1632,15 +1699,18 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     else toast(v.reason, "warn");
   };
 
-  const followLink = async (action: LinkAction, doc: PDFDocumentProxy | null) => {
+  const followLink = async (raw: LinkAction, doc: PDFDocumentProxy | null, id: string) => {
+    const action = await resolveLink(raw, doc, id);
+    if (action.kind === "blocked") { toast(action.reason, "warn"); return; }
     if (action.kind === "url") { openAddress(action.url); return; }
     if (action.kind === "named") {
       const last = pages.length - 1;
       switch (action.action) {
-        case "NextPage": jumpTo(Math.min(last, activePage + 1), 0); break;
-        case "PrevPage": jumpTo(Math.max(0, activePage - 1), 0); break;
-        case "FirstPage": jumpTo(0, 0); break;
-        case "LastPage": jumpTo(Math.max(0, last), 0); break;
+        // At the first or last page the action has nowhere to go, as the disabled page buttons.
+        case "NextPage": if (activePage < last) jumpTo(activePage + 1, { fy: 0 }); break;
+        case "PrevPage": if (activePage > 0) jumpTo(activePage - 1, { fy: 0 }); break;
+        case "FirstPage": jumpTo(0, { fy: 0 }); break;
+        case "LastPage": jumpTo(Math.max(0, last), { fy: 0 }); break;
         case "GoBack": navigate(-1); break;
         case "GoForward": navigate(1); break;
         default: toast(`This PDF asked for "${action.action}", which the viewer does not do.`, "warn");
@@ -1708,14 +1778,15 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     if (idx < 0) return;
     const spec = pages[idx];
     const doc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
-    let frac = 0;
+    let to: { fy: number; fx?: number } = { fy: 0 };
     if (spec.source === "blank") {
       const m = makeBlankMapper(1, spec.rotation);
-      frac = m.toView(e.rect[0], e.rect[3]).y / m.height;
+      const at = m.toView(e.rect[0], e.rect[3]);
+      to = { fy: at.y / m.height, fx: at.x / m.width };
     } else if (doc) {
-      frac = await fractionIn(doc, spec, { x: e.rect[0], y: e.rect[3] });
+      to = await fractionIn(doc, spec, { x: e.rect[0], y: e.rect[3] });
     }
-    scrollToPos(idx, frac, 60);
+    scrollToPos(idx, to.fy, 60, undefined, to.fx);
     setFlash({ key: e.key, pageId: e.pageId, rect: e.rect, rev: Date.now() });
   };
 
@@ -2092,7 +2163,8 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
                 canEditExisting={editing && !noMarkup}
                 formsLocked={signed}
                 linksLive={!editing || (tool === "select" && modHeld)}
-                onLink={(action, doc) => void followLink(action, doc)}
+                onLink={(action, doc, id) => void followLink(action, doc, id)}
+                resolveLink={resolveLink}
                 flash={flash}
                 registerMarkupSource={registerMarkupSource}
                 onSelectAnn={setSelectedAnn}

@@ -66,18 +66,24 @@ export function parsePdfDate(s?: string | null): Date | null {
 
 export interface TextItemLike { str: string; transform: number[]; width: number; height: number }
 
-/** Index of the word boundary (a start or end of a run of non-space characters, or either end of the string) nearest to `at`. */
-function nearestBoundary(s: string, at: number): number {
-  let best = 0, bestD = Infinity;
-  for (let i = 0; i <= s.length; i++) {
-    const edge = i === 0 || i === s.length || (s[i - 1] === " ") !== (s[i] === " ");
-    if (edge && Math.abs(i - at) < bestD) { best = i; bestD = Math.abs(i - at); }
-  }
-  return best;
+/** The start of the word at or after the estimated character position `at` (a position in white space moves on to the next word). */
+function wordStart(s: string, at: number): number {
+  let i = Math.min(s.length, Math.max(0, Math.floor(at)));
+  while (i < s.length && s[i] === " ") i++;
+  while (i > 0 && s[i - 1] !== " ") i--;
+  return i;
+}
+
+/** The end of the word at or before the estimated position `at`, taken outward to the end of a word it falls inside. */
+function wordEnd(s: string, at: number): number {
+  let j = Math.min(s.length, Math.max(0, Math.ceil(at)));
+  while (j > 0 && s[j - 1] === " ") j--;
+  while (j < s.length && s[j] !== " ") j++;
+  return j;
 }
 
 /** The page text under the quads of a text markup (8 numbers per quad). A text item the quad covers only in part is cut where its
- *  characters would fall if they were all equally wide, moved to the nearest word edge. Best effort: rotated text is read as if it were
+ *  characters would fall if they were all equally wide, widened outward to whole words. Best effort: rotated text is read as if it were
  *  upright. */
 export function markedText(quads: ArrayLike<number>, items: readonly TextItemLike[]): string {
   const parts: string[] = [];
@@ -95,7 +101,7 @@ export function markedText(quads: ArrayLike<number>, items: readonly TextItemLik
       if (to <= from) continue;
       if (from <= ix + 0.5 && to >= ix + it.width - 0.5) { line.push(it.str); continue; }
       const n = it.str.length;
-      const a = nearestBoundary(it.str, ((from - ix) / it.width) * n), b = nearestBoundary(it.str, ((to - ix) / it.width) * n);
+      const a = wordStart(it.str, ((from - ix) / it.width) * n), b = wordEnd(it.str, ((to - ix) / it.width) * n);
       if (b > a) line.push(it.str.slice(a, b));
     }
     const t = line.join(" ").replace(/\s+/g, " ").trim();

@@ -92,3 +92,26 @@ export async function pdfWithLinks(): Promise<Uint8Array> {
   doc.catalog.set(PDFName.of("Outlines"), root);
   return doc.save();
 }
+
+/** A two-page PDF whose page 1 has links that look like web links but are not URI actions: a Launch and a GoToR action whose file is an
+ *  https address, and a script that calls `app.launchURL`; then a `javascript:` URI (pdf.js draws no anchor for it) and a real https URI. */
+export async function pdfWithDisguisedLinks(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const p1 = doc.addPage([612, 792]);
+  doc.addPage([612, 792]);
+  const ctx = doc.context;
+  let row = 700;
+  const link = (A: Record<string, unknown>) => {
+    const l = ctx.obj({ Type: "Annot", Subtype: "Link", Rect: [72, row - 14, 200, row], Border: [0, 0, 0], A } as never);
+    row -= 20;
+    return ctx.register(l);
+  };
+  p1.node.set(PDFName.of("Annots"), ctx.obj([
+    link({ Type: "Action", S: "Launch", F: PDFString.of("https://launch.example/x.exe") }),
+    link({ Type: "Action", S: "GoToR", F: PDFString.of("https://remote.example/other.pdf"), D: ctx.obj([0, PDFName.of("Fit")]) }),
+    link({ Type: "Action", S: "JavaScript", JS: PDFString.of('app.launchURL("https://js.example/", true);') }),
+    link({ Type: "Action", S: "URI", URI: PDFString.of("javascript:alert(1)") }),
+    link({ Type: "Action", S: "URI", URI: PDFString.of("https://example.com") }),
+  ]));
+  return doc.save();
+}

@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { pdfWithLinks } from "./annotatedPdf.testutil";
+import { pdfWithDisguisedLinks, pdfWithLinks } from "./annotatedPdf.testutil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -13,8 +13,10 @@ let pdfBytes: Uint8Array;
 // The real pdf.js document of the test file, which the fake document answers from.
 let real: { getPage(n: number): Promise<any>; getOutline(): Promise<unknown>; getDestination(n: string): Promise<unknown>; getPageIndex(r: unknown): Promise<number> };
 let docEpoch = 0;
-let realTask: { destroy(): Promise<void> };
+let realTask: { destroy(): Promise<void> } | undefined;
 const opened: string[] = [];
+// A test can ask for pdf.js's own annotation layer instead of the fake one.
+let realLayer = false;
 const invokeLog: { cmd: string }[] = [];
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async (u: string) => { opened.push(u); }) }));
@@ -57,6 +59,8 @@ vi.mock("../../lib/pdfjs", () => {
     if (!pageCache.has(k)) {
       pageCache.set(k, {
         rotate: page.rotate,
+        view: page.view,
+        pageNumber: page.pageNumber,
         getViewport: (o: unknown) => page.getViewport(o),
         render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
         getTextContent: () => page.getTextContent(),
@@ -66,7 +70,10 @@ vi.mock("../../lib/pdfjs", () => {
     return pageCache.get(k);
   };
   return {
-    loadPdfjs: vi.fn(async () => ({ PDFDataRangeTransport: class {}, TextLayer: FakeTextLayer, AnnotationLayer: FakeAnnotationLayer })),
+    loadPdfjs: vi.fn(async () => ({
+      PDFDataRangeTransport: class {}, TextLayer: FakeTextLayer,
+      AnnotationLayer: realLayer ? (await import("pdfjs-dist/legacy/build/pdf.mjs")).AnnotationLayer : FakeAnnotationLayer,
+    })),
     openPdfJsDocument: vi.fn(async () => ({
       promise: Promise.resolve({
         numPages: 2,
@@ -115,39 +122,52 @@ async function until(check: () => unknown) {
 
 // Cards are 800 px tall and stacked from 20 px; the scrolling area is 600 px tall with a scroll position the test can read.
 const CARD = 800, PAD = 20;
-let scrollTop = 0;
+let scrollTop = 0, scrollLeft = 0, viewW = 600, cardW = 600;
 const area = () => el.querySelector<HTMLElement>(".pdf-pages-scroll")!;
 function stubLayout() {
   Object.defineProperty(area(), "scrollTop", { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v; } });
+  Object.defineProperty(area(), "scrollLeft", { configurable: true, get: () => scrollLeft, set: (v: number) => { scrollLeft = v; } });
+  Object.defineProperty(area(), "clientWidth", { configurable: true, get: () => viewW });
   HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-    const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 600, width: 600, x: 0, y: top, toJSON() {} }) as DOMRect;
-    if (this.classList.contains("pdf-pages-scroll")) return box(0, 600);
-    if (this.dataset.pdfIndex !== undefined) return box(PAD + Number(this.dataset.pdfIndex) * CARD - scrollTop, CARD);
+    const box = (top: number, height: number, left = 0, width = 600) => ({ top, bottom: top + height, height, left, right: left + width, width, x: left, y: top, toJSON() {} }) as DOMRect;
+    if (this.classList.contains("pdf-pages-scroll")) return box(0, 600, 0, viewW);
+    if (this.dataset.pdfIndex !== undefined) return box(PAD + Number(this.dataset.pdfIndex) * CARD - scrollTop, CARD, -scrollLeft, cardW);
     return box(0, 0);
   };
 }
 /** The scroll position that puts `frac` down page `index` `margin` px under the top of the area. */
 const scrollFor = (index: number, frac: number, margin = 0) => PAD + index * CARD + frac * CARD - margin;
 
-async function mount(mode: "preview" | "edit") {
+async function mount(mode: "preview" | "edit", linkCount = 9) {
   useWorkspace.getState().openTab({ kind: "file", file: FILE, mode });
   el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
   await act(async () => { root!.render(<QueryClientProvider client={new QueryClient()}><FileTab tab={tab()} /></QueryClientProvider>); });
-  await until(() => el.querySelectorAll(".pdf-text-layer span").length >= 2 && el.querySelectorAll(".pdf-annot-layer a").length === 9);
+  await until(() => (linkCount !== 9 || el.querySelectorAll(".pdf-text-layer span").length >= 2) && el.querySelectorAll(".pdf-annot-layer a").length === linkCount);
   stubLayout();
   scrollTop = 0;
+  scrollLeft = 0;
   await settle(30);
 }
 
-beforeEach(async () => {
-  pdfBytes = await pdfWithLinks();
+/** Open `bytes` as the test file: the viewer reads them, and the fake pdf.js document answers from the real pdf.js reading of them. */
+async function useFile(bytes: Uint8Array) {
+  await realTask?.destroy();
+  pdfBytes = bytes;
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  const task = pdfjs.getDocument({ data: pdfBytes.slice(), useWorkerFetch: false, disableFontFace: true });
+  const task = pdfjs.getDocument({ data: bytes.slice(), useWorkerFetch: false, disableFontFace: true });
   realTask = task;
   real = await task.promise as unknown as typeof real;
   docEpoch++;
+}
+
+beforeEach(async () => {
+  await useFile(await pdfWithLinks());
+  realLayer = false;
+  scrollLeft = 0;
+  viewW = 600;
+  cardW = 600;
   opened.length = 0;
   invokeLog.length = 0;
   scrollTop = 0;
@@ -161,7 +181,8 @@ afterEach(async () => {
   await act(async () => root?.unmount());
   root = null;
   document.body.innerHTML = "";
-  await realTask.destroy();
+  await realTask?.destroy();
+  realTask = undefined;
 });
 
 const toolbarButton = (label: string) => [...el.querySelectorAll<HTMLButtonElement>(".pdf-toolbar button")].find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label)!;
@@ -294,6 +315,9 @@ describe("a note's popover (View mode)", () => {
     expect(pop.getAttribute("role")).toBe("dialog");
     expect(pop.textContent).toContain("Ann");
     expect(pop.textContent).toContain("remember this");
+    // It is no taller than the room on its side of the icon, and no wider than the page.
+    expect(pop.style.maxHeight).toMatch(/^\d+px$/);
+    expect(pop.style.width).toMatch(/^\d+px$/);
     expect(noteButton().getAttribute("aria-expanded")).toBe("true");
     await key({ key: "Escape" }, pop);
     expect(el.querySelector(".pdf-note-popover")).toBeNull();
@@ -487,5 +511,124 @@ describe("the outline", () => {
     await act(async () => outlineButton("Chapter 2").click());
     await until(() => pageText() === "2 / 2");
     expect(scrollTop).toBeCloseTo(scrollFor(1, (792 - 400) / 792, 8), 0);
+  });
+});
+
+describe("addresses that pdf.js reports but that are not URI actions", () => {
+  // pdf.js's own AnnotationLayer, not the fake: it draws no anchor for a link it will not follow, and gives a Launch, a GoToR and a script
+  // the same `url` as a URI action.
+  const byTitle = (start: string) => links().find((a) => a.title.startsWith(start))!;
+
+  it("refuses a Launch, a GoToR and a script whose address is https, and gives the refused javascript: link a target that says why", async () => {
+    await useFile(await pdfWithDisguisedLinks());
+    realLayer = true;
+    await mount("preview", 5);
+    await until(() => links().every((a) => a.title));
+    expect(links().map((a) => a.title.replace(/#\S* \(/, " (")).sort()).toEqual([
+      "Open https://example.com/", "https://js.example/ (Hivemind does not open this)", "https://launch.example/x.exe (Hivemind does not open this)",
+      "https://remote.example/other.pdf (Hivemind does not open this)", "javascript:alert(1) (Hivemind does not open this)",
+    ].sort());
+    for (const start of ["https://launch.example", "https://remote.example", "https://js.example", "javascript:"]) {
+      await act(async () => byTitle(start).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+      await until(() => toasts().length);
+    }
+    expect(opened).toEqual([]);
+    expect(toasts()).toEqual([
+      "This link opens a file or program, which Hivemind does not do.", "This link opens a file or program, which Hivemind does not do.",
+      "Links that run a script are not opened.", "Links that start with javascript: are not opened.",
+    ]);
+    await act(async () => byTitle("Open https://example.com/").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+    expect(opened).toEqual(["https://example.com/"]);
+  });
+});
+
+describe("placing a jump", () => {
+  it("does not pull the reader back after they scroll, and an older jump does not undo a newer one", async () => {
+    await mount("preview");
+    await clickLink(LINK.dest);
+    await act(async () => { area().dispatchEvent(new Event("wheel", { bubbles: true })); scrollTop = 100; });
+    await settle(450);
+    expect(scrollTop).toBe(100);
+    // Jump and at once go Back: the position of Back stands.
+    await clickLink(LINK.dest);
+    await act(async () => toolbarButton("Back").click());
+    const back = scrollTop;
+    await settle(450);
+    expect(scrollTop).toBe(back);
+  });
+
+  it("pans sideways to a target outside the view and leaves a target inside it", async () => {
+    viewW = 200;
+    cardW = 1200;
+    await mount("preview");
+    viewW = 200;
+    cardW = 1200;
+    await act(async () => toolbarButton("Annotations").click());
+    await until(() => el.querySelector(".pdf-annots-entry"));
+    const entries = [...el.querySelectorAll<HTMLButtonElement>(".pdf-annots-entry")];
+    // The note is at x = 50 of 612: 98 px along the card, inside the 200 px view.
+    await act(async () => entries[1].click());
+    expect(scrollLeft).toBe(0);
+    // The highlight starts at x = 106: 208 px along the card, outside it: the view centres on it.
+    await act(async () => entries[0].click());
+    expect(scrollLeft).toBeCloseTo((106.02 / 612) * 1200 - 100, 0);
+  });
+});
+
+describe("back and forward after the pages change", () => {
+  const leavePageOne = async () => {
+    await mount("edit");
+    await clickLink(LINK.dest, { ctrlKey: true });
+    await until(() => pageText() === "2 / 2");
+  };
+
+  it("find the page they left by its id after a move", async () => {
+    const { reorderPdfPages } = await import("./store");
+    await leavePageOne();
+    act(() => reorderPdfPages(pdfKey(FILE), 0, 1));
+    await settle(30);
+    // The page the reader left is the second page now; Back goes to it, not to the first.
+    await act(async () => toolbarButton("Back").click());
+    expect(pageText()).toBe("2 / 2");
+  });
+
+  it("skip a page that was deleted", async () => {
+    const { deletePdfPage } = await import("./store");
+    await leavePageOne();
+    act(() => deletePdfPage(pdfKey(FILE), "base-0"));
+    await settle(30);
+    const at = scrollTop;
+    await act(async () => toolbarButton("Back").click());
+    expect(scrollTop).toBe(at);
+    expect(toolbarButton("Back").disabled).toBe(true);
+  });
+});
+
+describe("page actions at the ends of the document", () => {
+  it("NextPage on the last page does nothing and is no history", async () => {
+    await mount("preview");
+    await clickLink(LINK.dest);
+    await until(() => pageText() === "2 / 2");
+    await clickLink(LINK.next);
+    expect(pageText()).toBe("2 / 2");
+    await act(async () => toolbarButton("Back").click());
+    expect(toolbarButton("Back").disabled).toBe(true);
+  });
+});
+
+describe("links over the editing frames", () => {
+  it("come to the front while Ctrl or Cmd is held in Edit mode with the Select tool, and not otherwise", async () => {
+    await mount("edit");
+    const layer = () => el.querySelector(".pdf-annot-layer")!;
+    expect(layer().classList.contains("links-over")).toBe(false);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true })); });
+    expect(layer().classList.contains("links-over")).toBe(true);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Control" })); });
+    expect(layer().classList.contains("links-over")).toBe(false);
+  });
+
+  it("are not raised in View mode, where nothing is above them", async () => {
+    await mount("preview");
+    expect(el.querySelector(".pdf-annot-layer")!.classList.contains("links-over")).toBe(false);
   });
 });

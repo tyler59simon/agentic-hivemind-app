@@ -2060,6 +2060,8 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
 /* The layer takes no pointer, so the editing frames keep working; its links do while they are live (View mode, or Ctrl or Cmd held in Edit mode). */
 .pdf-annot-layer { pointer-events: none; }
 .pdf-annot-layer.links-live a { pointer-events: auto; cursor: pointer; }
+/* In Edit mode with Ctrl or Cmd held the links come above the editing frames (z-index 3), so a link under a frame can be followed; the layer itself takes no pointer, so the frames elsewhere still work. */
+.pdf-annot-layer.links-over { z-index: 8; }
 .pdf-annot-layer.links-live a:hover { background: rgba(26, 115, 232, .12); outline: 1px solid rgba(26, 115, 232, .55); }
 .pdf-annot-layer a:focus-visible { outline: 2px solid var(--accent); background: rgba(26, 115, 232, .12); }
 .pdf-annot-layer section { position: absolute; box-sizing: border-box; transform-origin: 0 0; }

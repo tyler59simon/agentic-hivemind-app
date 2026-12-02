@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { PdfAnnotation } from "./pdfWriter";
 import {
   annotationBounds, arrowHeadSvgPoints, panelPlacement, centeredBoxOnPage, extractNestedOutline,
-  findSpanMatches, resizeAnnotationBox, translateAnnotation,
+  findSpanMatches, notePopoverStyle, resizeAnnotationBox, translateAnnotation,
 } from "./viewerModel";
 
 describe("PDF viewerModel (Phase 0)", () => {
@@ -69,5 +69,15 @@ describe("panelPlacement", () => {
   });
   it("stays below when there is no room above either", () => {
     expect(panelPlacement({ left: 0, top: 50, height: 900 }, page, panel)).toEqual({ left: 0, top: 956 });
+  });
+
+  it("notePopoverStyle puts the popover where there is room and caps its height and width to it", () => {
+    const page = { width: 500, height: 600 };
+    expect(notePopoverStyle({ left: 20, top: 100, height: 20 }, page)).toEqual({ left: 20, top: 126, width: 240, maxHeight: 192 });
+    // Near the bottom with more room above: flipped, as tall as the room above allows.
+    expect(notePopoverStyle({ left: 20, top: 560, height: 20 }, page)).toEqual({ left: 20, bottom: 46, width: 240, maxHeight: 192 });
+    // Little room on either side: the height is the larger room, not the full 12rem.
+    expect(notePopoverStyle({ left: 20, top: 90, height: 20 }, { width: 500, height: 200 })).toMatchObject({ top: 116, maxHeight: 84 });
+    expect(notePopoverStyle({ left: 480, top: 10, height: 20 }, { width: 200, height: 600 })).toMatchObject({ left: 8, width: 192 });
   });
 });

@@ -25,6 +25,12 @@ describe("the text under a text markup", () => {
     expect(markedText(quad(105, 130, 697, 712), items)).toBe("beta");
   });
 
+  it("widens a quad that covers only the start of a long word to the whole word, not to nothing", () => {
+    const long = [{ str: "Supercalifragilistic next", transform: [12, 0, 0, 12, 72, 700], width: 100, height: 12 }];
+    expect(markedText(quad(72, 80, 698, 714), long)).toBe("Supercalifragilistic");
+    expect(markedText(quad(72, 80, 698, 714), [{ ...long[0], str: "Supercalifragilistic" }])).toBe("Supercalifragilistic");
+  });
+
   it("joins the quads of a markup that spans lines, and ignores text on other lines", () => {
     expect(markedText([...quad(105, 180, 698, 714), ...quad(70, 110, 678, 694)], items)).toBe("beta gamma second");
     expect(markedText(quad(70, 180, 600, 620), items)).toBe("");

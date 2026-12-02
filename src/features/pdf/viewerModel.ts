@@ -195,3 +195,15 @@ export function panelPlacement(box: { left: number; top: number; height: number 
   if (below + panel.height <= page.height || box.top - 6 - panel.height < 0) return { left, top: below };
   return { left, bottom: page.height - box.top + 6 };
 }
+
+const POPOVER_WIDTH = 240, POPOVER_MAX_HEIGHT = 192, POPOVER_ROOM = 140;
+
+/** Where a note's popover goes: under the icon, or above it when there is more room there, kept inside the page's width, and no taller than
+ *  the room on its side (the popover scrolls inside that). `bottom` is the distance from the page's bottom edge, for the flipped case. */
+export function notePopoverStyle(box: { left: number; top: number; height: number }, page: { width: number; height: number }): { left: number; top?: number; bottom?: number; width: number; maxHeight: number } {
+  const width = Math.max(40, Math.min(POPOVER_WIDTH, page.width - 8));
+  const left = Math.max(0, Math.min(box.left, page.width - width));
+  const below = page.height - (box.top + box.height + 6), above = box.top - 6;
+  if (below >= POPOVER_ROOM || below >= above) return { left, top: box.top + box.height + 6, width, maxHeight: Math.max(48, Math.min(POPOVER_MAX_HEIGHT, below)) };
+  return { left, bottom: page.height - box.top + 6, width, maxHeight: Math.max(48, Math.min(POPOVER_MAX_HEIGHT, above)) };
+}
