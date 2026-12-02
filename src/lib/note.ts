@@ -193,6 +193,11 @@ export function clickTarget(link: WikiLink): string {
   return link.heading && /^page=[1-9]\d*$/.test(link.heading.trim()) ? `${link.target}#${link.heading.trim()}` : link.target;
 }
 
+/** What a preview of a rendered link shows: the target with its `#heading` or `#^block` kept (a click does not need it). */
+export function previewTarget(link: WikiLink): string {
+  return link.heading ? `${link.target}#${link.heading}` : link.target;
+}
+
 export function wikilinks(text: string): WikiLink[] {
   return [...text.matchAll(WIKILINK_FULL)].map((m) => ({
     target: m[1].trim(), from: m.index!, to: m.index! + m[0].length,

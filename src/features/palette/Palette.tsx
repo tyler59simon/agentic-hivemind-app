@@ -50,7 +50,11 @@ import { projectsQuery } from "../projects/useProject";
 import { systemsQuery, useSystemIntent } from "../systems/useSystem";
 
 /** `section`: the sidebar section this entry goes to; hiding the section drops the entry. */
-interface Entry { key: string; label: string; detail?: string; section?: Page; run: () => void }
+interface Entry {
+  key: string; label: string; detail?: string; section?: Page; run: () => void;
+  /** Other names the entry is found by: a page's front matter aliases (OBS-1). */
+  also?: string[];
+}
 
 /** Extra commands registered by features (new note, graph, activity, tags…). */
 export const EXTRA_COMMANDS: { key: string; label: string; detail?: string; run: () => void }[] = [];
@@ -107,12 +111,12 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       }));
       // Every page of every notebook too, with its notebook and folder as the detail.
       const names = new Map((notebooks.data ?? []).map((nb) => [nb.id, nb.title]));
-      const entry = (notebook: string, path: string) => ({
-        key: `${notebook}:${path}`, label: pageTitle(path), detail: [names.get(notebook), folderOf(path)].filter(Boolean).join(" · "),
+      const entry = (notebook: string, path: string, also?: string[]): Entry => ({
+        key: `${notebook}:${path}`, label: pageTitle(path), detail: [names.get(notebook), folderOf(path)].filter(Boolean).join(" · "), also,
         run: () => { app.setPalette(null); openPage({ notebook, path }); },
       });
       const pages = indexed.data
-        ? indexed.data.filter((p) => names.has(p.notebook)).map((p) => entry(p.notebook, p.path))
+        ? indexed.data.filter((p) => names.has(p.notebook)).map((p) => entry(p.notebook, p.path, p.aliases))
         : (notebooks.data ?? []).flatMap((nb, i) => (trees[i]?.data?.entries ?? []).filter((e) => e.kind === "page").map((e) => entry(nb.id, e.path)));
       // Files opened from outside a notebook, newest first (NS-1B).
       const files = (recent.data ?? []).filter((r) => r.exists).map((r) => ({
@@ -248,7 +252,13 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
 
   const shown = useMemo(() => {
     const best = entries
-      .map((e) => ({ e, score: fuzzy(query, e.label) }))
+      .map((e) => {
+        const name = fuzzy(query, e.label);
+        // A page found by an alias shows the alias as its detail, and ranks just below the same match on its own name.
+        const hit = (e.also ?? []).map((a) => ({ a, score: fuzzy(query, a) })).filter((x) => x.score !== null).sort((x, y) => y.score! - x.score!)[0];
+        if (hit && (name === null || hit.score! - 1 > name)) return { e: { ...e, detail: [`alias ${hit.a}`, e.detail].filter(Boolean).join(" · ") }, score: hit.score! - 1 };
+        return { e, score: name };
+      })
       .filter((x) => x.score !== null)
       .sort((a, b) => (b.score! - a.score!))
       .slice(0, 50)

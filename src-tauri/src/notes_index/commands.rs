@@ -76,7 +76,9 @@ pub async fn index_links(state: State<'_, AppState>, notebook: String, path: Str
     let index = state.index.clone();
     blocking(move || {
         index.read(|c| {
-            let mut incoming = query::incoming(c, std::slice::from_ref(&path), 1000)?;
+            // Links written with one of the page's aliases reach it too (OBS-1); the resolver confirms each.
+            let aliases = query::aliases_of(c, &notebook, &path)?;
+            let mut incoming = query::incoming_named(c, std::slice::from_ref(&path), &aliases, 1000)?;
             incoming.retain(|l| !(l.notebook == notebook && l.path == path));
             Ok(Links { outgoing: query::outgoing(c, &notebook, &path)?, incoming, unlinked: query::unlinked(c, &notebook, &path, 30)? })
         })

@@ -290,13 +290,40 @@ pub struct PageRow {
     pub kind: String,
     pub title: String,
     pub mtime_ms: i64,
+    /// The names the page's frontmatter gives it (OBS-1), in written order.
+    pub aliases: Vec<String>,
+}
+
+/// What an alias is matched by: trimmed and lowercase. This is the key of `aliases.key`, and what `links.target_name` holds
+/// for a `[[Alias]]` link without a folder part.
+pub fn alias_key(alias: &str) -> String {
+    alias.trim().to_lowercase()
+}
+
+/// The names the page at `path` is given by its frontmatter.
+pub fn aliases_of(conn: &Connection, notebook: &str, path: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT a.alias FROM aliases a JOIN pages p ON p.id = a.page WHERE p.notebook = ?1 AND p.path = ?2 ORDER BY a.rowid")?;
+    let rows = stmt.query_map(params![notebook, path], |r| r.get(0))?;
+    rows.collect()
 }
 
 /// Every indexed page, or those of one notebook: for Ctrl+O and for resolving links.
 pub fn pages(conn: &Connection, notebook: Option<&str>) -> rusqlite::Result<Vec<PageRow>> {
+    let mut named: HashMap<(String, String), Vec<String>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT p.notebook, p.path, a.alias FROM aliases a JOIN pages p ON p.id = a.page WHERE ?1 IS NULL OR p.notebook = ?1 ORDER BY a.rowid")?;
+        for row in stmt.query_map(params![notebook], |r| Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?), r.get::<_, String>(2)?)))? {
+            let (page, alias) = row?;
+            named.entry(page).or_default().push(alias);
+        }
+    }
     let mut stmt = conn.prepare("SELECT notebook, path, kind, title, mtime_ms FROM pages WHERE ?1 IS NULL OR notebook = ?1 ORDER BY notebook, path")?;
-    let rows = stmt.query_map(params![notebook], |r| Ok(PageRow { notebook: r.get(0)?, path: r.get(1)?, kind: r.get(2)?, title: r.get(3)?, mtime_ms: r.get(4)? }))?;
-    rows.collect()
+    let rows = stmt.query_map(params![notebook], |r| Ok(PageRow { notebook: r.get(0)?, path: r.get(1)?, kind: r.get(2)?, title: r.get(3)?, mtime_ms: r.get(4)?, aliases: Vec::new() }))?;
+    let mut out: Vec<PageRow> = rows.collect::<Result<_, _>>()?;
+    for page in &mut out {
+        page.aliases = named.remove(&(page.notebook.clone(), page.path.clone())).unwrap_or_default();
+    }
+    Ok(out)
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -417,7 +444,12 @@ pub struct Incoming {
 
 /// Links whose target is named like one of `paths` (pages of any notebook).
 pub fn incoming(conn: &Connection, paths: &[String], limit: usize) -> rusqlite::Result<Vec<Incoming>> {
-    let mut keys: Vec<String> = paths.iter().map(|p| page_key(p)).filter(|k| !k.is_empty()).collect();
+    incoming_named(conn, paths, &[], limit)
+}
+
+/// Like `incoming`, and also the links written with one of `names` (the aliases of the page, OBS-1).
+pub fn incoming_named(conn: &Connection, paths: &[String], names: &[String], limit: usize) -> rusqlite::Result<Vec<Incoming>> {
+    let mut keys: Vec<String> = paths.iter().map(|p| page_key(p)).chain(names.iter().map(|n| alias_key(n))).filter(|k| !k.is_empty()).collect();
     keys.sort();
     keys.dedup();
     let mut out = Vec::new();
@@ -452,21 +484,39 @@ pub struct Mention {
     pub snippet: String,
 }
 
-/// Pages of the same notebook that contain the page's name as a phrase and have no link written with that name.
+/// Pages of the same notebook that contain the page's name, or one of its aliases (OBS-1), as a phrase and have no link written
+/// with any of those names.
 pub fn unlinked(conn: &Connection, notebook: &str, path: &str, limit: usize) -> rusqlite::Result<Vec<Mention>> {
-    let name = super::extract::stem(path.rsplit('/').next().unwrap_or(path));
-    if name.chars().filter(|c| c.is_alphanumeric()).count() < 3 {
+    let stem = super::extract::stem(path.rsplit('/').next().unwrap_or(path));
+    let mut names = vec![stem];
+    names.extend(aliases_of(conn, notebook, path)?);
+    // A name of fewer than three letters or digits would match nearly every page.
+    let mut phrases: Vec<String> = Vec::new();
+    for name in &names {
+        if name.chars().filter(|c| c.is_alphanumeric()).count() < 3 {
+            continue;
+        }
+        let Some(phrase) = fts_query(&format!("\"{}\"", name.replace('"', " "))) else { continue };
+        if !phrases.contains(&phrase) {
+            phrases.push(phrase);
+        }
+    }
+    if phrases.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(phrase) = fts_query(&format!("\"{}\"", name.replace('"', " "))) else { return Ok(Vec::new()) };
+    // A link written with the file name or with any alias counts as a link, whichever name the page's text uses.
+    let mut keys: Vec<String> = names.iter().map(|n| alias_key(n)).chain(std::iter::once(page_key(path))).collect();
+    keys.sort();
+    keys.dedup();
+    let marks = vec!["?"; keys.len()].join(",");
     let mut stmt = conn.prepare(&format!(
-        "SELECT p.notebook, p.path, p.title, snippet(fts, 2, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) FROM fts JOIN pages p ON p.id = fts.rowid \
-         WHERE fts MATCH ?1 AND p.notebook = ?2 AND p.path <> ?3 \
-         AND NOT EXISTS (SELECT 1 FROM links l WHERE l.page = p.id AND l.target_name = ?4) ORDER BY bm25(fts, 8.0, 3.0, 1.0, 4.0), p.path LIMIT {}",
+        "SELECT p.notebook, p.path, p.title, snippet(fts, 2, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) FROM fts JOIN pages p ON p.id = fts.rowid          WHERE fts MATCH ? AND p.notebook = ? AND p.path <> ?          AND NOT EXISTS (SELECT 1 FROM links l WHERE l.page = p.id AND l.target_name IN ({marks})) ORDER BY bm25(fts, 8.0, 3.0, 1.0, 4.0), p.path LIMIT {}",
         limit.clamp(1, 200)
     ))?;
-    let query = format!("{{body}} : {phrase}");
-    let rows = stmt.query_map(params![query, notebook, path, page_key(path)], |r| Ok(Mention { notebook: r.get(0)?, path: r.get(1)?, title: r.get(2)?, snippet: r.get(3)? }))?;
+    let query = format!("{{body}} : ({})", phrases.join(" OR "));
+    let mut args = vec![query, notebook.to_string(), path.to_string()];
+    args.extend(keys);
+    let rows = stmt.query_map(params_from_iter(args), |r| Ok(Mention { notebook: r.get(0)?, path: r.get(1)?, title: r.get(2)?, snippet: r.get(3)? }))?;
     rows.collect()
 }
 

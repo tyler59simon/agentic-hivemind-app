@@ -663,6 +663,56 @@ mod tests {
     }
 
     #[test]
+    fn aliases_are_listed_with_the_page_and_count_for_backlinks_and_unlinked_mentions() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Roadmap.md", "---
+aliases: [Master plan, Q4 map]
+---
+# Roadmap
+body");
+        write(&nb.path, "Single.md", "---
+alias: Solo name
+---
+# Single");
+        write(&nb.path, "Plain.md", "# Plain");
+        write(&nb.path, "Linker.md", "# Linker
+See [[Master plan]] and [[Other]].");
+        write(&nb.path, "Mentions.md", "# Mentions
+The Q4 map is late. Also the master plan, unlinked.");
+        write(&nb.path, "Mentions too.md", "# Mentions too
+The Roadmap again.");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let pages = index.read(|c| query::pages(c, None)).unwrap();
+        let aliases = |path: &str| pages.iter().find(|p| p.path == path).unwrap().aliases.clone();
+        assert_eq!(aliases("Roadmap.md"), ["Master plan", "Q4 map"]);
+        assert_eq!(aliases("Single.md"), ["Solo name"]);
+        assert!(aliases("Plain.md").is_empty());
+        // A link written with an alias is a candidate for the page; the plain query does not know the alias.
+        let names = vec!["Master plan".to_string(), "Q4 map".to_string()];
+        let through = index.read(|c| query::incoming_named(c, &["Roadmap.md".to_string()], &names, 100)).unwrap();
+        assert_eq!(through.iter().map(|l| format!("{}:{}", l.path, l.raw)).collect::<Vec<_>>(), ["Linker.md:Master plan"]);
+        assert!(index.read(|c| query::incoming(c, &["Roadmap.md".to_string()], 100)).unwrap().is_empty());
+        // Unlinked mentions search the aliases too, and a page that links through an alias is not a mention.
+        let unlinked = index.read(|c| query::unlinked(c, "nb-1", "Roadmap.md", 20)).unwrap();
+        let mut mentioned: Vec<&str> = unlinked.iter().map(|m| m.path.as_str()).collect();
+        mentioned.sort();
+        assert_eq!(mentioned, ["Mentions too.md", "Mentions.md"]);
+        // Editing the front matter replaces the aliases.
+        write(&nb.path, "Roadmap.md", "---
+aliases: [Only one]
+---
+# Roadmap");
+        index.touch(nb.clone(), vec!["Roadmap.md".to_string()]);
+        index.flush();
+        let pages = index.read(|c| query::pages(c, None)).unwrap();
+        assert_eq!(pages.iter().find(|p| p.path == "Roadmap.md").unwrap().aliases, ["Only one"]);
+        finish(index, &dir);
+    }
+
+    #[test]
     fn graph_returns_every_page_with_its_tags_and_outgoing_links() {
         let dir = scratch();
         let (index, one, _) = corpus(&dir);

@@ -620,6 +620,10 @@ input[type="checkbox"] { accent-color: var(--success); }
 .hover-anchor { display: inline; }
 .hover-card { position: fixed; z-index: 50; width: 24rem; max-height: 17rem; overflow: hidden; display: flex; flex-direction: column; gap: var(--sp-8); padding: var(--sp-14) .85rem; background: var(--bg-alt); border: 1px solid var(--border-strong); border-radius: .5rem; pointer-events: none; }
 .hover-title { font-size: 1.07rem; }
+/* The card of a `[[link]]` (OBS-1): it takes the pointer, so its text scrolls and its links click. */
+.hover-card.page-preview { width: 28rem; max-height: 20rem; overflow-y: auto; pointer-events: auto; }
+.page-preview-body { font-size: .93rem; }
+.page-preview-body > :first-child { margin-top: 0; }
 .markdown.small { font-size: .93rem; }
 .markdown.small p { margin: 0; }
 .outline { list-style: none; margin: 0; padding: 0; }

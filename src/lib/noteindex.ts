@@ -34,7 +34,8 @@ export interface IncomingLink extends OutgoingLink { notebook: string; path: str
 export interface Mention { notebook: string; path: string; title: string; snippet: string }
 export interface IndexLinks { outgoing: OutgoingLink[]; incoming: IncomingLink[]; unlinked: Mention[] }
 
-export interface IndexedPage { notebook: string; path: string; kind: PageKind; title: string; mtimeMs: number }
+/** `aliases`: the names the page's frontmatter `aliases` or `alias` gives it (OBS-1). */
+export interface IndexedPage { notebook: string; path: string; kind: PageKind; title: string; mtimeMs: number; aliases?: string[] }
 export interface TagCount { tag: string; count: number }
 export interface GraphPage { notebook: string; path: string; kind: PageKind; title: string; tags: string[] }
 export interface GraphLink { notebook: string; path: string; raw: string; kind: "wiki" | "md" | "file" }

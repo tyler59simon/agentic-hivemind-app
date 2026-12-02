@@ -36,6 +36,8 @@ pub struct Scanned {
     /// Markdown only (NS-7B): the flat properties of the frontmatter and the task lines of the page.
     pub props: Vec<Prop>,
     pub tasks: Vec<Task>,
+    /// Markdown only (OBS-1): the names the frontmatter `aliases` (or `alias`) gives the page, in written order.
+    pub aliases: Vec<String>,
 }
 
 const CONTEXT_CHARS: usize = 200;
@@ -385,6 +387,19 @@ fn front_tags(front: &str) -> Vec<String> {
     out
 }
 
+/// The names a frontmatter block gives its page under `aliases` or `alias` (any letter case, as Obsidian reads them): a list
+/// (`[a, b]` or one `- ` line each) or a single string. Blank and repeated names (ignoring case) are left out.
+fn front_aliases(props: &[Prop]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for prop in props.iter().filter(|p| matches!(p.key.to_lowercase().as_str(), "aliases" | "alias")) {
+        let name = prop.value.trim();
+        if !name.is_empty() && !out.iter().any(|o| o.to_lowercase() == name.to_lowercase()) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
 /// The frontmatter block at the start of `lines` (between two `---` lines): its text and how many lines it takes.
 fn frontmatter(lines: &[&str]) -> Option<(String, usize)> {
     if lines.first().map(|l| l.trim_end()) != Some("---") {
@@ -402,6 +417,7 @@ pub fn scan_markdown(text: &str) -> Scanned {
         Some((front, taken)) => {
             found.tags.extend(front_tags(&front));
             found.props = props::properties(&front);
+            found.aliases = front_aliases(&found.props);
             taken
         }
         None => 0,
@@ -514,6 +530,41 @@ mod tests {
         assert_eq!(scan_markdown("---\ntags: x\n---\n[[Page]]").links[0].line, 4);
         // Not a frontmatter block without its closing line.
         assert_eq!(scan_markdown("---\ntags: x\nno end").tags.len(), 0);
+    }
+
+    #[test]
+    fn frontmatter_aliases_in_a_list_a_string_or_the_singular_key() {
+        assert_eq!(scan_markdown("---
+aliases: [Road map, \"Plan B\"]
+---
+").aliases, ["Road map", "Plan B"]);
+        assert_eq!(scan_markdown("---
+aliases:
+  - One
+  - two
+---
+").aliases, ["One", "two"]);
+        assert_eq!(scan_markdown("---
+aliases: Solo name
+---
+").aliases, ["Solo name"]);
+        assert_eq!(scan_markdown("---
+alias: Single
+---
+").aliases, ["Single"]);
+        assert_eq!(scan_markdown("---
+Aliases: [A, a, , B]
+alias: b
+---
+").aliases, ["A", "B"]);
+        // Not in a frontmatter block, or another key: no aliases.
+        assert!(scan_markdown("aliases: x
+").aliases.is_empty());
+        assert!(scan_markdown("---
+title: x
+aliasing: y
+---
+").aliases.is_empty());
     }
 
     #[test]

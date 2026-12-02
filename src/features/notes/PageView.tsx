@@ -198,8 +198,11 @@ function TaskBox({ checked, type, hooks, nested, ...rest }: { checked?: boolean;
  *  Callouts, highlights, math, picture widths and `![[embeds]]` render as in Live (NS-3A); `embed` reads an embedded
  *  page, and without it an embed shows as a link. `eager` loads every picture at once instead of as it scrolls into view,
  *  for a copy drawn off screen to print. */
-export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, eager, onToggleTask }: {
+export function PageView({ text, tabId, onLink, onPreview, pictures, embed, watch, nested, eager, onToggleTask }: {
   text: string; tabId: string; onLink: Follow;
+  /** Called with a `[[link]]` as written (heading or block kept) and where it is when the pointer is over it, and with null for the
+   *  rect when the pointer leaves (OBS-1). Without it links show no preview. */
+  onPreview?: (target: string, rect: DOMRect | null) => void;
   /** Called with a task's source line (from 0) and whether its box should now be ticked. Without it the boxes stay disabled. */
   onToggleTask?: (line: number, done: boolean) => void;
   pictures?: Pictures; embed?: (target: string) => Promise<EmbedPage | null>; watch?: Watch; nested?: boolean; eager?: boolean;
@@ -213,6 +216,8 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
   // every embed (Codex re-review of fd7109e).
   const sourceLine = useRef(prepared.sourceLine);
   sourceLine.current = prepared.sourceLine;
+  const preview = useRef(onPreview);
+  preview.current = onPreview;
   const toggle = useRef(onToggleTask);
   toggle.current = onToggleTask;
   const lines = useRef<string[]>([]);
@@ -235,10 +240,13 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
     const pictures: Pictures = { base, folder, files, notebook };
     const heading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6"): Components["h1"] =>
       ({ node, children }) => <Tag id={nested ? undefined : `${tabId}-l${sourceLine.current((node?.position?.start.line ?? 1) - 1)}`}>{children}</Tag>;
-    const link = (href: string | undefined, children: ReactNode) => {
+    const link = (href: string | undefined, children: ReactNode, shown?: string) => {
       if (href?.startsWith(WIKI_PREFIX)) {
         const target = decodeURIComponent(href.slice(WIKI_PREFIX.length));
+        const ask = shown ?? target;
+        // Reading shows the preview on a plain hover, as Obsidian's reading view does.
         return <a href="#" className="wikilink" onClick={(e) => { e.preventDefault(); onLink(target, e.ctrlKey || e.metaKey); }}
+          onMouseEnter={(e) => preview.current?.(ask, e.currentTarget.getBoundingClientRect())} onMouseLeave={() => preview.current?.(ask, null)}
           onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onLink(target, true); } }}>{children}</a>;
       }
       return <a href={href} onClick={(e) => {
@@ -253,7 +261,7 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
       }}>{children}</a>;
     };
     return {
-      a: ({ href, children }) => link(href, children),
+      a: ({ href, children, ...rest }) => link(href, children, (rest as { "data-preview"?: string })["data-preview"]),
       img: ({ alt, src }) => {
         const raw = typeof src === "string" ? src : undefined;
         const { text: label, width, height } = splitSize(alt ?? "");

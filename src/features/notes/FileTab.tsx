@@ -28,6 +28,8 @@ import { DocumentHeader, HISTORY_MODE as HISTORY, MARKDOWN_MODES } from "../edit
 import { FileHistory } from "../history/FileHistory";
 import { PageMergeDialog } from "../editor/MergeDialog";
 import { useFollowLink } from "../links/follow";
+import { useLinkPreview } from "../preview/LinkPreview";
+import { pagesQuery } from "../../lib/noteindex";
 import { linkStyleOf, linkTo } from "../links/linkStyle";
 import { bookmarkOfTab, toggleBookmark } from "./bookmarkActions";
 import { tickTextLine } from "./tasks";
@@ -306,6 +308,11 @@ function TextFileTab({ tab }: { tab: Tab }) {
     : mermaid ? (tab.mode === "preview" || tab.mode === "source" ? tab.mode : "split")
     : "source";
   const titles = useCallback(() => pages.filter(isMarkdown).map(pageTitle), [pages]);
+  // The names pages give themselves in front matter, for `[[` completion (OBS-1); the index lists them.
+  const indexed = useQuery({ ...pagesQuery(), enabled: markdown && !loose });
+  const aliases = useCallback(() => (indexed.data ?? []).filter((p) => p.notebook === ref.notebook && p.aliases?.length)
+    .flatMap((p) => p.aliases!.map((alias) => ({ alias, page: pageTitle(p.path) }))), [indexed.data, ref.notebook]);
+  const preview = useLinkPreview(ref, pages, follow);
   // A canvas that cannot be held as a board opens as Source with the reason, and nothing is written (NS-7C). The tab stays
   // in Source until the user picks Board, so typing the fix does not flip the view under the cursor.
   const canvasText = canvas && mode !== "history" && doc && doc.status !== "loading" && doc.status !== "error" ? doc.text : null;
@@ -552,14 +559,14 @@ function TextFileTab({ tab }: { tab: Tab }) {
           </div>
         )
         : mode === "reading"
-        ? <PageView text={doc.text} tabId={tab.id} onLink={follow}
+        ? <PageView text={doc.text} tabId={tab.id} onLink={follow} onPreview={loose ? undefined : preview.request}
           onToggleTask={doc.status === "readOnly" || arriving ? undefined : (line, done) => { const next = tickTextLine(doc.text, line, done); if (next !== null) edit(key, next); }}
           pictures={{ base: pictures.data, folder: loose ? "" : folderOf(ref.path), files, notebook: loose ? undefined : ref.notebook }} embed={loose ? undefined : rich.readEmbed} watch={loose ? undefined : rich.watchEmbed} />
         : (
           <div className={`note file-editor${markdown ? " doc-column" : ""}`}>
             <CodeEditor key={key} doc={doc.text} docVersion={doc.version} follow language={markdown ? "markdown" : "text"} live={mode === "live"}
               readOnly={doc.status === "readOnly" || arriving} lineNumbers={!markdown} onChange={(text) => edit(key, text)} onSave={doSave}
-              titles={titles} pageLinks={pageLinks} onOpenLink={follow} reveal={reveal} placeholder={markdown ? "Start writing…" : undefined}
+              titles={titles} pageLinks={pageLinks} aliases={markdown && !loose ? aliases : undefined} onPreviewLink={markdown && !loose ? preview.request : undefined} onOpenLink={follow} reveal={reveal} placeholder={markdown ? "Start writing…" : undefined}
               rich={markdown ? rich : undefined} richStamp={richStamp}
               power={{ id: tab.id, fileName: fileName(ref.path), language: tab.language, on: mode === "source" }} />
           </div>
@@ -567,6 +574,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
       <StatusLine doc={doc} docKey={key} tabId={tab.id} fileName={fileName(ref.path)} markdown={markdown} language={tab.language}
         onLanguage={(language) => updateTab(tab.id, { language })} />
       {dialog}
+      {preview.node}
     </div>
   );
 }

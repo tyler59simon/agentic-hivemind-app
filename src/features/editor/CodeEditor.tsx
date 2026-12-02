@@ -41,9 +41,12 @@ const theme = EditorView.theme({
 /** A page `[[` can complete to, with the whole link that replaces the typed `[[` (NS-9A). */
 export interface PageLink { label: string; detail?: string; text: string }
 
+/** A name a page's front matter gives it, with the page's own name: `[[` offers it and writes `[[Page|Alias]]` (OBS-1). */
+export interface AliasName { alias: string; page: string }
+
 /** `[[` completes note titles; picking one closes the link. A vault's link style (`pageLinks`) writes each link whole, as the
  *  vault does: `[[path]]`, or a Markdown link in place of the typed `[[`. */
-function wikilinkSource(titles: () => string[], pageLinks: () => PageLink[] | undefined) {
+export function wikilinkSource(titles: () => string[], pageLinks: () => PageLink[] | undefined, aliases: () => AliasName[] | undefined) {
   return (ctx: CompletionContext) => {
     const before = ctx.matchBefore(/\[\[[^\]|#\n]*$/);
     if (!before) return null;
@@ -67,6 +70,19 @@ function wikilinkSource(titles: () => string[], pageLinks: () => PageLink[] | un
           view.dispatch({ changes: { from: start, to: closed ? end + 2 : end, insert: `${title}]]` }, selection: { anchor: start + title.length + 2 } });
         },
       }));
+    // An alias leads to its page, so the link keeps the name the writer meant as its shown text, as Obsidian writes it.
+    for (const { alias, page } of aliases() ?? []) {
+      const text = `${page}|${alias}`;
+      options.push({
+        label: alias,
+        detail: `alias of ${page}`,
+        type: "text",
+        apply: (view, _c, start, end) => {
+          const closed = view.state.sliceDoc(end, end + 2) === "]]";
+          view.dispatch({ changes: { from: start, to: closed ? end + 2 : end, insert: `${text}]]` }, selection: { anchor: start + text.length + 2 } });
+        },
+      });
+    }
     return { from, options, validFor: /^[^\]|#\n]*$/ };
   };
 }
@@ -107,6 +123,11 @@ export interface CodeEditorProps {
   titles: () => string[];
   /** A vault notebook's page links for `[[` completion, in the vault's link style (NS-9A). Without it completion writes `[[title]]`. */
   pageLinks?: () => PageLink[];
+  /** The names pages give themselves in front matter, offered by `[[` completion after the titles (OBS-1). */
+  aliases?: () => AliasName[];
+  /** Ctrl+hover (Cmd on macOS) over a rendered `[[link]]` asks for a preview of its page: `target` is the link as written
+   *  without its alias, `rect` where it is, and null when the pointer leaves it (OBS-1). */
+  onPreviewLink?: (target: string, rect: DOMRect | null) => void;
   onOpenLink: (target: string, split: boolean) => void;
   reveal?: { line: number; col?: number; at: number } | null;
   placeholder?: string;
@@ -282,7 +303,7 @@ export function editorExtensions(
       rich ? richLanguage() : markdown({ base: markdownLanguage }),
       syntaxHighlighting(editorHighlight),
       highlightSelectionMatches(),
-      autocompletion({ override: [wikilinkSource(() => latest.current.titles(), () => latest.current.pageLinks?.()), ...(rich ? [fragmentSource((target) => rich.readEmbed(target)), slashSource] : [])], icons: false }),
+      autocompletion({ override: [wikilinkSource(() => latest.current.titles(), () => latest.current.pageLinks?.(), () => latest.current.aliases?.()), ...(rich ? [fragmentSource((target) => rich.readEmbed(target)), slashSource] : [])], icons: false }),
     ]
     : [
       isFileTab
@@ -326,8 +347,29 @@ export function editorExtensions(
         latest.current.onOpenLink(el.dataset.wikilink!, e.shiftKey);
         return true;
       },
+      // Like Obsidian's Live Preview, a page preview shows when the link modifier is held over a link (OBS-1).
+      mouseover: (e) => { hoverLink(e, latest.current.onPreviewLink); return false; },
+      mousemove: (e) => { hoverLink(e, latest.current.onPreviewLink); return false; },
+      mouseout: (e) => { hoverLink(e, latest.current.onPreviewLink, true); return false; },
     }),
   ];
+}
+
+// The link a preview was last asked for, so a pointer that moves along it asks once.
+let hovered: HTMLElement | null = null;
+
+/** Ask for the preview of the `[[link]]` under the pointer while the link modifier is held; withdraw it when the pointer
+ *  leaves the link or the modifier is let go. */
+function hoverLink(e: MouseEvent, ask: CodeEditorProps["onPreviewLink"], leaving = false) {
+  if (!ask) return;
+  const el = (e.target as HTMLElement).closest<HTMLElement>("[data-wikilink]");
+  if (leaving || !el || !linkClick(e)) {
+    if (hovered) { const gone = hovered; hovered = null; ask(gone.dataset.preview ?? gone.dataset.wikilink ?? "", null); }
+    return;
+  }
+  if (hovered === el) return;
+  hovered = el;
+  ask(el.dataset.preview ?? el.dataset.wikilink!, el.getBoundingClientRect());
 }
 
 /** A CodeMirror editor for a note, a Markdown page or a plain text file. */

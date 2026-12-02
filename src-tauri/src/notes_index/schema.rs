@@ -7,7 +7,9 @@ use std::path::Path;
 ///
 /// 5 (2026-12-02): `.hmdoc` pages were removed, so a version 4 database, which holds `hmdoc` rows, is dropped and the
 /// notebooks are read again without them.
-pub const VERSION: u32 = 5;
+///
+/// 6 (2026-12-02): the `aliases` table (frontmatter `aliases` and `alias`), so a version 5 database is dropped and read again.
+pub const VERSION: u32 = 6;
 
 const TABLES: &str = "
 CREATE TABLE pages (
@@ -47,6 +49,9 @@ CREATE TABLE tasks (
   priority TEXT
 );
 CREATE INDEX tasks_page ON tasks (page);
+CREATE TABLE aliases (page INTEGER NOT NULL, alias TEXT NOT NULL, key TEXT NOT NULL);
+CREATE INDEX aliases_page ON aliases (page);
+CREATE INDEX aliases_key ON aliases (key);
 CREATE TABLE props (page INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL);
 CREATE INDEX props_page ON props (page);
 CREATE INDEX props_key ON props (key);

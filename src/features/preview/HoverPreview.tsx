@@ -8,7 +8,16 @@ import { sections } from "../../lib/note";
 import { typeClass } from "../../lib/noteTypes";
 import type { UnifiedPageNode } from "../graph/graphData";
 
-const DELAY = 400;
+/** How long a pointer rests on a name before its card shows. */
+export const HOVER_DELAY = 400;
+const DELAY = HOVER_DELAY;
+
+/** Where a card of about `height` px goes beside the element at `r`: below it, or above when there is no room, kept on screen. */
+export function cardAt(r: { left: number; top: number; bottom: number }, height = 260, width = 380): { x: number; y: number } {
+  const x = Math.min(r.left, window.innerWidth - width);
+  const y = r.bottom + height > window.innerHeight ? Math.max(8, r.top - height) : r.bottom + 6;
+  return { x: Math.max(8, x), y };
+}
 
 /** Compact preview card for a folder notebook page hovered on the graph. */
 export function PagePreviewCard({ node, x, y }: { node: UnifiedPageNode; x: number; y: number }) {
@@ -62,9 +71,7 @@ export function HoverPreview({ refId, children }: { refId: string | null | undef
     timer.current = setTimeout(() => {
       const r = span.current?.getBoundingClientRect();
       if (!r) return;
-      const x = Math.min(r.left, window.innerWidth - 380);
-      const y = r.bottom + 260 > window.innerHeight ? Math.max(8, r.top - 260) : r.bottom + 6;
-      setAt({ x: Math.max(8, x), y });
+      setAt(cardAt(r));
     }, DELAY);
   };
   const hide = () => { if (timer.current) clearTimeout(timer.current); setAt(null); };

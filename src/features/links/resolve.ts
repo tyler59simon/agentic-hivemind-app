@@ -72,6 +72,8 @@ export interface PageEnv {
   notebooks: { id: string; title: string }[];
   /** The page paths of a notebook, or undefined when they are not known. */
   pagesOf: (notebook: string) => string[] | undefined;
+  /** The pages of a notebook that have front matter `aliases` (OBS-1), or undefined when none do or they are not known. */
+  aliasesOf?: (notebook: string) => { path: string; aliases: string[] }[] | undefined;
   memory: MemoryNote[];
 }
 
@@ -114,11 +116,21 @@ export function pdfPageOf(target: string): number | null {
 /** The page part of a link target: without its `#heading` or `^block` and without an alias. */
 export const pagePart = (target: string) => target.split("|")[0].split(/[#^]/)[0].trim();
 
+/** The pages of `notebook` whose front matter `aliases` include `name` (letter case ignored). `valid` limits them to files the
+ *  caller knows exist, as the index may list a page that was just renamed or deleted. */
+function aliasHits(env: PageEnv, notebook: string, name: string, valid?: Set<string>): string[] {
+  const want = low(name.trim());
+  if (!want) return [];
+  return (env.aliasesOf?.(notebook) ?? []).filter((e) => (!valid || valid.has(e.path)) && e.aliases.some((a) => low(a.trim()) === want)).map((e) => e.path);
+}
+
 function memoryAnswer(title: string, env: PageEnv): Linked | null {
   const hits = env.memory.filter((n) => low(n.title.trim()) === low(title));
   if (hits.length === 1) return { note: hits[0] };
   return hits.length > 1 ? { ambiguous: hits.map(noteChoice) } : null;
 }
+
+const asSet = (pages: string[] | undefined) => (pages ? new Set(pages) : undefined);
 
 /** Where `[[target]]` in the page `from` points. `own` is the page's own notebook's file list when the caller has a
  *  better one than the index's (the notebook tree lists every file, the index only pages). */
@@ -148,6 +160,18 @@ export function resolveLink(target: string, from: FileRef, env: PageEnv, own?: s
   if (!found.length) for (const nb of others) look(nb, path);
   if (found.length === 1) return { ref: (found[0].open as { ref: FileRef }).ref };
   if (found.length > 1) return { ambiguous: found };
+
+  // An alias answers only when no page has the name: an exact page name wins over any alias, in any notebook. Aliases of the
+  // page's own notebook come before those of the others, and aliases come before memory notes.
+  const ownFiles = asSet(own ?? env.pagesOf(from.notebook));
+  const aliased: Choice[] = [];
+  const ownHits = aliasHits(env, from.notebook, clean, ownFiles);
+  aliased.push(...ownHits.map((p) => pageChoice({ notebook: from.notebook, path: p }, null)));
+  if (!aliased.length) {
+    for (const nb of others) aliased.push(...aliasHits(env, nb.id, clean, asSet(env.pagesOf(nb.id))).map((p) => pageChoice({ notebook: nb.id, path: p }, nb.title)));
+  }
+  if (aliased.length === 1) return { ref: (aliased[0].open as { ref: FileRef }).ref };
+  if (aliased.length > 1) return { ambiguous: aliased };
 
   return memoryAnswer(clean, env) ?? here;
 }

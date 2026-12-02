@@ -29,6 +29,8 @@ pub struct Extracted {
     /// NS-7B: what a Markdown page holds of properties and tasks.
     pub props: Vec<Prop>,
     pub tasks: Vec<Task>,
+    /// OBS-1: the names the page's frontmatter gives it.
+    pub aliases: Vec<String>,
 }
 
 /// A file's name without the extension of an indexed kind.
@@ -76,7 +78,7 @@ pub fn extract(kind: &str, name: &str, bytes: &[u8]) -> Extracted {
     let mut tags = scanned.tags;
     tags.sort();
     tags.dedup();
-    Extracted { title: scanned.title.filter(|t| !t.is_empty()).unwrap_or(stem), headings: scanned.headings.join("\n"), body: scanned.body, lines: scanned.lines, tags, links: scanned.links, props: scanned.props, tasks: scanned.tasks }
+    Extracted { title: scanned.title.filter(|t| !t.is_empty()).unwrap_or(stem), headings: scanned.headings.join("\n"), body: scanned.body, lines: scanned.lines, tags, links: scanned.links, props: scanned.props, tasks: scanned.tasks, aliases: scanned.aliases }
 }
 
 // ---- canvases ------------------------------------------------------------------------------------------------------
