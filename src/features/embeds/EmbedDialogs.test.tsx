@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// MD-1 stage C: the dialogs of a Markdown page leave out what Markdown has nowhere to save; `.hmdoc` keeps them.
+// MD-1 stage C: the dialogs of a Markdown page leave out what Markdown has nowhere to save.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,19 +22,13 @@ async function show(node: React.ReactElement) {
 const has = (label: string) => document.querySelector(`[aria-label="${label}"]`) !== null;
 
 describe("dialogs for Markdown", () => {
-  it("a PDF page has no title field and a gallery no column count in Markdown, and both in .hmdoc", async () => {
-    await show(<PdfDialog initial={null} files={files} markdown onPick={() => {}} onClose={() => {}} />);
+  it("a PDF page has no title field and a gallery no column count, because Markdown has nowhere to save them", async () => {
+    await show(<PdfDialog initial={null} files={files} onPick={() => {}} onClose={() => {}} />);
     expect(has("Page")).toBe(true);
     expect(has("Title")).toBe(false);
     await act(async () => root!.unmount());
-    await show(<PdfDialog initial={null} files={files} onPick={() => {}} onClose={() => {}} />);
-    expect(has("Title")).toBe(true);
-    await act(async () => root!.unmount());
-    await show(<GalleryDialog initial={null} files={files} markdown onPick={() => {}} onClose={() => {}} />);
+    await show(<GalleryDialog initial={null} files={files} onPick={() => {}} onClose={() => {}} />);
     expect(has("Columns")).toBe(false);
     expect(has("Title")).toBe(true);
-    await act(async () => root!.unmount());
-    await show(<GalleryDialog initial={null} files={files} onPick={() => {}} onClose={() => {}} />);
-    expect(has("Columns")).toBe(true);
   });
 });

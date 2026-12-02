@@ -27,7 +27,7 @@ function mount(view: EditorView, render: (close: () => void) => ReactNode): void
 /** The picker of `kind`, starting from `initial`; `onPick` gets what it hands back. */
 export function openEmbedDialog(view: EditorView, ctx: RichContext, kind: DialogKind, initial: Attrs | null, onPick: (attrs: Attrs) => void): void {
   mount(view, (close) => {
-    const common = { initial, markdown: true, onPick: (a: Attrs) => { close(); onPick(a); }, onClose: close };
+    const common = { initial, onPick: (a: Attrs) => { close(); onPick(a); }, onClose: close };
     switch (kind) {
       case "note": return <NoteCardDialog {...common} />;
       case "diagram": return <DiagramDialog {...common} />;

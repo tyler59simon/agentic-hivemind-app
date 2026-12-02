@@ -39,10 +39,10 @@ pub struct Scanned {
 }
 
 const CONTEXT_CHARS: usize = 200;
-const PAGE_EXT: [&str; 3] = [".md", ".markdown", ".hmdoc"];
+const PAGE_EXT: [&str; 2] = [".md", ".markdown"];
 
 /// What a link's target is called, for finding the pages that could be its answer: the last part of its path, without the
-/// heading or block part and, for a Markdown or rich page, its extension; lowercase. This is the key of `links.target_name`.
+/// heading or block part and, for a Markdown page, its extension; lowercase. This is the key of `links.target_name`.
 pub fn name_key(raw: &str) -> String {
     let path = raw.split(['#', '^', '?']).next().unwrap_or("");
     let path = path.replace('\\', "/");
@@ -127,24 +127,6 @@ fn tag_at(c: &[char], i: usize) -> Option<(String, usize)> {
     let text: String = c[i + 1..j].iter().collect();
     let text = text.trim_end_matches(['/', '-']);
     (text.chars().any(|ch| !ch.is_ascii_digit() && ch != '/') && !text.is_empty()).then(|| (text.to_lowercase(), i + 1 + text.chars().count()))
-}
-
-/// Every `#tag` in `text` (a line of a page that is not Markdown source).
-pub fn tags_in(text: &str, out: &mut Vec<String>) {
-    for line in text.lines() {
-        let c: Vec<char> = line.chars().collect();
-        let mut i = 0;
-        while i < c.len() {
-            if c[i] == '#'
-                && let Some((tag, end)) = tag_at(&c, i)
-            {
-                out.push(tag);
-                i = end;
-            } else {
-                i += 1;
-            }
-        }
-    }
 }
 
 /// The index of the `]` closing the `[` at `open`, counting nested brackets.
@@ -547,7 +529,9 @@ mod tests {
         assert_eq!(scan_markdown("just text").title, None);
         assert_eq!(name_key("Folder/Sub/My Page.md"), "my page");
         assert_eq!(name_key("Page#Heading"), "page");
-        assert_eq!(name_key("Notebook\\Plan.HMDOC"), "plan");
+        assert_eq!(name_key("Notebook\\Plan.MD"), "plan");
+        // A `.hmdoc` file is an ordinary file now: its extension stays in the key.
+        assert_eq!(name_key("Plan.hmdoc"), "plan.hmdoc");
         assert_eq!(name_key("run.log"), "run.log");
         assert_eq!(name_key("#Heading"), "");
         assert_eq!(page_key("Projects/Roadmap.md"), "roadmap");

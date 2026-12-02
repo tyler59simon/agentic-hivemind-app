@@ -134,7 +134,7 @@ describe("the command palette", () => {
     expect(document.querySelector(".palette")).toBeNull();
   });
 
-  it("does not offer Print page for a rich page, a text file, or away from the Notes page", async () => {
+  it("does not offer Print page for a text file, a .hmdoc file (plain text now), or away from the Notes page", async () => {
     useApp.setState({ route: { page: "notes" } });
     for (const path of ["a.hmdoc", "a.txt"]) {
       useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path }, mode: "source" }], active: "tab-1" }] });
@@ -149,11 +149,11 @@ describe("the command palette", () => {
     expect(labels()).not.toContain("Print page");
   });
 
-  it("offers only Export to Word for a rich page", async () => {
+  it("offers no export for a .hmdoc file, which is plain text now", async () => {
     useApp.setState({ route: { page: "notes" } });
-    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path: "a.hmdoc" }, mode: "live" }], active: "tab-1" }] });
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id: "tab-1", kind: "file", file: { notebook: "nb-1", path: "a.hmdoc" }, mode: "source" }], active: "tab-1" }] });
     await open("Export to");
-    expect(labels()).toEqual(["Export to Word…"]);
+    expect(labels()).not.toContain("Export to Word…");
   });
 
   it("does not offer Export to PDF for a text file, or away from the Notes page", async () => {

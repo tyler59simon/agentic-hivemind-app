@@ -3,9 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { keyOf, useDocuments } from "../documents/store";
 import { isLoose, recentQuery, recentRef } from "../lib/opens";
 import { useNotebookTitle } from "../features/notes/notebookTitle";
-import { isRichDoc } from "../lib/notebooks";
 import { outline } from "../lib/note";
-import { richOutline } from "../features/hmdoc/outline";
 import { HistoryRail } from "../features/history/FileHistory";
 import { usePick } from "../features/history/pick";
 import { SourceHistory } from "../features/history/HistoryViews";
@@ -70,9 +68,7 @@ export function PageOutline({ tab }: { tab: Tab }) {
   const current = useDocuments((s) => (tab.file ? s.docs[keyOf(tab.file)]?.text : undefined)) ?? "";
   const text = useSettled(current);
   const revealLine = useWorkspace((s) => s.revealLine);
-  // A rich page is JSON, not Markdown: its headings come from its document, and are named by their order (UI-1).
-  const rich = !!tab.file && isRichDoc(tab.file.path);
-  const headings = useMemo(() => (rich ? richOutline(text) : outline(text)), [text, rich]);
+  const headings = useMemo(() => outline(text), [text]);
   // The list is made once per outline, not on every keystroke that leaves it the same.
   const list = useMemo(() => {
     if (!headings.length) return <p className="muted pad">No headings.</p>;

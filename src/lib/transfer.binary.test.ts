@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// DOCOS-1G Stage C: Word and PDF tabs with unsaved edits move between windows. The source freezes, waits for a save, exports the
+// DOCOS-1G Stage C: PDF tabs with unsaved edits move between windows (a Word document is never edited, so it moves clean). The source freezes, waits for a save, exports the
 // session and puts it in the envelope; the target adopts it next to its tab; the source releases its copy only after the target
 // confirmed. One module graph stands for both windows, as in transfer.sessions.test.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,8 +12,6 @@ const fake = vi.hoisted(() => ({
   taken: null as Uint8Array | null,
   count: 0,
   id: "",
-  /** Holds `docx_save` open while set. */
-  gate: null as Promise<void> | null,
   /** Makes `transfer_put` fail with this text. */
   putError: null as string | null,
 }));
@@ -27,8 +25,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     }
     if (cmd === "transfer_cancel") return true;
     if (cmd === "transfer_take") return fake.taken;
-    if (cmd === "docx_save") { await fake.gate; return { status: "saved", sha256: "s2", size: 9, mtimeMs: 2 }; }
-    if (cmd === "docx_read") return { doc: { type: "doc", content: [{ type: "paragraph" }] }, media: {}, readOnly: null, warnings: [], hasHeadersFooters: false, sha256: "s2", size: 9, mtimeMs: 2 };
+    if (cmd === "docx_read") return { readOnly: null, sha256: "s2", size: 9, mtimeMs: 2 };
     return null;
   }),
 }));
@@ -79,17 +76,14 @@ const dirtyPdf = (over: Partial<import("../features/pdf/store").PdfSession> = {}
 });
 const putPdf = (s: import("../features/pdf/store").PdfSession) => pdf.usePdfStore.setState({ sessions: { [PKEY]: s }, refs: { [PKEY]: SCAN } });
 
-const dirtyWord = (over: Partial<import("../features/docx/store").DocxSession> = {}): import("../features/docx/store").DocxSession => ({
-  status: "dirty", saving: false, rev: 3, doc: { type: "doc", content: [{ type: "docxImage", attrs: { mediaId: "new-media-1" } }] },
-  media: { m1: { id: "m1", mime: "image/png", dataUrl: `data:image/png;base64,${btoa(String.fromCharCode(...bytesOf(90, 4)))}` }, "new-media-1": { id: "new-media-1", mime: "image/jpeg", dataUrl: `data:image/jpeg;base64,${btoa(String.fromCharCode(...bytesOf(60, 5)))}` } },
-  newMedia: { "new-media-1": { mime: "image/jpeg", base64: btoa(String.fromCharCode(...bytesOf(60, 5))) } },
-  stamp, readOnly: null, warnings: [{ kind: "x", message: "heads up" }], hasHeadersFooters: true, version: 7, error: null, changedOnDisk: false, ...over,
+const wordSession = (over: Partial<import("../features/docx/store").DocxSession> = {}): import("../features/docx/store").DocxSession => ({
+  status: "clean", stamp, readOnly: null, version: 7, error: null, ...over,
 });
 const putWord = (s: import("../features/docx/store").DocxSession) => docx.useDocxStore.setState({ sessions: { [WKEY]: s }, refs: { [WKEY]: WORD } });
 
 let stopSync = () => {};
 beforeEach(() => {
-  fake.listeners.length = 0; fake.calls.length = 0; fake.onPut = confirm(); fake.taken = null; fake.gate = null; fake.putError = null;
+  fake.listeners.length = 0; fake.calls.length = 0; fake.onPut = confirm(); fake.taken = null; fake.putError = null;
   useToasts.setState({ items: [] });
   useWorkspace.setState({ panes: [{ id: "p0", tabs: [file("w", "Letter.docx"), file("s", "Scan.pdf"), file("b", "B.pdf")], active: "w" }], focused: "p0", dirty: {}, reveal: null });
   t.useMoving.setState({ ids: {} });
@@ -278,70 +272,18 @@ describe("a PDF with unsaved edits", () => {
   });
 });
 
-describe("a Word document with unsaved edits", () => {
-  it("moves with its document, media and new media rebuilt as the same text, and keeps stale", async () => {
-    const original = dirtyWord({ status: "stale", changedOnDisk: true });
-    putWord(original);
-    useWorkspace.getState().setDirty("w", true);
+describe("a Word document", () => {
+  it("moves clean, with no session, and the session here is let go", async () => {
+    putWord(wordSession());
     const result = await t.sendTabs(["w"], "doc-1");
     expect(result.ok).toBe(true);
-    // The pictures travel as bytes, not as base64 text.
-    const json = jsonOf(fake.taken!);
-    expect(json).not.toContain(original.newMedia["new-media-1"].base64);
-    expect(json).not.toContain(original.media.m1.dataUrl.split(",")[1]);
-    expect(docx.useDocxStore.getState().sessions[WKEY]).toBeUndefined();
-
-    await t.receiveTransfer(fake.id);
-    await later();
-    const got = docx.useDocxStore.getState().sessions[WKEY];
-    expect(got.media).toEqual(original.media);
-    expect(got.newMedia).toEqual(original.newMedia);
-    expect(got.doc).toEqual(original.doc);
-    expect(got.status).toBe("stale");
-    expect(got.changedOnDisk).toBe(true);
-    expect(got.warnings).toEqual(original.warnings);
-    expect(got.hasHeadersFooters).toBe(true);
-    expect(got.stamp).toEqual(stamp);
-    expect(got.rev).toBe(3);
-    expect(got.version).toBe(1); // the editor loads the carried document
-    expect(docx.useDocxStore.getState().refs[WKEY]).toEqual(WORD);
-    expect(ws().dirty.w).toBe(true);
-    expect(ws().panes[0].tabs.map((x) => x.id)).toEqual(["s", "b", "w"]);
-  });
-
-  it("keeps base64 text that does not rebuild from bytes as it was", async () => {
-    const odd = `${btoa("abcdef")}\n`; // a line break the encoder would not write
-    putWord(dirtyWord({ media: { m1: { id: "m1", mime: "image/png", dataUrl: `data:image/png;base64,${odd}` }, m2: { id: "m2", mime: "image/png", dataUrl: "not a data url" } }, newMedia: { m1: { mime: "image/png", base64: odd } } }));
-    expect((await t.sendTabs(["w"], "doc-1")).ok).toBe(true);
-    await t.receiveTransfer(fake.id);
-    const got = docx.useDocxStore.getState().sessions[WKEY];
-    expect(got.media.m1.dataUrl).toBe(`data:image/png;base64,${odd}`);
-    expect(got.media.m2.dataUrl).toBe("not a data url");
-    expect(got.newMedia.m1.base64).toBe(odd);
-  });
-
-  it("waits for a save under way, and moves clean when the save succeeded", async () => {
-    putWord(dirtyWord());
-    useWorkspace.getState().setDirty("w", true);
-    let open!: () => void;
-    fake.gate = new Promise<void>((r) => { open = r; });
-    const saving = docx.saveDocxSession(WKEY);
-    await later();
-    const moving = t.sendTabs(["w"], "doc-1");
-    await later();
-    expect(cmds()).toContain("docx_save");
-    expect(cmds()).not.toContain("transfer_put"); // waits for the save
-    expect(t.isMoving("w")).toBe(true);
-    open();
-    expect(await saving).toBe(true);
-    expect((await moving).ok).toBe(true);
-    // The save reloaded the file: the session is clean, so nothing is carried and the target reads the file.
     expect(sent().sessions).toEqual([]);
     expect(sent().dirty).toEqual([]);
+    expect(docx.useDocxStore.getState().sessions[WKEY]).toBeUndefined();
   });
 
   it("is refused while its session is still loading", async () => {
-    putWord(dirtyWord({ status: "loading" }));
+    putWord(wordSession({ status: "loading" }));
     const result = await t.sendTabs(["w"], "doc-1");
     expect(result.ok).toBe(false);
     expect(toasts()).toEqual(["Wait for Letter.docx to finish opening, then move it."]);
@@ -350,7 +292,7 @@ describe("a Word document with unsaved edits", () => {
   });
 
   it("stays here with its session untouched when the move fails", async () => {
-    const original = dirtyWord();
+    const original = wordSession();
     putWord(original);
     fake.onPut = confirm(false, "no");
     expect((await t.sendTabs(["w"], "doc-1")).ok).toBe(false);
@@ -360,13 +302,7 @@ describe("a Word document with unsaved edits", () => {
 });
 
 describe("exporting a session", () => {
-  it("throws while it is saving or loading, and gives null for a clean one", () => {
-    putWord(dirtyWord({ saving: true }));
-    expect(() => docx.exportDocxSession(WKEY)).toThrow("still saving");
-    putWord(dirtyWord({ status: "loading" }));
-    expect(() => docx.exportDocxSession(WKEY)).toThrow("still opening");
-    putWord(dirtyWord({ status: "clean" }));
-    expect(docx.exportDocxSession(WKEY)).toBeNull();
+  it("throws while a PDF is saving, and gives null for a clean one", () => {
     putPdf(dirtyPdf({ saving: true }));
     expect(() => pdf.exportPdfSession(PKEY)).toThrow("still saving");
     putPdf(dirtyPdf({ status: "clean" }));
@@ -375,8 +311,9 @@ describe("exporting a session", () => {
   });
 
   it("is accepted by the receiver when well formed, and refused when it is not", () => {
-    const good = { kind: "docx", session: { ref: WORD, session: {} } };
+    const good = { kind: "pdf", session: { ref: SCAN, session: {} } };
     expect(t.acceptSessions({ sessions: [good] }).sessions).toHaveLength(1);
+    expect(() => t.acceptSessions({ sessions: [{ kind: "docx", session: { ref: WORD, session: {} } }] })).toThrow("does not know");
     expect(() => t.acceptSessions({ sessions: [{ kind: "pdf", session: {} }] })).toThrow("does not know");
     expect(() => t.acceptSessions({ sessions: [{ kind: "pdf", session: { ref: SCAN } }] })).toThrow("does not know");
   });

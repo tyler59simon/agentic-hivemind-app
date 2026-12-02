@@ -1,5 +1,7 @@
 # NS-3D: `.hmdoc` embeds and drawing
 
+> **Removed (MD-1 stage F, 2026-12-02).** The `.hmdoc` page format was removed on 2026-12-02; the embeds now live in Markdown pages and `src/features/embeds/`. See [md-1-markdown-blocks.md](md-1-markdown-blocks.md). Where this document describes `.hmdoc` nodes, that part no longer applies.
+
 > **Retired (CON-18, 2026-11-24).** Living Memory notebooks, the ones that kept their pages inside the store, no longer exist in Hivemind or in Living Memory. Where this document describes them (`lm:<domain>:<notebook>` pages, `doc notebooks`, `doc read`, `doc write`, `doc tasks`, `doc query`, the Living Memory group of search), read it as history. What it says about folder notebooks still holds.
 
 Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) first. This phase adds typed live embeds, an Excalidraw block, freehand ink and OneNote-style free-positioned blocks to `.hmdoc` pages. No embed is ever an iframe.

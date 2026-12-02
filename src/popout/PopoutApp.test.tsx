@@ -77,12 +77,11 @@ const { bridgeGeneration } = await import("../lib/lm");
 const { connectedStore, keyOf, useDocuments } = await import("../documents/store");
 const { setUntitledText } = await import("../features/notes/untitled");
 const { useDocxStore, docxKey } = await import("../features/docx/store");
-/** A Word tab with unsaved edits: the sync takes the dot from the Word session. */
-const dirtyWord = (tabId: string, path: string) => {
+/** An open Word tab: its session is loaded and has no edits, because a Word document is only shown. */
+const openWord = (path: string) => {
   const ref = { notebook: "nb", path };
-  const session = { status: "dirty", saving: false, rev: 1, doc: { type: "doc", content: [] }, media: {}, newMedia: {}, stamp: { sha256: "s", size: 1, mtimeMs: 1 }, readOnly: null, warnings: [], hasHeadersFooters: false, version: 1, error: null, changedOnDisk: false } as never;
+  const session = { status: "clean", stamp: { sha256: "s", size: 1, mtimeMs: 1 }, readOnly: null, version: 1, error: null } as never;
   useDocxStore.setState({ sessions: { [docxKey(ref)]: session }, refs: { [docxKey(ref)]: ref } });
-  useWorkspace.getState().setDirty(tabId, true);
 };
 const { useConnection } = await import("../lib/connection");
 const { useOtherWindows } = await import("../lib/windows");
@@ -194,20 +193,20 @@ describe("a pop-out window", () => {
     expect(fake.destroyed).toBeGreaterThan(0);
   });
 
-  // Stage C: a Word or PDF tab with unsaved edits folds back with its session, and nothing asks first.
-  it("closing folds a Word tab with unsaved edits back with its session, and asks nothing", async () => {
+  // Stage C: a PDF tab with unsaved edits folds back with its session, and nothing asks first; a Word tab has no edits to carry.
+  it("closing folds a Word tab back with no session, and asks nothing", async () => {
     await mount();
-    await act(async () => { useWorkspace.getState().insertTabs([page("a", "Letter.docx"), page("b", "B.md")]); dirtyWord("a", "Letter.docx"); });
+    await act(async () => { useWorkspace.getState().insertTabs([page("a", "Letter.docx"), page("b", "B.md")]); openWord("Letter.docx"); });
     await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
     await settle();
     expect(document.body.textContent).not.toContain("Close with unsaved changes?");
     const put = fake.calls.find((c) => c.cmd === "transfer_put")!;
     expect(put.headers).toEqual({ to: "main" });
     const { unpack } = await import("../lib/transfer");
-    const move = unpack<{ tabs: { id: string }[]; sessions: { kind: string; session: { session: { status: string; doc: unknown } } }[]; dirty: string[] }>(put.args as Uint8Array);
+    const move = unpack<{ tabs: { id: string }[]; sessions: unknown[]; dirty: string[] }>(put.args as Uint8Array);
     expect(move.tabs.map((t) => t.id)).toEqual(["a", "b"]);
-    expect(move.dirty).toEqual(["a"]);
-    expect(move.sessions.map((x) => [x.kind, x.session.session.status, x.session.session.doc])).toEqual([["docx", "dirty", { type: "doc", content: [] }]]);
+    expect(move.dirty).toEqual([]);
+    expect(move.sessions ?? []).toEqual([]);
     // The source let the session go once the main window had the tab.
     expect(useDocxStore.getState().sessions).toEqual({});
     expect(fake.destroyed).toBeGreaterThan(0);
@@ -294,16 +293,16 @@ describe("a pop-out window", () => {
     expect(fake.destroyed).toBeGreaterThan(0);
   });
 
-  it("sends two Word tabs of one file back together, with one session", async () => {
+  it("sends two Word tabs of one file back together, with no session", async () => {
     await mount();
-    await act(async () => { useWorkspace.getState().insertTabs([page("n1", "Letter.docx"), page("n2", "Letter.docx"), page("b", "B.md"), { id: "w", kind: "new-note" }]); dirtyWord("n1", "Letter.docx"); });
+    await act(async () => { useWorkspace.getState().insertTabs([page("n1", "Letter.docx"), page("n2", "Letter.docx"), page("b", "B.md"), { id: "w", kind: "new-note" }]); openWord("Letter.docx"); });
     await act(async () => { await fake.closing!({ preventDefault: vi.fn() }); });
     await settle();
     const { unpack } = await import("../lib/transfer");
     const put = fake.calls.find((c) => c.cmd === "transfer_put")!;
     const move = unpack<{ tabs: { id: string }[]; sessions: { kind: string }[] }>(put.args as Uint8Array);
     expect(move.tabs.map((t) => t.id)).toEqual(["n1", "n2", "b", "w"]);
-    expect(move.sessions.map((x) => x.kind)).toEqual(["docx"]);
+    expect(move.sessions ?? []).toEqual([]);
     expect(fake.destroyed).toBeGreaterThan(0);
   });
 

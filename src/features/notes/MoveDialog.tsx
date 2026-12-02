@@ -4,12 +4,11 @@ import { dropTarget, nodeLabel as label, type Node } from "./tree";
 
 /** Move a page or section without dragging it (WCAG 2.5.7, DESK-6): into a section, or under a page as its subpage, as
  *  dropping it there would. Places it cannot go (itself, inside itself, where it already is) are left out, and two targets
- *  that lead to the same folder are offered once, by the one that owns it: a section, else the Markdown page (a rich page
- *  beside a Markdown page of the same name has no subpages, docs/notes-studio/phase-3c-hmdoc.md). */
+ *  that lead to the same folder are offered once, by the one that owns it: a section, else the Markdown page. */
 export function MoveDialog({ node, targets, onMove, onClose }: {
   node: Node; targets: Node[]; onMove: (target: Node | null) => void; onClose: () => void;
 }) {
-  const owner = (t: Node) => (t.kind === "dir" ? 0 : /\.hmdoc$/i.test(t.path) ? 2 : 1);
+  const owner = (t: Node) => (t.kind === "dir" ? 0 : 1);
   const seen = new Set<string>();
   const choices = [
     ...(dropTarget(node.path, null) ? [{ key: "", text: "Top of the notebook", target: null as Node | null }] : []),
@@ -17,7 +16,7 @@ export function MoveDialog({ node, targets, onMove, onClose }: {
       const to = dropTarget(node.path, t);
       if (!to || seen.has(to.toLowerCase())) return [];
       seen.add(to.toLowerCase());
-      return [{ key: t.path, text: t.kind === "page" ? `${t.path.replace(/\.(md|markdown|hmdoc)$/i, "")} (as a subpage)` : t.path, target: t as Node | null }];
+      return [{ key: t.path, text: t.kind === "page" ? `${t.path.replace(/\.(md|markdown)$/i, "")} (as a subpage)` : t.path, target: t as Node | null }];
     }).sort((a, b) => a.text.localeCompare(b.text)),
   ];
   const [picked, setPicked] = useState(choices[0]?.key);

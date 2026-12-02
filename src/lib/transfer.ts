@@ -19,7 +19,7 @@ import { setUntitledText, untitledText } from "../features/notes/untitled";
 import { toast } from "../ui/toast";
 import { paneAtPoint } from "../workspace/dropSpot";
 import { showTab, useWorkspace, type Tab } from "../workspace/store";
-import { adoptDocxSession, docxKey, exportDocxSession, releaseDocx, useDocxStore, waitDocxSave, type DocxMoved } from "../features/docx/store";
+import { docxKey, releaseDocx, useDocxStore } from "../features/docx/store";
 import { adoptPdfSession, exportPdfSession, pdfKey, releasePdf, showPdfPage, usePdfStore, waitPdfSave, type PdfMoved } from "../features/pdf/store";
 import { forgetDrafts, primeDraft, type FileDraft, type NoteDraft } from "./drafts";
 import { fileName, isDocx, isPdf } from "./notebooks";
@@ -128,18 +128,17 @@ export type Carried =
   | { kind: "note"; draft: NoteDraft; unwritten?: boolean }                         // a Memory note's draft
   | { kind: "new-note"; tab: string; draft: NoteDraft; unwritten?: boolean }        // a new note: title, text, domain, type, tags
   | { kind: "untitled"; tab: string; text: string }            // a text file that was never saved
-  | { kind: "docx"; session: DocxMoved }                       // a Word document with unsaved edits (Stage C)
   | { kind: "pdf"; session: PdfMoved };                        // a PDF with unsaved edits, undo history included (Stage C)
 
 /** What a move carries. `sessions` and `dirty` are optional, so a move of clean tabs has neither. `drop` is where a drag let go,
  *  in physical pixels from the top-left of the target's page: the target puts the tabs in the pane under it. A window that finds a newer
- *  `sessionsVersion` refuses the move. Stage C added the "docx" and "pdf" kinds without raising it: a window that does not know
- *  them refuses the entry (and its envelope version, 2, was new in Stage C too). */
+ *  `sessionsVersion` refuses the move. Stage C added the "pdf" kind without raising it: a window that does not know
+ *  it refuses the entry (and its envelope version, 2, was new in Stage C too). */
 export interface TabsMove { kind: "tabs"; tabs: Tab[]; sessions?: Carried[]; dirty?: string[]; sessionsVersion?: number; drop?: Point }
 export const SESSIONS_VERSION = 1;
 
 const KINDS: readonly string[] = ["note", "new-note", "file", "new-file", "compare", "find"];
-const SESSION_KINDS: readonly string[] = ["file", "note", "new-note", "untitled", "docx", "pdf"];
+const SESSION_KINDS: readonly string[] = ["file", "note", "new-note", "untitled", "pdf"];
 
 /** The unsaved state of a received move, or an error: only entries this version knows. */
 export function acceptSessions(move: unknown): { sessions: Carried[]; dirty: string[] } {
@@ -149,7 +148,7 @@ export function acceptSessions(move: unknown): { sessions: Carried[]; dirty: str
   const known = (x: Carried) => {
     if (!x || !SESSION_KINDS.includes(x.kind)) return false;
     if (x.kind === "untitled") return typeof x.tab === "string" && typeof x.text === "string";
-    if (x.kind === "docx" || x.kind === "pdf") return typeof x.session?.ref?.path === "string" && typeof x.session.ref.notebook === "string" && !!x.session.session;
+    if (x.kind === "pdf") return typeof x.session?.ref?.path === "string" && typeof x.session.ref.notebook === "string" && !!x.session.session;
     return typeof x.draft?.key === "string";
   };
   if (!Array.isArray(sessions) || !sessions.every(known)) throw new Error("The move holds unsaved edits this version does not know");
@@ -236,10 +235,7 @@ const pagesOf = (t: Tab) => (t.kind === "compare" && t.compare ? [t.compare.left
 
 /** The unsaved session of a Word or PDF file, or null when it has none (the other window reads the file). */
 function binaryCarried(file: NonNullable<Tab["file"]>): Carried | null {
-  if (isDocx(file.path)) {
-    const session = exportDocxSession(docxKey(file));
-    return session && { kind: "docx", session };
-  }
+  if (isDocx(file.path)) return null; // a Word document is never edited here, so the other window reads the file
   const session = exportPdfSession(pdfKey(file));
   return session && { kind: "pdf", session };
 }
@@ -301,7 +297,7 @@ async function settleSaves(tabs: Tab[]) {
   const run = (t: Tab) => {
     if (t.kind === "new-note") return captureRun(t.id);
     if (t.kind === "note" && t.ref && store !== undefined) return noteSaveRun(store, t.ref);
-    if (isBinaryTab(t)) return (isDocx(t.file!.path) ? waitDocxSave : waitPdfSave)(docxKey(t.file!));
+    if (isBinaryTab(t)) return (isDocx(t.file!.path) ? undefined : waitPdfSave(docxKey(t.file!)));
     return undefined;
   };
   const runs = tabs.map(run).filter((r): r is Promise<void> => !!r);
@@ -323,7 +319,7 @@ export const TRANSFER_CAP = 256 * 1024 * 1024;
 
 /** The refusal for a move that carries Word or PDF edits and does not fit the stash, or null when it carries none. */
 function tooLargeToMove(sessions: Carried[]): string | null {
-  const names = sessions.flatMap((x) => (x.kind === "docx" || x.kind === "pdf" ? [fileName(x.session.ref.path)] : []));
+  const names = sessions.flatMap((x) => (x.kind === "pdf" ? [fileName(x.session.ref.path)] : []));
   return names.length ? `Save ${names.join(", ")} first: it is too large to move unsaved.` : null;
 }
 
@@ -436,7 +432,7 @@ async function takeMove(id: string): Promise<void> {
   forgetDrafts((await Promise.all(tabs.map(draftKeysOfTab))).flat());
   // The moved state goes in before the tabs, so each opens from it: drafts replace what the cache held, untitled text is set.
   for (const x of sessions) {
-    if (x.kind === "docx" || x.kind === "pdf") continue;
+    if (x.kind === "pdf") continue;
     if (x.kind === "untitled") { setUntitledText(x.tab, x.text); continue; }
     primeDraft(x.draft);
     if (x.kind === "note" && x.draft.ref) markArrived(x.draft.store ?? currentStore() ?? "", x.draft.ref);
@@ -452,8 +448,7 @@ async function takeMove(id: string): Promise<void> {
   // A Word or PDF session goes in right after its tab and before anything awaits: the document sync lets go of a session no
   // tab shows, and a tab that opens finds the session and does not read the file.
   for (const x of sessions) {
-    if (x.kind === "docx") adoptDocxSession(x.session);
-    else if (x.kind === "pdf") adoptPdfSession(x.session);
+    if (x.kind === "pdf") adoptPdfSession(x.session);
   }
   const here = useWorkspace.getState();
   for (const tab of tabs) if (dirty.includes(tab.id)) here.setDirty(tab.id, true);

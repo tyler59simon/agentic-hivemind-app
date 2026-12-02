@@ -15,7 +15,7 @@ const e = (path: string): Entry => ({ path, kind: path.includes(".") ? "page" : 
 const all = (nodes: Node[]): Node[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 
 describe("Move to", () => {
-  it.each([["Plan.hmdoc", "Plan.md"], ["Plan.md", "Plan.hmdoc"]])("names the Markdown page for the folder it shares with a rich page (%s first)", async (...order) => {
+  it.each([["Plan.md", "Plan"], ["Plan", "Plan.md"]])("names the Markdown page for the folder it shares with a section of the same name (%s first)", async (...order) => {
     const nodes = all(buildTree([...order, "Inbox.md"].map(e)));
     const inbox = nodes.find((n) => n.path === "Inbox.md")!;
     const el = document.createElement("div");

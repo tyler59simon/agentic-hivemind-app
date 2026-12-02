@@ -6,7 +6,7 @@ import { useCallback, type ReactNode } from "react";
 import { keyOf, edit, useDocuments } from "../../documents/store";
 import type { FileRef } from "../../documents/keys";
 import { classify } from "../../lib/errors";
-import { isPdf, isRichDoc } from "../../lib/notebooks";
+import { isPdf } from "../../lib/notebooks";
 import { useApp } from "../../store";
 import { Confirm, Modal } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
@@ -37,7 +37,7 @@ function openLinked(ref: FileRef, target: string, split: boolean) {
  *  page part. Done only when the page is open for editing and the explicit form really reaches the chosen page. */
 function writeExplicit(from: FileRef, target: string, choice: Choice, env: PageEnv, own: string[]) {
   const doc = useDocuments.getState().docs[keyOf(from)];
-  if (!doc || isRichDoc(from.path) || !(doc.status === "clean" || doc.status === "dirty")) return;
+  if (!doc || !(doc.status === "clean" || doc.status === "dirty")) return;
   const check: Linked = resolveLink(choice.explicit, from, env, own);
   const reaches = "ref" in choice.open ? "ref" in check && samePage(check.ref, choice.open.ref) : "note" in check && check.note.ref === choice.open.note.ref;
   if (!reaches) return;

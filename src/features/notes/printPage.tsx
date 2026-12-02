@@ -36,12 +36,11 @@ export const usePrintIntent = create<{ tabId: string | null; kind: ExportKind; r
   clear: () => set({ tabId: null }),
 }));
 
-/** One page to export, as the tab had it when the export started. `text` is the page's Markdown (for a `.hmdoc` page,
- *  its export to Markdown) and `notes` what that conversion could not keep, which the export's report starts with. */
+/** One page to export, as the tab had it when the export started. `text` is the page's Markdown. */
 export interface PrintJob {
   kind: ExportKind; notebook: string;
   text: string; tabId: string; path: string; onLink: Follow;
-  pictures?: Pictures; embed?: (target: string) => Promise<EmbedPage | null>; notes?: string[];
+  pictures?: Pictures; embed?: (target: string) => Promise<EmbedPage | null>;
 }
 
 let jobs = 0;
@@ -127,7 +126,7 @@ export function whenRendered(root: ParentNode, limit = DRAW_LIMIT): Promise<void
 }
 
 /** The file name the save dialog suggests: the page's name with `ext`. */
-export const exportName = (path: string, ext: string) => `${(path.split(/[\\/]/).pop() ?? "Page").replace(/\.(md|markdown|hmdoc)$/i, "")}.${ext}`;
+export const exportName = (path: string, ext: string) => `${(path.split(/[\\/]/).pop() ?? "Page").replace(/\.(md|markdown)$/i, "")}.${ext}`;
 export const pdfName = (path: string) => exportName(path, "pdf");
 
 /** Make the file from the drawn page `root`, save it, and say what it could not carry over. `saved` is null when the
@@ -146,7 +145,7 @@ async function exportDrawn(root: HTMLElement, job: PrintJob): Promise<{ saved: F
     : await buildDocx({ text: job.text, title, folder: job.pictures?.folder ?? "", files: job.pictures?.files ?? [], drawn: root },
       { image, decode: decodePicture, snapshot: snapshotSvg });
   const saved = await saveBytesAs(built.bytes, exportName(job.path, job.kind));
-  return { saved, report: [...(job.notes ?? []), ...built.report] };
+  return { saved, report: built.report };
 }
 
 /** Draw the page for print, export it once it has drawn, then call `onDone`. */

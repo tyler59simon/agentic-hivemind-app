@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, ChevronDown, ChevronRight, Ellipsis, File, FileText, Folder, FolderPlus, GitBranch, Image as ImageIcon, Inbox, LayoutPanelTop, Plus, Workflow } from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronRight, Ellipsis, File, FileText, Folder, FolderPlus, GitBranch, Image as ImageIcon, Inbox, Plus, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { clean, sameBookmark, useTreeReveal, type Bookmark } from "../../lib/bookmarks";
 import { useLevelsEnabled } from "../../lib/connection";
@@ -7,17 +7,16 @@ import { classify } from "../../lib/errors";
 import { fileManager } from "../../lib/platform";
 import { treeQuery } from "../../documents/io";
 import type { Visibility } from "../../lib/lm";
-import { isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, metaQuery, revealFile, type Notebook } from "../../lib/notebooks";
+import { isCanvas, isDocx, isDrawio, isMermaid, isPdf, isSvg, metaQuery, revealFile, type Notebook } from "../../lib/notebooks";
 import { Menu } from "../../ui/Menu";
 import { toast } from "../../ui/toast";
 import { activeTab, useWorkspace } from "../../workspace/store";
 import { dropOnBoard } from "../canvas/treeDrop";
-import { convertToRich, movePath, newBase, newCanvas, newDocx, newDrawio, newMermaid, newPage, newPdf, newRichPage, newSection, newSvg, openPage, renamed, trashPath } from "./actions";
+import { movePath, newBase, newCanvas, newDrawio, newMermaid, newPage, newPdf, newSection, newSvg, openPage, renamed, trashPath } from "./actions";
 import { toggleBookmark } from "./bookmarkActions";
 import { openToday } from "./dailyActions";
 import { useTemplateIntent } from "./DailyViews";
 import { useImportIntent } from "../import/ImportDialog";
-import { runExport } from "./richActions";
 import { ancestors, buildTree, dropTarget, loadOpen, nodeLabel, revealPath, saveOpen, treeMove, visibleRows, type Node } from "./tree";
 import { MoveDialog } from "./MoveDialog";
 import { ContextMenu } from "../../ui/ContextMenu";
@@ -27,7 +26,7 @@ import { REACH_TEXT, stricter } from "./reach";
 import { openFindInFiles } from "../search/FindInFiles";
 
 const low = (s: string) => s.toLowerCase();
-const PAGE = /\.(md|markdown|hmdoc)$/i;
+const PAGE = /\.(md|markdown)$/i;
 /** Files Windows has a real viewer for: they still open in it. Any other file that is not text opens in a tab (the hex view). */
 const SYSTEM_VIEWED = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;
 const label = nodeLabel;
@@ -175,17 +174,9 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
   };
   /** The folder new pages go into from a row: a section itself, or a page's subpage folder. */
   const folderFor = (node: Node | null) => (!node ? "" : node.kind === "dir" ? node.path : node.kind === "page" ? node.path.replace(PAGE, "") : node.path.split("/").slice(0, -1).join("/"));
-  /** A rich page beside a Markdown page of the same name: the folder they share holds the Markdown page's subpages, so the
-   *  rich page has no subpage commands (R1-15). */
-  const sharesFolder = (node: Node) => node.kind === "page" && isRichDoc(node.path)
-    && [".md", ".markdown"].some((ext) => byPath.get(low(node.path.replace(PAGE, "") + ext))?.kind === "page");
   const create = (node: Node | null) => {
     const folder = folderFor(node);
     newPage(client, notebook.id, folder).then(() => { if (node) toggle(node.path, true); }, fail);
-  };
-  const createRich = (node: Node | null) => {
-    const folder = folderFor(node);
-    newRichPage(client, notebook.id, folder).then(() => { if (node) toggle(node.path, true); }, fail);
   };
   const createCanvas = (node: Node | null) => {
     const folder = folderFor(node);
@@ -206,10 +197,6 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
   const createDrawio = (node: Node | null) => {
     const folder = folderFor(node);
     newDrawio(client, notebook.id, folder).then(() => { if (node) toggle(node.path, true); }, fail);
-  };
-  const createDocx = (node: Node | null) => {
-    const folder = folderFor(node);
-    newDocx(client, notebook.id, folder).then(() => { if (node) toggle(node.path, true); }, fail);
   };
   const createPdf = (node: Node | null) => {
     const folder = folderFor(node);
@@ -272,13 +259,11 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
           {(close) => (
             <>
               <li><button role="menuitem" onClick={() => { close(); useTemplateIntent.getState().open(notebook.id); }}>New page from template…</button></li>
-              {<li><button role="menuitem" onClick={() => { close(); createRich(null); }}>New rich page</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createCanvas(null); }}>New canvas</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createBase(null); }}>New base</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createMermaid(null); }}>New Mermaid diagram</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createDrawio(null); }}>New Draw.io diagram</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createSvg(null); }}>New SVG</button></li>}
-              {<li><button role="menuitem" onClick={() => { close(); createDocx(null); }}>New Word document</button></li>}
               {<li><button role="menuitem" onClick={() => { close(); createPdf(null); }}>New PDF document</button></li>}
               <li><button role="menuitem" onClick={() => { close(); useImportIntent.getState().open(notebook.id); }}>Import from OneNote…</button></li>
               <li><button role="menuitem" onClick={() => { close(); onSettings(); }}>Notebook settings…</button></li>
@@ -300,8 +285,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
           {tree.error && <p className="error pad">{classify(tree.error).message}</p>}
           {tree.data && !rows.length && !naming && <p className="muted pad">No pages yet. <button className="link" onClick={() => create(null)}>Create one</button></p>}
           {rows.map(({ node, depth, open: isOpen, posinset, setsize }, at) => {
-            // A rich page has its own icon, so it is told from the Markdown page of the same name (UI-2).
-            const Icon = node.kind === "dir" ? Folder : node.kind === "page" ? (isRichDoc(node.path) ? LayoutPanelTop : FileText) : isCanvas(node.path) || isDrawio(node.path) ? Workflow : isMermaid(node.path) ? GitBranch : isSvg(node.path) ? ImageIcon : isDocx(node.path) || isPdf(node.path) ? FileText : File;
+            const Icon = node.kind === "dir" ? Folder : node.kind === "page" ? FileText : isCanvas(node.path) || isDrawio(node.path) ? Workflow : isMermaid(node.path) ? GitBranch : isSvg(node.path) ? ImageIcon : isDocx(node.path) || isPdf(node.path) ? FileText : File;
             const branch = node.kind === "dir" || node.children.length > 0;
             const target = drag && drag.over && low(drag.over) === low(node.path) && dropTarget(drag.path, node);
             return (
@@ -349,17 +333,13 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
             return (
               <>
                 {n.kind !== "dir" && item("Open beside", () => openPage({ notebook: notebook.id, path: n.path }, { split: true }))}
-                {n.kind !== "other" && !sharesFolder(n) && item(n.kind === "dir" ? "New page here" : "New subpage", () => create(n))}
-                {n.kind !== "other" && !sharesFolder(n) && item(n.kind === "dir" ? "New rich page here" : "New rich subpage", () => createRich(n))}
+                {n.kind !== "other" && item(n.kind === "dir" ? "New page here" : "New subpage", () => create(n))}
                 {n.kind === "dir" && item("New canvas here", () => createCanvas(n))}
                 {n.kind === "dir" && item("New base here", () => createBase(n))}
                 {n.kind === "dir" && item("New Mermaid diagram here", () => createMermaid(n))}
                 {n.kind === "dir" && item("New Draw.io diagram here", () => createDrawio(n))}
                 {n.kind === "dir" && item("New SVG here", () => createSvg(n))}
-                {n.kind === "dir" && item("New Word document here", () => createDocx(n))}
                 {n.kind === "dir" && item("New page from template…", () => useTemplateIntent.getState().open(notebook.id, folderFor(n)))}
-                {n.kind === "page" && isMarkdown(n.path) && item("Convert to rich page", () => convertToRich(client, { notebook: notebook.id, path: n.path }).catch(fail))}
-                {n.kind === "page" && isRichDoc(n.path) && item("Export to Markdown…", () => runExport(client, { notebook: notebook.id, path: n.path }, setDialog))}
                 {n.kind === "dir" && item("Import from OneNote here…", () => useImportIntent.getState().open(notebook.id, n.path))}
                 {n.kind === "dir" && item("New section here", () => { toggle(n.path, true); setNaming({ folder: n.path, value: "" }); })}
                 {n.kind === "dir" && item("Find in files…", () => openFindInFiles({ notebook: notebook.id, sub: n.path }))}

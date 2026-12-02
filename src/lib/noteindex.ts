@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 export const MARK_OPEN = "\u0001";
 export const MARK_CLOSE = "\u0002";
 
-export type PageKind = "md" | "hmdoc" | "canvas" | "txt";
+export type PageKind = "md" | "canvas" | "txt";
 
 export interface IndexHit {
   notebook: string; path: string; kind: PageKind; title: string; titleMarked: string; mtimeMs: number; snippet: string;

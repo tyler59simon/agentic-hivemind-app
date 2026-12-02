@@ -3,7 +3,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { movedPath } from "./keys";
 import { isDocx, isPdf, type FilesChanged } from "../lib/notebooks";
-import { docxKey, isDocxDirty, refreshDocxOnDisk, releaseDocx, retargetDocx, useDocxStore } from "../features/docx/store";
+import { docxKey, refreshDocxOnDisk, releaseDocx, retargetDocx, useDocxStore } from "../features/docx/store";
 import { isPdfDirty, pdfKey, refreshPdfOnDisk, releasePdf, retargetPdf, usePdfStore } from "../features/pdf/store";
 import { docZoomMoved } from "../lib/docZoom";
 import { docKeysOfTab, windowDocsSet } from "../lib/windows";
@@ -25,7 +25,6 @@ function apply() {
   const { docs, refs, held } = useDocuments.getState();
   const isHeldRef = (ref: { notebook: string; path: string } | undefined) =>
     !!ref && held.some((h) => h.notebook === ref.notebook && movedPath(ref.path, h.from, h.from) !== null);
-  const docxSessions = useDocxStore.getState().sessions;
   const pdfSessions = usePdfStore.getState().sessions;
   const { sessions } = useNoteSessions.getState();
   const store = currentStore();
@@ -57,8 +56,7 @@ function apply() {
       if (isDocx(tab.file.path)) {
         const key = docxKey(tab.file);
         shownDocx.add(key);
-        const dirty = isDocxDirty(docxSessions[key]);
-        if (!!ws.dirty[tab.id] !== dirty) ws.setDirty(tab.id, dirty);
+        if (ws.dirty[tab.id]) ws.setDirty(tab.id, false); // a Word document is shown, never edited
         continue;
       }
       if (isPdf(tab.file.path)) {

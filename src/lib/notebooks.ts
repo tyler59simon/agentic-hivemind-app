@@ -99,8 +99,6 @@ export function fromFolder(path: string, folder: string): string | null {
   }
   return parts.join("/");
 }
-/** A rich page (NS-3C): a JSON file of folder notebooks, edited in its own editor with no modes. */
-export const isRichDoc = (path: string) => /\.hmdoc$/i.test(path);
 /** A canvas board (NS-7C): a JSON Canvas file, drawn as a board with its own editor and shown as source on request. */
 export const isCanvas = (path: string) => /\.canvas$/i.test(path);
 /** A Base (DOCOS-1H E): an Obsidian Bases YAML file, drawn as a table or cards over the notebook's pages. */
@@ -111,12 +109,12 @@ export const isSvg = (path: string) => /\.svg$/i.test(path);
 export const isMermaid = (path: string) => /\.(mmd|mermaid)$/i.test(path);
 /** A Draw.io diagram file: native offline multi-page XML canvas editor. */
 export const isDrawio = (path: string) => /\.(drawio|dio)$/i.test(path);
-/** A Word OpenXML document: Layout Preview + Tiptap editor with surgical OOXML save. */
+/** A Word OpenXML document: shown read-only as a layout preview. */
 export const isDocx = (path: string) => /\.docx$/i.test(path);
 /** A PDF document: multi-page viewer and offline annotation/page/form editor. */
 export const isPdf = (path: string) => /\.pdf$/i.test(path);
-/** A page's title: its file name without the Markdown or rich page extension. */
-export const pageTitle = (path: string) => fileName(path).replace(/\.(md|markdown|hmdoc)$/i, "");
+/** A page's title: its file name without the Markdown extension. */
+export const pageTitle = (path: string) => fileName(path).replace(/\.(md|markdown)$/i, "");
 
 /** A path from the root of the page's own notebook (NS-3D), checked as the file commands check one: forward slashes, no
  *  empty part, `.` or `..`, no hidden part (so `.git` and `.hivemind` stay out of reach), no character Windows refuses. A

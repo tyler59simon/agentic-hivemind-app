@@ -103,7 +103,7 @@ function FileBody({ node }: { node: CanvasNode }) {
   return (
     <div className="canvas-file">
       <span className="canvas-kind muted">{kind}</span>
-      <strong className="canvas-title">{baseName(path).replace(/\.(md|markdown|hmdoc)$/i, "")}</strong>
+      <strong className="canvas-title">{baseName(path).replace(/\.(md|markdown)$/i, "")}</strong>
       <span className="muted small canvas-path">{path}{node.subpath ? ` ${node.subpath}` : ""}</span>
       {(gone || failed) && <span className="rich-missing small">{isPicture(path) && !gone ? "Picture not found" : "Not found in this notebook"}</span>}
     </div>

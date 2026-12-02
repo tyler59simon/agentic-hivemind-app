@@ -22,7 +22,7 @@ describe("forced colours: chosen and active states", () => {
   const SELECTED = [
     '[role="tab"][aria-selected="true"]', ".tree-row.on", ".wiki-tree-row.on", ".nav-item.on", ".note-tab-pill.on", ".chip.on", ".icon-button.on", ".icon-button.active",
     ".segmented .on", ".pill-tabs .on", ".folder-pick.on", ".tree-item.on", ".tag-row.on", ".palette li button.on", ".search-group li button.on",
-    ".history-list button.on", ".session-item.on", ".review-item.on", ".item-row.on", ".link-row.on", ".rich-slash button.active", ".drawio-page-tab.on",
+    ".history-list button.on", ".session-item.on", ".review-item.on", ".item-row.on", ".link-row.on", ".drawio-page-tab.on",
     ".docx-preview-bar button.on", ".pdf-toolbar button.on", ".panzoom-tools button.on", ".pdf-thumb-row.on", ".bigfile-row.selected", ".calendar-day.shown",
     ".mini-node.on", 'button[aria-pressed="true"]', '[aria-current="true"]',
   ];
@@ -71,9 +71,6 @@ describe("forced colours: focus", () => {
   const OTHER_WAY: Record<string, string> = {
     ".modal:focus": "the dialog box takes the focus as a container when it opens, and its first control is focused next",
     ".hm-lightbox": "a full-window overlay that takes the focus as a container",
-    ".rich-doc": "an editing surface: the caret shows where the focus is",
-    ".docx-rich-body": "an editing surface: the caret shows where the focus is",
-    ".rich-raw-code .cm-editor.cm-focused": "an editor inside a bordered block: the caret shows where the focus is",
     ".pdf-note-box textarea": "a text box inside a bordered annotation: the caret shows where the focus is",
     ".pdf-text-box textarea": "a text box inside a bordered annotation: the caret shows where the focus is",
     ".pdf-whiteout-box textarea": "a text box inside a bordered annotation: the caret shows where the focus is",

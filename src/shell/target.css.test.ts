@@ -46,11 +46,6 @@ const TARGETS: [string, "xy" | "x" | "y"][] = [
   [".canvas-swatch", "xy"], // canvas, Draw.io, PDF and Word colour swatches
   [".status-menu .menu-button", "y"], // the encoding, line ending, indentation and language buttons of the status line: 19.2 px high
   [".pdf-ann-del", "xy"],
-  [".hm-toggle-caret", "xy"],
-  [".hm-frame-remove", "xy"],
-  [".hm-frame-handle", "y"], // the move strip of a free-form frame: 19.2 px high
-  [".hm-frame-corner", "xy"],
-  [".rich-grip", "xy"],
   [".md-editor .cm-rich-resize", "xy"],
   [".canvas-handle", "xy"], // card and Draw.io connection handles (24 screen px at any zoom)
   [".canvas-corner", "xy"], // card and Draw.io resize handles
@@ -81,11 +76,6 @@ describe("target size, WCAG 2.5.8 (DESK-A11Y A4)", () => {
       if (parent === ".diagram-editor") expect(overflow, "the divider is in the middle of its parent").toBe("hidden");
       else expect(overflow, `${parent} does not clip`).not.toBe("hidden");
     }
-  });
-
-  it("keeps a hit box above the other listed controls it overlaps: the frame's remove button is positioned after the strip's box", () => {
-    expect(declsOf(".hm-frame-remove").get("position")).toBe("relative");
-    expect(declsOf(".hm-frame-handle").get("position")).toBe("relative");
   });
 
   it("draws the source and preview divider above the preview, so the preview does not cover the right half of its hit box", () => {

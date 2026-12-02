@@ -112,7 +112,7 @@ describe("white document paper", () => {
   const paper = tokens("[data-paper]");
   const light_ = tokens(':root[data-theme="emerald-light"]');
 
-  it("sets the same tokens, with the same values, as Emerald Light, including the rich page palette", () => {
+  it("sets the same tokens, with the same values, as Emerald Light, including the --pal-* palette", () => {
     expect(paper.size).toBeGreaterThan(100);
     expect([...paper.keys()].sort()).toEqual([...light_.keys()].sort());
     expect(paper).toEqual(light_);

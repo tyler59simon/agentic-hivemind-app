@@ -1,7 +1,6 @@
-//! Native offline `.docx` (OOXML) reader, surgical writer, and Tauri commands.
+//! Native offline `.docx` (OOXML) reader for the read-only preview, and its Tauri commands. Word documents are not written.
 pub mod commands;
 pub mod read;
-pub mod write;
 
 use crate::files::Stamp;
 use serde::{Deserialize, Serialize};
@@ -26,13 +25,6 @@ pub struct DocxMedia {
     pub id: String,
     pub mime: String,
     pub data_url: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct NewDocxMedia {
-    pub mime: String,
-    pub base64: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -111,105 +103,54 @@ pub fn mime_for_ext(path: &str) -> &'static str {
     }
 }
 
-pub fn ext_for_mime(mime: &str) -> &'static str {
-    match mime.to_ascii_lowercase().as_str() {
-        "image/png" => "png",
-        "image/jpeg" | "image/jpg" => "jpeg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/bmp" => "bmp",
-        "image/svg+xml" => "svg",
-        _ => "png",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
+    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+
+    /// A `.docx` archive with `body` as the content of `word/document.xml` and the extra parts in `parts`.
+    fn docx_with(body: &str, parts: &[(&str, &str)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            let document = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {NS}><w:body>{body}</w:body></w:document>"#);
+            z.start_file("word/document.xml", opts).unwrap();
+            z.write_all(document.as_bytes()).unwrap();
+            for (name, content) in parts {
+                z.start_file(*name, opts).unwrap();
+                z.write_all(content.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        buf
+    }
+
     #[test]
-    fn blank_docx_creates_and_reads_cleanly() {
-        let bytes = write::blank_docx().unwrap();
+    fn a_plain_document_reads_cleanly() {
+        let bytes = docx_with(r#"<w:p><w:r><w:t>Hello</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#, &[]);
         let parsed = read::read_docx_bytes(&bytes).unwrap();
         assert_eq!(parsed.doc["type"], "doc");
+        assert_eq!(parsed.doc["content"][0]["content"][0]["text"], "Hello");
         assert!(parsed.warnings.is_empty());
         assert!(!parsed.has_headers_footers);
     }
 
     #[test]
-    fn surgical_patch_preserves_headers_styles_theme_sectpr_and_raw_blocks() {
-        // Build a .docx containing a custom header, custom theme, custom styles, a raw SDT block, and a paragraph.
-        let base = write::blank_docx().unwrap();
-        let mut out_buf = Vec::new();
-        {
-            let mut src = ZipArchive::new(Cursor::new(&base)).unwrap();
-            let mut dst = zip::ZipWriter::new(Cursor::new(&mut out_buf));
-            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-            for i in 0..src.len() {
-                let mut f = src.by_index(i).unwrap();
-                let name = f.name().to_string();
-                let mut data = Vec::new();
-                f.read_to_end(&mut data).unwrap();
-                if name == "word/document.xml" {
-                    let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <w:body>
-    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Original Heading</w:t></w:r></w:p>
+    fn a_document_with_headers_comments_and_content_controls_reads_and_says_so() {
+        let body = r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Original Heading</w:t></w:r></w:p>
     <w:sdt><w:sdtPr><w:alias w:val="CustomControl"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Keep SDT</w:t></w:r></w:p></w:sdtContent></w:sdt>
-    <w:sectPr><w:headerReference w:type="default" r:id="rId99"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
-  </w:body>
-</w:document>"#;
-                    dst.start_file(&name, opts).unwrap();
-                    dst.write_all(xml.as_bytes()).unwrap();
-                } else {
-                    dst.start_file(&name, opts).unwrap();
-                    dst.write_all(&data).unwrap();
-                }
-            }
-            dst.start_file("word/header1.xml", opts).unwrap();
-            dst.write_all(b"<w:hdr>COMPANY HEADER</w:hdr>").unwrap();
-            dst.start_file("word/theme/theme1.xml", opts).unwrap();
-            dst.write_all(b"<a:theme>CUSTOM THEME</a:theme>").unwrap();
-            dst.start_file("word/comments.xml", opts).unwrap();
-            dst.write_all(b"<w:comments><w:comment w:id=\"0\"/></w:comments>").unwrap();
-            dst.finish().unwrap();
-        }
-
-        let loaded = read::read_docx_bytes(&out_buf).unwrap();
+    <w:sectPr><w:headerReference w:type="default" r:id="rId99"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#;
+        let bytes = docx_with(body, &[("word/header1.xml", "<w:hdr>COMPANY HEADER</w:hdr>"), ("word/comments.xml", "<w:comments><w:comment w:id=\"0\"/></w:comments>")]);
+        let loaded = read::read_docx_bytes(&bytes).unwrap();
         assert!(loaded.has_headers_footers);
         assert!(loaded.warnings.iter().any(|w| w.kind == "comments"));
         let content = loaded.doc["content"].as_array().unwrap();
         assert_eq!(content[0]["type"], "heading");
         assert_eq!(content[1]["type"], "docxRawBlock");
-
-        // Edit the heading text, add a bold paragraph + table + list, keep the raw block intact, and surgically patch.
-        let mut edited = loaded.doc.clone();
-        edited["content"][0]["content"][0]["text"] = serde_json::json!("Updated Heading");
-        edited["content"].as_array_mut().unwrap().push(serde_json::json!({
-            "type": "paragraph",
-            "attrs": { "textAlign": "center" },
-            "content": [{ "type": "text", "text": "Hello", "marks": [{ "type": "bold" }, { "type": "docxTextColor", "attrs": { "color": "#1a73e8" } }] }]
-        }));
-        let patched = write::patch_docx(&out_buf, &edited, &HashMap::new()).unwrap();
-
-        // Verify untouched archive parts survived byte-for-byte
-        let mut verify_zip = open_zip_safe(&patched).unwrap();
-        let mut budget = MAX_TOTAL_EXPANDED;
-        assert_eq!(read_entry_capped(&mut verify_zip, "word/header1.xml", &mut budget).unwrap().unwrap(), b"<w:hdr>COMPANY HEADER</w:hdr>");
-        assert_eq!(read_entry_capped(&mut verify_zip, "word/theme/theme1.xml", &mut budget).unwrap().unwrap(), b"<a:theme>CUSTOM THEME</a:theme>");
-        let doc_xml = String::from_utf8(read_entry_capped(&mut verify_zip, "word/document.xml", &mut budget).unwrap().unwrap()).unwrap();
-        assert!(doc_xml.contains("rId99"), "headerReference in sectPr must survive");
-        assert!(doc_xml.contains("CustomControl"), "raw SDT block must survive");
-        assert!(doc_xml.contains("Updated Heading"));
-        assert!(doc_xml.contains("1a73e8"));
-
-        // Re-read patched docx cleanly
-        let reread = read::read_docx_bytes(&patched).unwrap();
-        assert_eq!(reread.doc["content"][0]["content"][0]["text"], "Updated Heading");
-        assert_eq!(reread.doc["content"][1]["type"], "docxRawBlock");
-        assert_eq!(reread.doc["content"][2]["attrs"]["textAlign"], "center");
     }
 
     #[test]
@@ -225,83 +166,23 @@ mod tests {
     }
 
     #[test]
-    fn xml_refs_section_breaks_and_custom_numbering_survive_patch() {
-        let base = write::blank_docx().unwrap();
-        let mut custom = Vec::new();
-        {
-            let mut src = ZipArchive::new(Cursor::new(&base)).unwrap();
-            let mut dst = zip::ZipWriter::new(Cursor::new(&mut custom));
-            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-            for i in 0..src.len() {
-                let mut f = src.by_index(i).unwrap();
-                let name = f.name().to_string();
-                let mut data = Vec::new();
-                f.read_to_end(&mut data).unwrap();
-                if name == "word/document.xml" {
-                    let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <w:body>
-    <w:p><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr></w:pPr><w:r><w:t>R&amp;D &lt;2026&gt; &#x20AC;100</w:t></w:r></w:p>
+    fn xml_references_section_breaks_and_custom_numbering_are_read() {
+        let body = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr></w:pPr><w:r><w:t>R&amp;D &lt;2026&gt; &#x20AC;100</w:t></w:r></w:p>
     <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>Bullet A</w:t></w:r></w:p>
-    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
-  </w:body>
-</w:document>"#;
-                    dst.start_file(&name, opts).unwrap();
-                    dst.write_all(xml.as_bytes()).unwrap();
-                } else if name == "word/numbering.xml" {
-                    // Intentionally assign numId="1" to decimal and numId="7" to bullet (opposite of defaults).
-                    let num_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#;
+        let numbering = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:abstractNum w:abstractNumId="10"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
   <w:abstractNum w:abstractNumId="20"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum>
   <w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>
   <w:num w:numId="7"><w:abstractNumId w:val="20"/></w:num>
 </w:numbering>"#;
-                    dst.start_file(&name, opts).unwrap();
-                    dst.write_all(num_xml.as_bytes()).unwrap();
-                } else {
-                    dst.start_file(&name, opts).unwrap();
-                    dst.write_all(&data).unwrap();
-                }
-            }
-            dst.finish().unwrap();
-        }
-
-        let loaded = read::read_docx_bytes(&custom).unwrap();
+        let bytes = docx_with(body, &[("word/numbering.xml", numbering)]);
+        let loaded = read::read_docx_bytes(&bytes).unwrap();
         let blocks = loaded.doc["content"].as_array().unwrap();
         assert_eq!(blocks[0]["content"][0]["text"], "R&D <2026> €100");
         assert!(blocks[0]["attrs"]["sectPrXml"].as_str().unwrap().contains("landscape"));
         assert_eq!(blocks[1]["type"], "bulletList");
         assert_eq!(blocks[1]["attrs"]["listNumId"], "7");
-
-        // Add a brand-new ordered list without listNumId and patch back.
-        let mut edited = loaded.doc.clone();
-        edited["content"].as_array_mut().unwrap().push(serde_json::json!({
-            "type": "orderedList",
-            "content": [{ "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Step 1" }] }] }]
-        }));
-
-        let patched = write::patch_docx(&custom, &edited, &HashMap::new()).unwrap();
-        let reread = read::read_docx_bytes(&patched).unwrap();
-        let rb = reread.doc["content"].as_array().unwrap();
-        assert_eq!(rb[0]["content"][0]["text"], "R&D <2026> €100");
-        assert!(rb[0]["attrs"]["sectPrXml"].as_str().unwrap().contains("landscape"));
-        assert_eq!(rb[1]["type"], "bulletList");
-        assert_eq!(rb[1]["attrs"]["listNumId"], "7");
-        assert_eq!(rb[2]["type"], "orderedList");
-        assert_eq!(rb[2]["attrs"]["listNumId"], "1");
-    }
-
-    #[test]
-    fn patch_rejects_oversized_media_before_writing() {
-        let base = write::blank_docx().unwrap();
-        let parsed = read::read_docx_bytes(&base).unwrap();
-        let mut media = HashMap::new();
-        // >32 MB single entry
-        let huge = vec![0u8; (MAX_SINGLE_ENTRY as usize) + 16];
-        use base64::{engine::general_purpose::STANDARD as B64, Engine};
-        media.insert("new-media-1".into(), NewDocxMedia { mime: "image/png".into(), base64: B64.encode(&huge) });
-        let err = write::patch_docx(&base, &parsed.doc, &media).unwrap_err();
-        assert!(err.contains("32 MB"));
     }
 }

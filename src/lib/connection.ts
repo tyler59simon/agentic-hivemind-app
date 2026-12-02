@@ -54,8 +54,8 @@ export const useFolderProposalsEnabled = () => useConnection(folderProposalsOn);
 const documentFoldersOn = (s: { commands: string[]; capabilities?: Capabilities }) => docsOn(s) && (s.capabilities?.docs?.version ?? 0) >= 2;
 export const documentFoldersEnabled = () => documentFoldersOn(useConnection.getState());
 
-/** Every file of a folder is a page (`docs.files` 1): agents read any file and propose edits to text files; binary, PDF, Word,
- *  `.hmdoc` and `.canvas` files are read-only. Before it, only `.md` and `.markdown` files were pages. */
+/** Every file of a folder is a page (`docs.files` 1): agents read any file and propose edits to text files; binary, PDF, Word
+ *  and `.canvas` files are read-only. Before it, only `.md` and `.markdown` files were pages. */
 const anyFileOn = (s: { commands: string[]; capabilities?: Capabilities }) => docsOn(s) && Number(s.capabilities?.docs?.files ?? 0) >= 1;
 export const anyFilePagesEnabled = () => anyFileOn(useConnection.getState());
 

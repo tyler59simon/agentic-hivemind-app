@@ -1,4 +1,4 @@
-//! What the index keeps of each kind of page: Markdown, rich pages (`.hmdoc`), canvases and plain text.
+//! What the index keeps of each kind of page: Markdown, canvases and plain text.
 use super::links::{self, Link, Scanned};
 use super::props::{Prop, Task};
 use super::units::Line;
@@ -6,15 +6,12 @@ use serde_json::Value;
 
 /// The first part of a file that is indexed; a longer file is cut here.
 pub const READ_CAP: usize = 2 * 1024 * 1024;
-/// A rich page is JSON that must be read whole; the editor refuses one over 5,000,000 characters, and so does the index.
-pub const HMDOC_CAP: usize = 5_000_000;
 
 /// The kind a file name gets in the index, or None for a file that is not indexed.
 pub fn kind_of(name: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     match ext.as_str() {
         "md" | "markdown" => Some("md"),
-        "hmdoc" => Some("hmdoc"),
         "canvas" => Some("canvas"),
         "txt" => Some("txt"),
         _ => None,
@@ -69,7 +66,6 @@ pub fn extract(kind: &str, name: &str, bytes: &[u8]) -> Extracted {
     let stem = stem(name);
     let scanned = match kind {
         "md" => links::scan_markdown(&text_of(bytes)),
-        "hmdoc" => hmdoc(bytes),
         "canvas" => canvas(bytes),
         _ => {
             let body = text_of(bytes);
@@ -81,199 +77,6 @@ pub fn extract(kind: &str, name: &str, bytes: &[u8]) -> Extracted {
     tags.sort();
     tags.dedup();
     Extracted { title: scanned.title.filter(|t| !t.is_empty()).unwrap_or(stem), headings: scanned.headings.join("\n"), body: scanned.body, lines: scanned.lines, tags, links: scanned.links, props: scanned.props, tasks: scanned.tasks }
-}
-
-// ---- rich pages ----------------------------------------------------------------------------------------------------
-
-/// JavaScript's `\s` and `trim()` set: Rust's `char::is_whitespace` differs from it at U+0085 and U+FEFF.
-fn js_space(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
-}
-
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(js_space)
-}
-
-/// `\s+` replaced by one space, then trimmed.
-fn one_line(s: &str) -> String {
-    s.split(js_space).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
-}
-
-fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get("attrs").and_then(|a| a.get(key)).and_then(Value::as_str).unwrap_or("")
-}
-
-fn kids(n: &Value) -> &[Value] {
-    n.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
-}
-
-fn node_type(n: &Value) -> &str {
-    n.get("type").and_then(Value::as_str).unwrap_or("")
-}
-
-/// What an inline node contributes: its text, or the text an atom stands for.
-fn inline_text(n: &Value) -> String {
-    match node_type(n) {
-        "text" => n.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
-        "hardBreak" => "\n".into(),
-        "wikiLink" | "embed" | "mathInline" | "rawInline" => str_of(n, "value").to_string(),
-        "image" => str_of(n, "alt").to_string(),
-        _ => kids(n).iter().map(inline_text).collect(),
-    }
-}
-
-const TEXT_BLOCKS: [&str; 5] = ["paragraph", "heading", "codeBlock", "calloutTitle", "toggleSummary"];
-
-/// The twin of `extractText` in `src/features/hmdoc/extract.ts`: block texts in document order, a table as one line per
-/// row with tab-separated cells, and so on. `src/features/hmdoc/fixtures/` holds the pairs both are checked against.
-fn block_text(n: &Value, out: &mut Vec<String>) {
-    let t = node_type(n);
-    if TEXT_BLOCKS.contains(&t) {
-        let text: String = kids(n).iter().map(inline_text).collect();
-        if !text.is_empty() {
-            out.push(text);
-        }
-    } else if t == "table" {
-        for row in kids(n) {
-            let cells: Vec<String> = kids(row)
-                .iter()
-                .map(|cell| {
-                    let mut parts = Vec::new();
-                    for b in kids(cell) {
-                        block_text(b, &mut parts);
-                    }
-                    // A cell is one field: its blocks and line breaks become spaces, and tabs never appear inside it.
-                    one_line(&parts.join(" "))
-                })
-                .collect();
-            out.push(cells.join("\t"));
-        }
-    } else if t == "mathBlock" {
-        let text = js_trim(str_of(n, "value"));
-        if !text.is_empty() {
-            out.push(text.to_string());
-        }
-    } else if matches!(t, "noteCard" | "diagram" | "pdfPage" | "excalidraw") {
-        let text = js_trim(str_of(n, "title"));
-        if !text.is_empty() {
-            out.push(text.to_string());
-        }
-    } else if t == "codeRange" {
-        let title = js_trim(str_of(n, "title"));
-        if !title.is_empty() {
-            out.push(title.to_string());
-        }
-        let text = str_of(n, "text").trim_end_matches(js_space);
-        if !text.is_empty() {
-            out.push(text.to_string());
-        }
-    } else if t == "gallery" {
-        let title = js_trim(str_of(n, "title"));
-        if !title.is_empty() {
-            out.push(title.to_string());
-        }
-        if let Some(images) = n.get("attrs").and_then(|a| a.get("images")).and_then(Value::as_array) {
-            out.extend(images.iter().filter_map(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string));
-        }
-    } else if t == "freeform" {
-        let frames = kids(n);
-        let num = |f: &Value, key: &str| f.get("attrs").and_then(|a| a.get(key)).and_then(Value::as_f64).unwrap_or(0.0);
-        // Top to bottom, then left to right, then as they stand in the document (the sort is stable).
-        let mut order: Vec<usize> = (0..frames.len()).collect();
-        order.sort_by(|&a, &b| {
-            num(&frames[a], "y").total_cmp(&num(&frames[b], "y")).then(num(&frames[a], "x").total_cmp(&num(&frames[b], "x")))
-        });
-        for i in order {
-            block_text(&frames[i], out);
-        }
-    } else if t == "rawBlock" {
-        let text = str_of(n, "value").trim_end_matches(js_space);
-        if !text.is_empty() {
-            out.push(text.to_string());
-        }
-    } else {
-        for c in kids(n) {
-            block_text(c, out);
-        }
-    }
-}
-
-/// The text of a rich page's `content` node.
-pub fn hmdoc_text(content: &Value) -> String {
-    let mut out = Vec::new();
-    block_text(content, &mut out);
-    out.join("\n")
-}
-
-/// The lines of a rich page for the cutter: a heading with its level, and each block's text as a paragraph of its own.
-fn rich_lines(n: &Value, out: &mut Vec<Line>) {
-    match node_type(n) {
-        "heading" => {
-            let text = one_line(&kids(n).iter().map(inline_text).collect::<String>());
-            if !text.is_empty() {
-                let level = n.get("attrs").and_then(|a| a.get("level")).and_then(Value::as_u64).unwrap_or(1).clamp(1, 6);
-                out.push(Line::Heading(level as u8, text));
-            }
-        }
-        "paragraph" | "codeBlock" | "calloutTitle" | "toggleSummary" | "table" | "mathBlock" | "noteCard" | "diagram" | "pdfPage" | "excalidraw" | "codeRange" | "gallery" | "freeform" | "rawBlock" => {
-            let mut parts = Vec::new();
-            block_text(n, &mut parts);
-            if !parts.is_empty() {
-                out.extend(parts.into_iter().map(Line::Text));
-                out.push(Line::Break);
-            }
-        }
-        _ => {
-            for c in kids(n) {
-                rich_lines(c, out);
-            }
-        }
-    }
-}
-
-/// Headings and links of a rich page, in document order.
-fn hmdoc_walk(n: &Value, headings: &mut Vec<String>, links: &mut Vec<Link>) {
-    match node_type(n) {
-        "heading" => {
-            let text = one_line(&kids(n).iter().map(inline_text).collect::<String>());
-            if !text.is_empty() {
-                headings.push(text);
-            }
-        }
-        "wikiLink" | "embed" => {
-            let value = str_of(n, "value");
-            let target = value.split('|').next().unwrap_or("").trim();
-            if !target.is_empty() && !links::name_key(target).is_empty() {
-                links.push(Link { raw: target.to_string(), kind: links::WIKI, embed: node_type(n) == "embed", line: 0, context: String::new() });
-            }
-        }
-        _ => {}
-    }
-    if let Some(marks) = n.get("marks").and_then(Value::as_array) {
-        for mark in marks.iter().filter(|m| node_type(m) == "link") {
-            let href = links::percent_decode(str_of(mark, "href").trim());
-            let path = href.split(['#', '?']).next().unwrap_or("");
-            let scheme = href.find(':').is_some_and(|i| i >= 2 && href[..i].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')));
-            if !path.is_empty() && !scheme {
-                links.push(Link { raw: href, kind: links::MD, embed: false, line: 0, context: String::new() });
-            }
-        }
-    }
-    for c in kids(n) {
-        hmdoc_walk(c, headings, links);
-    }
-}
-
-fn hmdoc(bytes: &[u8]) -> Scanned {
-    // A page that is not valid JSON, or not a rich page, is indexed by its name only.
-    let Ok(file) = serde_json::from_slice::<Value>(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)) else { return Scanned::default() };
-    let Some(content) = file.get("content") else { return Scanned::default() };
-    let mut found = Scanned { body: hmdoc_text(content), ..Scanned::default() };
-    rich_lines(content, &mut found.lines);
-    hmdoc_walk(content, &mut found.headings, &mut found.links);
-    found.title = found.headings.first().cloned();
-    links::tags_in(&found.body, &mut found.tags);
-    found
 }
 
 // ---- canvases ------------------------------------------------------------------------------------------------------
@@ -335,66 +138,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The pairs `src/features/hmdoc/extract.test.ts` is checked against: a `.hmdoc` and the `.txt` it extracts to.
-    fn fixtures() -> Vec<(String, String, String)> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/features/hmdoc/fixtures");
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "hmdoc") {
-                // Git may check the fixtures out with CRLF line endings; the page is read as LF text.
-                let lf = |p: &std::path::Path| std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
-                let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-                found.push((name, lf(&path), lf(&path.with_extension("txt"))));
-            }
-        }
-        found.sort();
-        found
-    }
-
-    #[test]
-    fn rich_page_text_is_what_the_fixture_beside_it_holds() {
-        let all = fixtures();
-        assert_eq!(all.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["basic", "embeds", "inline", "table"]);
-        for (name, page, expected) in all {
-            let file: Value = serde_json::from_str(&page).unwrap();
-            assert_eq!(hmdoc_text(&file["content"]), expected.strip_suffix('\n').unwrap_or(&expected), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_rich_page_gives_its_headings_links_and_tags() {
-        let page = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/features/hmdoc/fixtures/basic.hmdoc")).unwrap();
-        let e = extract("hmdoc", "Plan.hmdoc", &page);
-        assert_eq!(e.title, "Plan");
-        assert!(e.headings.starts_with("Plan"));
-        assert_eq!(e.links.iter().map(|l| l.raw.as_str()).collect::<Vec<_>>(), ["Other page"]);
-        assert!(e.body.starts_with("Plan\nHello world and Other page|alias."));
-    }
-
-    #[test]
-    fn rich_page_edge_cases_match_the_typescript_rules() {
-        let text = |blocks: Value| hmdoc_text(&json!({ "type": "doc", "content": blocks }));
-        let p = |s: &str| json!({ "type": "paragraph", "content": [{ "type": "text", "text": s }] });
-        // Empty blocks and dividers leave nothing; the text ends without a line break.
-        assert_eq!(text(json!([{ "type": "paragraph" }, p("x"), { "type": "horizontalRule" }, p("y")])), "x\ny");
-        assert_eq!(text(json!([{ "type": "paragraph" }])), "");
-        // A cell is one field: blocks, line breaks and every kind of space become one space, and U+0085 is not space.
-        let cell = json!({ "type": "tableCell", "content": [{ "type": "paragraph", "content": [
-            { "type": "text", "text": "one" }, { "type": "hardBreak" }, { "type": "text", "text": "two\tthree\u{a0}\u{feff}four\u{85}five" }] }, p("six")] });
-        let table = json!({ "type": "table", "content": [{ "type": "tableRow", "content": [cell, { "type": "tableCell", "content": [{ "type": "paragraph" }] }] }] });
-        assert_eq!(text(json!([table])), "one two three four\u{85}five six\t");
-        // Formula cells stay formulas; titles and values are trimmed the way JavaScript trims.
-        assert_eq!(text(json!([{ "type": "mathBlock", "attrs": { "value": "\u{feff} x^2 \n" } }, { "type": "diagram", "attrs": { "title": "  Map " } }])), "x^2\nMap");
-        // Frames read top to bottom, then left to right, then as stored.
-        let frame = |x: i64, y: i64, s: &str| json!({ "type": "frame", "attrs": { "x": x, "y": y }, "content": [p(s)] });
-        assert_eq!(text(json!([{ "type": "freeform", "content": [frame(9, 1, "c"), frame(1, 1, "b"), frame(1, 0, "a"), frame(1, 1, "b2")] }])), "a\nb\nb2\nc");
-    }
-
     #[test]
     fn a_page_that_is_not_json_is_indexed_by_its_name() {
-        let e = extract("hmdoc", "Broken.hmdoc", b"{ not json");
-        assert_eq!((e.title.as_str(), e.body.as_str()), ("Broken", ""));
         let e = extract("canvas", "Board.canvas", b"[1,2");
         assert_eq!((e.title.as_str(), e.body.as_str()), ("Board", ""));
     }
@@ -438,7 +183,9 @@ mod tests {
         assert_eq!(kind_of("a.markdown"), Some("md"));
         assert_eq!(kind_of("a.png"), None);
         assert_eq!(kind_of("noext"), None);
-        assert_eq!(stem("Plan.hmdoc"), "Plan");
+        // `.hmdoc` pages were removed (2026-12-02): such a file is not indexed and keeps its whole name.
+        assert_eq!(kind_of("Plan.hmdoc"), None);
+        assert_eq!(stem("Plan.hmdoc"), "Plan.hmdoc");
         assert_eq!(stem("run.log"), "run.log");
     }
 }

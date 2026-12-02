@@ -24,7 +24,7 @@ class FakeResizeObserver {
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
 const resize = (width: number) => act(async () => { layout.width = width; observers.forEach((cb) => cb()); });
 
-const files = new Map<string, string>([["A.md", "# A\n\ntext\n"], ["B.txt", "plain\n"], ["P.hmdoc", "{}"], ["BIN.dat", ""], ["HUGE.md", ""]]);
+const files = new Map<string, string>([["A.md", "# A\n\ntext\n"], ["B.txt", "plain\n"], ["P.canvas", "{}"], ["BIN.dat", ""], ["HUGE.md", ""]]);
 const asked: string[] = [];
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -84,7 +84,7 @@ const tabs = () => [
   { id: "live", kind: "file" as const, file: file("A.md"), mode: "live" as const },
   { id: "src", kind: "file" as const, file: file("A.md"), mode: "source" as const },
   { id: "text", kind: "file" as const, file: file("B.txt") },
-  { id: "page", kind: "file" as const, file: file("P.hmdoc") },
+  { id: "page", kind: "file" as const, file: file("P.canvas") },
   { id: "note", kind: "note" as const, ref: "d:1", mode: "reading" as const },
   { id: "new", kind: "new-note" as const },
   { id: "newfile", kind: "new-file" as const },
@@ -134,7 +134,7 @@ describe("the pane of a document tab", () => {
     }
   });
 
-  it("carries nothing for a rich page, or when no tab is open", async () => {
+  it("carries nothing for a board, or when no tab is open", async () => {
     await mount();
     await show("page");
     expect([zoomVar(), body().hasAttribute("data-doc-zoom"), body().hasAttribute("data-own-zoom"), body().hasAttribute("data-own-zoom-keys")]).toEqual(["", false, false, false]);
@@ -345,10 +345,10 @@ describe("PDF and Word preview tabs", () => {
     }
   });
 
-  it("do not zoom the Word editor, which has no zoom to drive: the markers are not there", async () => {
+  it("treat a Word tab saved in Edit mode as the preview it now shows: the markers are there", async () => {
     await mount();
     await show("docxedit");
-    expect([zoomVar(), body().hasAttribute("data-doc-zoom"), body().hasAttribute("data-own-zoom")]).toEqual(["", false, false]);
+    expect([zoomVar(), body().hasAttribute("data-doc-zoom"), body().hasAttribute("data-own-zoom")]).toEqual(["", true, true]);
   });
 
   it("step the PDF's own zoom on Ctrl+wheel inside it, and do not call ui_zoom_set", async () => {
@@ -416,7 +416,7 @@ describe("the zoom control in a file's header", () => {
   const control = () => body().querySelector<HTMLElement>(".zoom-control");
   const press = async (label: string) => { await act(async () => body().querySelector<HTMLButtonElement>(`.zoom-control button[aria-label="${label}"]`)!.click()); };
 
-  it("is in the header of a Markdown page in every mode and of a text file, and not of a rich page", async () => {
+  it("is in the header of a Markdown page in every mode and of a text file, and not of a board", async () => {
     await mount();
     for (const id of ["read", "live", "src", "text"]) {
       await show(id);

@@ -14,14 +14,13 @@ export interface DocxPreviewProps {
   /** The tab, whose document keeps the zoom (DOC-ZOOM). */
   tab: Tab;
   file: FileRef;
-  /** Bumped on every save/reload so layout preview refreshes from disk. */
+  /** Bumped on every reload so layout preview refreshes from disk. */
   version: number;
-  dirty: boolean;
 }
 
 const ZOOM_MIN = DOC_ZOOM_STEPS[0], ZOOM_MAX = DOC_ZOOM_STEPS[DOC_ZOOM_STEPS.length - 1];
 
-export default function DocxPreview({ tab, file, version, dirty }: DocxPreviewProps) {
+export default function DocxPreview({ tab, file, version }: DocxPreviewProps) {
   const container = useRef<HTMLDivElement>(null);
   const styleHost = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -94,11 +93,6 @@ export default function DocxPreview({ tab, file, version, dirty }: DocxPreviewPr
 
   return (
     <div className="docx-preview-shell">
-      {dirty && (
-        <div className="banner note-banner">
-          Showing the last saved `.docx` layout on disk. Press Ctrl+S to update the layout preview with your edits.
-        </div>
-      )}
       <div className="docx-preview-bar" role="toolbar" aria-label="Document preview zoom">
         <TabZoomControl tab={tab} paged />
       </div>

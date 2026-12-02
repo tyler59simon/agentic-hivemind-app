@@ -9,7 +9,7 @@ import { useBookmarked } from "../../lib/bookmarks";
 import { classify } from "../../lib/errors";
 import { baseName, fileManager, joinPath, parentFolder } from "../../lib/platform";
 import { treeQuery } from "../../documents/io";
-import { fileName, folderOf, isBase, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle, revealFile, vaultQuery, type Notebook } from "../../lib/notebooks";
+import { fileName, folderOf, isBase, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isSvg, notebooksQuery, pageTitle, revealFile, vaultQuery, type Notebook } from "../../lib/notebooks";
 import { assetBase, isLoose, recentQuery, recentRef } from "../../lib/opens";
 import { useWhitePaper } from "../../lib/paper";
 import { announce } from "../../ui/announce";
@@ -21,7 +21,6 @@ import { useWorkspace, type Mode, type Tab } from "../../workspace/store";
 import { BigFileView } from "../bigfile/BigFileView";
 import { HexView } from "../bigfile/HexView";
 import { DocxTab } from "../docx/DocxTab";
-import { saveDocxSession, useDocxStore } from "../docx/store";
 import { PdfTab } from "../pdf/PdfTab";
 import { savePdfSession, usePdfStore } from "../pdf/store";
 import { CodeEditor } from "../editor/CodeEditor";
@@ -32,7 +31,7 @@ import { useFollowLink } from "../links/follow";
 import { linkStyleOf, linkTo } from "../links/linkStyle";
 import { bookmarkOfTab, toggleBookmark } from "./bookmarkActions";
 import { tickTextLine } from "./tasks";
-import { convertToRich, movePath, openPage, renamed, saveBothVersions, saveCopy, trashPath } from "./actions";
+import { movePath, openPage, renamed, saveBothVersions, saveCopy, trashPath } from "./actions";
 import { DeleteConfirm } from "./DeleteConfirm";
 import { forgetRecent } from "./opening";
 import { PageView } from "./PageView";
@@ -40,20 +39,15 @@ import { runningJob, startPrint, usePrintIntent, type ExportKind } from "./print
 import { PropertiesPanel } from "./PropertiesPanel";
 import { useRichPage } from "./richPage";
 import { RICH_LIMIT } from "../editor/rich/context";
-import { isPicture } from "../editor/rich/parse";
-import { oversizeReason } from "../hmdoc/envelope";
-import { exportText } from "../hmdoc/toMarkdown";
 import { canvasProblem } from "../canvas/model";
 import { BaseView, flushBase } from "./BaseView";
 import { DayNav } from "./DailyViews";
-import { runExport } from "./richActions";
 import { useComparePicker } from "../power/ComparePicker";
 import { encodingLabel, StatusLine } from "../power/StatusLine";
 
 const MODES = MARKDOWN_MODES;
-/** A text file has its source and its history; a rich page has no modes of its own (NS-3C), only the page and its history. */
+/** A text file has its source and its history. */
 const TEXT_MODES: { id: Mode; label: string }[] = [{ id: "source", label: "Source" }, HISTORY];
-const RICH_MODES: { id: Mode; label: string }[] = [{ id: "live", label: "Page" }, HISTORY];
 /** A canvas (NS-7C) is a board, its JSON source and its history. */
 const CANVAS_MODES: { id: Mode; label: string }[] = [{ id: "board", label: "Board" }, { id: "source", label: "Source" }, HISTORY];
 /** A base (DOCOS-1H E) is its table or cards, its YAML source and its history. */
@@ -67,8 +61,6 @@ const SYSTEM_VIEWED = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;
 /** A file in the large file viewer (NS-6B): its lines, or its bytes. */
 const VIEWER_MODES: { id: Mode; label: string }[] = [{ id: "bigfile", label: "Large file viewer" }, { id: "hex", label: "Hex view" }];
 
-/** A `.hmdoc` page (NS-3C) loads its editor, the rich page schema and Tiptap only when one first opens. */
-const HmdocEditor = lazy(() => import("../hmdoc/HmdocEditor"));
 /** A canvas (NS-7C) loads its board editor only when one first opens in Board mode. */
 const CanvasEditor = lazy(() => import("../canvas/CanvasEditor"));
 /** An SVG viewer/split editor loads lazily on first SVG tab. */
@@ -88,12 +80,6 @@ function usePages(notebook: string) {
 export async function saveFileTab(key: string) {
   // Values typed in a Base's controls are applied first; when one is refused the page is not saved, and the refusal is on screen.
   if (!flushBase(key)) return;
-  if (useDocxStore.getState().sessions[key]) {
-    const ok = await saveDocxSession(key);
-    if (ok) toast("Saved .docx");
-    else if (useDocxStore.getState().sessions[key]?.status === "stale") toast("This .docx changed on disk. Choose Keep mine or Reload.", "warn");
-    return;
-  }
   if (usePdfStore.getState().sessions[key]) {
     const ok = await savePdfSession(key);
     if (ok) toast("Saved PDF");
@@ -118,7 +104,7 @@ const openOutside = (ref: { notebook: string; path: string }) => revealFile(ref.
 /** Save the text of a page that cannot be written in place as a new UTF-8 file, and open that file. */
 const copyAs = (text: string, name: string) => saveCopy(text, name).catch((e) => toast(classify(e).message, "error"));
 
-/** A rich page is never merged line by line: the user keeps one version, or both (NS-3C). */
+/** A canvas or Draw.io board is never merged line by line: the user keeps one version, or both. */
 interface Conflict { mine: () => void; both?: () => void }
 
 function Banners({ doc, docKey, onMerge, onRecreate, conflict }: { doc: DocState; docKey: string; onMerge: () => void; onRecreate: () => void; conflict?: Conflict }) {
@@ -298,8 +284,6 @@ function TextFileTab({ tab }: { tab: Tab }) {
   const [dialog, setDialog] = useState<ReactNode>(null);
   const follow = useFollowLink(tab.file!, pages, setDialog);
   const markdown = isMarkdown(ref.path);
-  // A rich page (NS-3C): JSON edited in its own editor, with no modes.
-  const richDoc = isRichDoc(ref.path);
   // A canvas board (NS-7C): a JSON Canvas file with Board, Source and History modes; a file it cannot hold opens as Source.
   const canvas = isCanvas(ref.path);
   const drawio = isDrawio(ref.path);
@@ -314,14 +298,14 @@ function TextFileTab({ tab }: { tab: Tab }) {
   // Pictures load from the notebook's root (a page's folder inside it) or a loose file's folder.
   // Every mount asks again, and nothing is kept once the page closes: a grant withdrawn meanwhile gets a new id (Codex
   // review of 52051c8, A3, and its re-review: the app's 30-second staleTime would otherwise reuse the old one).
-  const pictures = useQuery({ queryKey: ["asset-base", ref.notebook, ref.path], queryFn: () => assetBase(ref.notebook, ref.path), refetchOnMount: "always", gcTime: 0, enabled: markdown || richDoc || canvas });
+  const pictures = useQuery({ queryKey: ["asset-base", ref.notebook, ref.path], queryFn: () => assetBase(ref.notebook, ref.path), refetchOnMount: "always", gcTime: 0, enabled: markdown || canvas });
   const mode: Mode = tab.mode === "history" ? "history"
     : markdown ? (MARKDOWN_MODES.some((m) => m.id === tab.mode) ? tab.mode! : "live")
     : canvas || drawio || base ? (tab.mode === "source" ? "source" : "board")
     : svg ? (tab.mode === "split" || tab.mode === "source" ? tab.mode : "preview")
     : mermaid ? (tab.mode === "preview" || tab.mode === "source" ? tab.mode : "split")
     : "source";
-  const titles = useCallback(() => pages.filter((p) => isMarkdown(p) || isRichDoc(p)).map(pageTitle), [pages]);
+  const titles = useCallback(() => pages.filter(isMarkdown).map(pageTitle), [pages]);
   // A canvas that cannot be held as a board opens as Source with the reason, and nothing is written (NS-7C). The tab stays
   // in Source until the user picks Board, so typing the fix does not flip the view under the cursor.
   const canvasText = canvas && mode !== "history" && doc && doc.status !== "loading" && doc.status !== "error" ? doc.text : null;
@@ -350,7 +334,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
     setDialog(<PageMergeDialog base={d.base.text} mine={d.text} theirs={shown.text}
       onCancel={() => setDialog(null)} onResolve={(text) => { setDialog(null); void resolveMerge(key, text, shown); }} />);
   };
-  /** Keep my version of a rich page over the one on disk: the result is my text, saved against the version shown. */
+  /** Keep my version of a board over the one on disk: the result is my text, saved against the version shown. */
   const keepMine = () => {
     const d = useDocuments.getState().docs[key];
     if (!d?.base || !d.theirs || !mergeable(d.theirs, !!d.convert)) return;
@@ -383,35 +367,27 @@ function TextFileTab({ tab }: { tab: Tab }) {
   const vault = useQuery({ ...vaultQuery(ref.notebook), enabled: markdown && !loose });
   const linkStyle = useMemo(() => linkStyleOf(vault.data), [vault.data]);
   const pageLinks = useMemo(() => (linkStyle
-    ? () => pages.filter((p) => isMarkdown(p) || isRichDoc(p)).map((p) => ({ label: pageTitle(p), detail: folderOf(p) || undefined, text: linkTo(linkStyle, p, ref.path, pages) }))
+    ? () => pages.filter(isMarkdown).map((p) => ({ label: pageTitle(p), detail: folderOf(p) || undefined, text: linkTo(linkStyle, p, ref.path, pages) }))
     : undefined), [linkStyle, pages, ref.path]);
   const rich = useRichPage({ ref, files, base: pictures.data, loose, follow, takesLink, linkStyle });
   const richStamp = useMemo(() => ({}), [pictures.data, files]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pictureFiles = useMemo(() => files.filter(isPicture), [files]);
   // Export to PDF (DOCOS-1A), HTML or Word, or Print (DOCOS-1E): from the page actions menu, or from the palette through the print
   // intent. It starts once the page, its picture prefix and the notebook's files are known, so pictures are drawn rather
-  // than left as placeholders (Codex review of f38e4c3, P2). A `.hmdoc` page exports to Word through its Markdown.
+  // than left as placeholders (Codex review of f38e4c3, P2).
   const [wantPrint, setWantPrint] = useState<ExportKind | null>(null);
   const askedToPrint = usePrintIntent((s) => s.tabId === tab.id);
   const tree = useQuery({ ...treeQuery(ref.notebook), enabled: !loose });
-  const printReady = (markdown || richDoc) && !!doc && doc.status !== "loading" && doc.status !== "error" && !pictures.isPending && (loose || !tree.isPending);
+  const printReady = markdown && !!doc && doc.status !== "loading" && doc.status !== "error" && !pictures.isPending && (loose || !tree.isPending);
   useEffect(() => {
     if (!askedToPrint) return;
     const { kind } = usePrintIntent.getState();
     usePrintIntent.getState().clear();
-    if (markdown || (richDoc && kind === "docx")) setWantPrint(kind);
-  }, [askedToPrint, markdown, richDoc]);
+    if (markdown) setWantPrint(kind);
+  }, [askedToPrint, markdown]);
   useEffect(() => {
     if (!wantPrint || !printReady) return;
     setWantPrint(null);
-    let text = doc!.text, notes: string[] | undefined;
-    if (richDoc) {
-      const exported = exportText(text, folderOf(ref.path));
-      if (!exported.ok) { toast(exported.reason, "error"); return; }
-      text = exported.markdown;
-      notes = exported.report.map((r) => `${r.label}: ${r.count}`);
-    }
-    const started = startPrint({ kind: wantPrint, notebook: ref.notebook, text, notes, tabId: tab.id, path: ref.path, onLink: follow,
+    const started = startPrint({ kind: wantPrint, notebook: ref.notebook, text: doc!.text, tabId: tab.id, path: ref.path, onLink: follow,
       pictures: { base: pictures.data, folder: loose ? "" : folderOf(ref.path), files, notebook: loose ? undefined : ref.notebook }, embed: loose ? undefined : rich.readEmbed });
     if (!started) toast(`Another page is still being ${runningJob()}`, "warn");
   }, [wantPrint, printReady]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -480,19 +456,10 @@ function TextFileTab({ tab }: { tab: Tab }) {
       </div>
     );
   }
-  const oversize = richDoc ? oversizeReason(doc.text) : null;
-  /** A rich page the editor cannot hold shows as JSON that cannot be edited, with the reason above it. */
-  const readOnlyJson = (reason: string) => (
-    <>
-      <div className="banner note-banner">{reason}</div>
-      <CodeEditor key={key} doc={doc.text} docVersion={doc.version} follow language="text" live={false} readOnly lineNumbers
-        onChange={() => {}} onSave={doSave} titles={titles} onOpenLink={follow} />
-    </>
-  );
   return (
     <div className="note-page file-page">
-      <DocumentHeader modes={markdown ? MODES : richDoc ? RICH_MODES : base ? BASE_MODES : canvas || drawio ? CANVAS_MODES : svg ? SVG_MODES : mermaid ? MERMAID_MODES : TEXT_MODES}
-        mode={!markdown && !canvas && !drawio && !base && !svg && !mermaid && mode !== "history" ? (richDoc ? "live" : "source") : mode === "board" && (canvasIssue || (drawio && drawioIssue)) ? "source" : mode}
+      <DocumentHeader modes={markdown ? MODES : base ? BASE_MODES : canvas || drawio ? CANVAS_MODES : svg ? SVG_MODES : mermaid ? MERMAID_MODES : TEXT_MODES}
+        mode={!markdown && !canvas && !drawio && !base && !svg && !mermaid && mode !== "history" ? "source" : mode === "board" && (canvasIssue || (drawio && drawioIssue)) ? "source" : mode}
         label="Page view" onMode={(v) => updateTab(tab.id, { mode: v })} top={<>
           <PageName tab={tab} notebook={notebook} />
           <span className="fill" />
@@ -516,14 +483,12 @@ function TextFileTab({ tab }: { tab: Tab }) {
                     const copied = loose ? full ?? ref.path : notebook ? joinPath(notebook.path, ref.path) : ref.path;
                     navigator.clipboard.writeText(copied).then(() => toast("Path copied"), () => toast(copied));
                   })}
-                  {!richDoc && item("Compare with another file…", () => useComparePicker.getState().show(ref))}
+                  {item("Compare with another file…", () => useComparePicker.getState().show(ref))}
                   {item("Open in large file viewer", () => updateTab(tab.id, { mode: "bigfile" }))}
                   {item("Hex view", () => updateTab(tab.id, { mode: "hex" }))}
-                  {!loose && markdown && item("Convert to rich page", () => convertToRich(client, ref, doc.text).catch((e) => toast(classify(e).message, "error")))}
-                  {!loose && richDoc && item("Export to Markdown…", () => runExport(client, ref, setDialog, doc.text))}
                   {markdown && item("Export to PDF…", () => setWantPrint("pdf"))}
                   {markdown && item("Export to HTML…", () => setWantPrint("html"))}
-                  {(markdown || richDoc) && item("Export to Word…", () => setWantPrint("docx"))}
+                  {markdown && item("Export to Word…", () => setWantPrint("docx"))}
                   {markdown && item("Print…", () => setWantPrint("print"))}
                   {paper}
                   {!loose && item("Delete page…", remove, "danger-text")}
@@ -532,7 +497,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
             }}
           </Menu>
         </>} />
-      <Banners doc={doc} docKey={key} onMerge={merge} onRecreate={recreate} conflict={richDoc || canvas || drawio ? { mine: keepMine, both: loose ? undefined : saveBoth } : undefined} />
+      <Banners doc={doc} docKey={key} onMerge={merge} onRecreate={recreate} conflict={canvas || drawio ? { mine: keepMine, both: loose ? undefined : saveBoth } : undefined} />
       {canvas && canvasIssue && mode !== "history" && <div className="banner warn note-banner">This canvas cannot be shown as a board: {canvasIssue}. It is open as source, and nothing was written.</div>}
       {drawio && drawioIssue && mode !== "history" && <div className="banner warn note-banner">This Draw.io file cannot be shown as a board: {drawioIssue}. It is open as source, and nothing was written.</div>}
       {markdown && mode !== "history" && <PropertiesPanel docKey={key} readOnly={doc.status === "readOnly" || arriving} onOpenLink={(target) => follow(target, false)} />}
@@ -584,19 +549,6 @@ function TextFileTab({ tab }: { tab: Tab }) {
                 fileName={fileName(ref.path)} tabId={tab.id} language={tab.language} onChange={(text) => edit(key, text)} onSave={doSave}
                 titles={titles} onOpenLink={follow} reveal={reveal} />
             </Suspense>
-          </div>
-        )
-        : richDoc
-        ? (
-          <div className="note file-editor">
-            {oversize
-              ? readOnlyJson(oversize)
-              : (
-                <Suspense fallback={<div className="center muted">Loading the page editor…</div>}>
-                  <HmdocEditor key={key} text={doc.text} version={doc.version} readOnly={doc.status === "readOnly" || arriving} onChange={(text) => edit(key, text)}
-                    onSave={doSave} ctx={rich} ctxStamp={richStamp} reveal={reveal} pictures={pictureFiles} invalid={readOnlyJson} />
-                </Suspense>
-              )}
           </div>
         )
         : mode === "reading"

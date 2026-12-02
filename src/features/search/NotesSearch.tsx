@@ -113,7 +113,6 @@ function Filters({ notebooks, projectName }: { notebooks: { id: string; title: s
       <select aria-label="Kind" value={filters.kind} onChange={(e) => set({ kind: e.target.value as PageKind | "" })}>
         <option value="">Any kind</option>
         <option value="md">Markdown</option>
-        <option value="hmdoc">Rich page</option>
         <option value="canvas">Canvas</option>
         <option value="txt">Text</option>
       </select>

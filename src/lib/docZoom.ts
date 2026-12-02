@@ -9,7 +9,7 @@ import { docKey, movedPath } from "../documents/keys";
 import { safeStorage } from "../store";
 import type { Tab } from "../workspace/store";
 import { followAppearance, saveAppearance } from "./appearance";
-import { isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg } from "./notebooks";
+import { isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isSvg } from "./notebooks";
 import { prefs } from "./prefs";
 
 export type DocZoom = number | "fit-width" | "fit-page";
@@ -143,8 +143,8 @@ type ZoomTab = Pick<Tab, "id" | "kind" | "ref" | "file" | "compare" | "mode">;
 
 /** How the document a tab shows zooms with DOC-ZOOM: "text" is notes and pages as text, code and text files, and the large file
  *  view, which the pane scales with --doc-zoom; "paged" is the PDF view and the Word preview, which scale their own pages and
- *  tell the pane what they draw at. Null for everything else: rich pages (.hmdoc), canvases, drawings, SVG and Mermaid files (they
- *  zoom themselves), the hex view, history, and the Word editor (no zoom of its own to drive). */
+ *  tell the pane what they draw at. Null for everything else: canvases, drawings, SVG and Mermaid files (they
+ *  zoom themselves), the hex view and history. */
 export function zoomKindOf(tab: ZoomTab | undefined): "text" | "paged" | null {
   if (!tab) return null;
   if (tab.kind === "note" || tab.kind === "new-note" || tab.kind === "new-file") return "text";
@@ -152,8 +152,8 @@ export function zoomKindOf(tab: ZoomTab | undefined): "text" | "paged" | null {
   const path = tab.file.path;
   if (tab.mode === "hex" || tab.mode === "history") return null;
   if (isPdf(path)) return "paged";
-  if (isDocx(path)) return tab.mode === "edit" ? null : "paged";
-  return isRichDoc(path) || isCanvas(path) || isDrawio(path) || isSvg(path) || isMermaid(path) ? null : "text";
+  if (isDocx(path)) return "paged";
+  return isCanvas(path) || isDrawio(path) || isSvg(path) || isMermaid(path) ? null : "text";
 }
 
 /** Whether the document a tab shows zooms at all (see `zoomKindOf`). */

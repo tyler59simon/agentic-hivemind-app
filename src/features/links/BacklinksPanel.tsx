@@ -13,7 +13,7 @@ import { buildEnv, memoryNotesQuery } from "./env";
 import { openMemoryNote, useFollowLink } from "./follow";
 import { pagePart, resolveWritten, samePage, type PageEnv } from "./resolve";
 
-const PAGE_EXTENSIONS = ["md", "markdown", "hmdoc", "txt", "canvas"];
+const PAGE_EXTENSIONS = ["md", "markdown", "txt", "canvas"];
 /** A link to a picture or another file that is not a page is not an outgoing page link. */
 function namesAPage(raw: string) {
   const ext = /\.([a-z0-9]{1,6})$/i.exec(raw.split(/[#^?|]/)[0].trim())?.[1]?.toLowerCase();

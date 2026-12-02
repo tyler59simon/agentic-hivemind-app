@@ -1,5 +1,0 @@
-Item	Qty	Price
-Apple	3	1.5
-Pear green	=SUM(B2:B3)	2
-Total	=SUM(C2:C3)
-After the table.

@@ -1,4 +1,4 @@
-; Notes Studio NS-1B: "Open with > Hivemind" for text files. Tauri's fileAssociations covers .md, .markdown, .hmdoc and
+; Notes Studio NS-1B: "Open with > Hivemind" for text files. Tauri's fileAssociations covers .md, .markdown and
 ; .canvas; this registers the app itself, so Explorer offers it for other text types too. It never makes Hivemind the
 ; default program. SHCTX is HKCU for a per-user install (the default) and HKLM for a per-machine one.
 ; MultiSelectModel=Player asks Explorer to start one process for a multi-file selection (to verify on an installed

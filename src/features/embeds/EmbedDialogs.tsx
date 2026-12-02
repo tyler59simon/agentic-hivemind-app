@@ -14,8 +14,6 @@ import { PICTURE_PATH, MAX_GALLERY, MAX_RANGE_LINES } from "./limits";
 type Attrs = Record<string, unknown>;
 interface DialogProps<T = Attrs> {
   initial: T | null; onPick(attrs: T): void; onClose(): void;
-  /** The dialog is for a Markdown page, which has nowhere to save a PDF title or a gallery's columns. */
-  markdown?: boolean;
 }
 type FileDialogProps = DialogProps & { files: NotebookFiles | undefined };
 /** What a picker needs to copy pictures from outside the notebook into it (the page's attach path). */
@@ -176,11 +174,11 @@ export function CodeRangeDialog({ initial, files, onPick, onClose }: FileDialogP
 
 // ---- PDF page ----
 
-export function PdfDialog({ initial, files, markdown, onPick, onClose }: FileDialogProps) {
+export function PdfDialog({ initial, files, onPick, onClose }: FileDialogProps) {
   const pdfs = useMemo(() => (files?.files ?? []).filter((f) => /\.pdf$/i.test(f)).sort(), [files]);
   const [file, setFile] = useState(String(initial?.file ?? ""));
   const [page, setPage] = useState(Number(initial?.page ?? 1));
-  const [title, setTitle] = useState(String(initial?.title ?? ""));
+  const [title] = useState(String(initial?.title ?? ""));
   if (!files) return <NoNotebook onClose={onClose} />;
   const valid = !!file && Number.isInteger(page) && page >= 1;
   return (
@@ -194,7 +192,6 @@ export function PdfDialog({ initial, files, markdown, onPick, onClose }: FileDia
       ))}
       {!pdfs.length && <p className="muted">This notebook has no PDF files. Add one to the notebook's folder first.</p>}
       {row("Page", <input aria-label="Page" type="number" min={1} value={page} onChange={(e) => setPage(Number(e.target.value))} />)}
-      {!markdown && row("Title (optional)", <input aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />)}
       <div className="actions">
         <button className="primary" disabled={!valid} onClick={() => onPick({ file, page, title: title.trim() })}>Embed page {valid ? page : ""}</button>
         <button onClick={onClose}>Cancel</button>
@@ -205,12 +202,12 @@ export function PdfDialog({ initial, files, markdown, onPick, onClose }: FileDia
 
 // ---- Gallery ----
 
-export function GalleryDialog({ initial, files, attach, fail, markdown, onPick, onClose }: FileDialogProps & Attacher) {
+export function GalleryDialog({ initial, files, attach, fail, onPick, onClose }: FileDialogProps & Attacher) {
   // Pictures added from outside the notebook are in the notebook at once, before its tree lists them.
   const [added, setAdded] = useState<string[]>([]);
   const pictures = useMemo(() => [...new Set([...(files?.files ?? []), ...added])].filter((f) => PICTURE_PATH.test(f)).sort(), [files, added]);
   const [chosen, setChosen] = useState<string[]>(Array.isArray(initial?.images) ? (initial.images as string[]) : []);
-  const [columns, setColumns] = useState(Number(initial?.columns ?? 3));
+  const [columns] = useState(Number(initial?.columns ?? 3));
   const [title, setTitle] = useState(String(initial?.title ?? ""));
   const picker = useRef<HTMLInputElement>(null);
   if (!files) return <NoNotebook onClose={onClose} />;
@@ -249,11 +246,6 @@ export function GalleryDialog({ initial, files, attach, fail, markdown, onPick, 
             onChange={(e) => { const list = e.target.files; void add(list).finally(() => { e.target.value = ""; }); }} />
         </>
       )}
-      {!markdown && row("Columns", (
-        <select aria-label="Columns" value={columns} onChange={(e) => setColumns(Number(e.target.value))}>
-          {[2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
-        </select>
-      ))}
       {row("Title (optional)", <input aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />)}
       <div className="actions">
         <button className="primary" disabled={!chosen.length} onClick={() => onPick({ images: chosen, columns, title: title.trim() })}>Embed {chosen.length || ""} {chosen.length === 1 ? "picture" : "pictures"}</button>

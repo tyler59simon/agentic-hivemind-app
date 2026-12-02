@@ -282,10 +282,9 @@ describe("which tabs zoom as documents", () => {
     }
   });
 
-  it("leaves out rich pages, boards, drawings, SVG and Mermaid files, PDF and Word, the hex view, history and tabs that are not documents", () => {
-    for (const path of ["p.hmdoc", "c.canvas", "d.drawio", "d.dio", "i.svg", "m.mmd", "m.mermaid"]) expect(isZoomableTab(f(path)), path).toBe(false);
+  it("leaves out boards, drawings, SVG and Mermaid files, PDF and Word, the hex view, history and tabs that are not documents", () => {
+    for (const path of ["c.canvas", "d.drawio", "d.dio", "i.svg", "m.mmd", "m.mermaid"]) expect(isZoomableTab(f(path)), path).toBe(false);
     for (const mode of ["hex", "history"] as const) for (const path of ["r.pdf", "w.docx"]) expect(isZoomableTab(f(path, mode)), `${path} ${mode}`).toBe(false);
-    expect(isZoomableTab(f("w.docx", "edit"))).toBe(false);
     expect(isZoomableTab(f("a.bin", "hex"))).toBe(false);
     expect(isZoomableTab(f("a.md", "history"))).toBe(false);
     expect(isZoomableTab({ id: "t", kind: "find" })).toBe(false);
@@ -296,13 +295,12 @@ describe("which tabs zoom as documents", () => {
   it("scales PDF and Word preview pages itself, so the pane marks them without scaling their text", () => {
     for (const path of ["r.pdf", "R.PDF", "w.docx"]) {
       for (const mode of [undefined, "preview", "edit"] as const) {
-        if (path.endsWith("docx") && mode === "edit") continue;
         expect([path, mode, zoomKindOf(f(path, mode))]).toEqual([path, mode, "paged"]);
       }
     }
     expect(zoomKindOf(f("a.md", "live"))).toBe("text");
     expect(zoomKindOf({ id: "t", kind: "note" as const, ref: "d:1" })).toBe("text");
-    expect(zoomKindOf(f("p.hmdoc"))).toBeNull();
+    expect(zoomKindOf(f("p.canvas"))).toBeNull();
     for (const path of ["r.pdf", "w.docx"]) expect(hasTextColumn(f(path)), path).toBe(false);
   });
 
@@ -314,7 +312,7 @@ describe("which tabs zoom as documents", () => {
     expect(hasTextColumn(f("a.md", "bigfile"))).toBe(false);
     expect(hasTextColumn(f("code.ts"))).toBe(false);
     expect(hasTextColumn({ id: "t", kind: "new-file" })).toBe(false);
-    expect(hasTextColumn(f("p.hmdoc"))).toBe(false);
+    expect(hasTextColumn(f("p.canvas"))).toBe(false);
   });
 });
 

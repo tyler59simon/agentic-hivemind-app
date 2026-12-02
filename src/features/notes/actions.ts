@@ -8,19 +8,17 @@ import { retargetBookmarks } from "../../lib/bookmarks";
 import { classify } from "../../lib/errors";
 import { adoptLooseZoom } from "../../lib/docZoom";
 import { forgetMoved } from "../../lib/drafts";
-import { createDoc, createSection, deleteDoc, moveDoc, readDoc } from "../../documents/io";
+import { createDoc, createSection, deleteDoc, moveDoc } from "../../documents/io";
 import { NEW_CANVAS_TEXT } from "../canvas/model";
 import { NEW_BASE_TEXT } from "./bases";
 import { NEW_DRAWIO_TEXT } from "../drawio/starter";
 import { NEW_MERMAID_TEXT } from "../mermaid/starter";
 import { NEW_SVG_TEXT } from "../svg/svg";
-import { newPageText } from "../hmdoc/envelope";
 import { planFor, updateAutomatically, useRewritePlan } from "../links/plan";
-import { createDocx } from "../../lib/docx";
 import { createPdfBytes } from "../../lib/pdf";
-import { discardDocxUnder, docxKey, unsavedDocxUnder, useDocxStore, waitDocxSaves } from "../docx/store";
+import { discardDocxUnder, docxKey, useDocxStore } from "../docx/store";
 import { discardPdfUnder, pdfKey, unsavedPdfUnder, usePdfStore, waitPdfSaves } from "../pdf/store";
-import { fileName, folderOf, isBase, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isRichDoc, isSvg, notebooksQuery, pageTitle } from "../../lib/notebooks";
+import { fileName, folderOf, isBase, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isSvg, notebooksQuery, pageTitle } from "../../lib/notebooks";
 import { isLoose, saveAs, saveBytesAs } from "../../lib/opens";
 import { refuseWhenOpenElsewhere } from "../../lib/windows";
 import { untitledText } from "./untitled";
@@ -80,14 +78,6 @@ export async function newPage(client: QueryClient, notebook: string, folder = ""
   return path;
 }
 
-/** A new rich page (NS-3C): `Untitled.hmdoc` with one empty paragraph, under a free name. */
-export async function newRichPage(client: QueryClient, notebook: string, folder = "", title = "Untitled") {
-  const path = await createUnique(notebook, folder, title, newPageText, "hmdoc");
-  client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
-  openPage({ notebook, path });
-  return path;
-}
-
 /** A new canvas board (NS-7C): `Untitled.canvas` with no cards, under a free name. */
 export async function newCanvas(client: QueryClient, notebook: string, folder = "", title = "Untitled") {
   const path = await createUnique(notebook, folder, title, NEW_CANVAS_TEXT, "canvas");
@@ -128,23 +118,6 @@ export async function newSvg(client: QueryClient, notebook: string, folder = "",
   return path;
 }
 
-/** A new Word document: `Untitled.docx` with minimal OOXML structure. */
-export async function newDocx(client: QueryClient, notebook: string, folder = "", title = "Untitled") {
-  for (let n = 1; n < 100; n++) {
-    const name = n === 1 ? title : `${title} ${n}`;
-    const path = join(folder, `${name}.docx`);
-    try {
-      await createDocx(notebook, path);
-      client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
-      openPage({ notebook, path });
-      return path;
-    } catch (e) {
-      if (!/exists/i.test(String(e))) throw e;
-    }
-  }
-  throw new Error(`Too many documents named ${title} in this folder`);
-}
-
 /** A new blank PDF document: `Untitled.pdf` with one empty US Letter page (612 x 792 pt). */
 export async function newPdf(client: QueryClient, notebook: string, folder = "", title = "Untitled") {
   const { PDFDocument } = await import("pdf-lib");
@@ -166,41 +139,12 @@ export async function newPdf(client: QueryClient, notebook: string, folder = "",
   throw new Error(`Too many PDFs named ${title} in this folder`);
 }
 
-/** The text of a page as it is now: an open page's, unsaved edits included, else the file's. */
-async function currentText(ref: FileRef): Promise<string> {
-  const open = useDocuments.getState().docs[keyOf(ref)];
-  return open && open.status !== "loading" && open.status !== "error" ? open.text : (await readDoc(ref)).text;
-}
-
-/** Convert a Markdown page to a rich page beside it (the Markdown page is not changed) and open it. `text` is the text to
- *  convert when the caller has it (an open page). */
-export async function convertToRich(client: QueryClient, ref: FileRef, text?: string) {
-  const source = text ?? await currentText(ref);
-  const { convertMarkdown } = await import("../hmdoc/convert");
-  const converted = convertMarkdown(source, pageTitle(ref.path));
-  const path = await createUnique(ref.notebook, folderOf(ref.path), pageTitle(ref.path), converted, "hmdoc");
-  client.invalidateQueries({ queryKey: ["notebook-tree", ref.notebook] });
-  openPage({ notebook: ref.notebook, path });
-  return path;
-}
-
-/** Export a rich page to a Markdown page beside it. Returns where it went and what the Markdown could not keep. */
-export async function exportToMarkdown(client: QueryClient, ref: FileRef, text?: string) {
-  const source = text ?? await currentText(ref);
-  const { exportText } = await import("../hmdoc/toMarkdown");
-  const out = exportText(source, folderOf(ref.path));
-  if (!out.ok) throw new Error(out.reason);
-  const path = await createUnique(ref.notebook, folderOf(ref.path), pageTitle(ref.path), out.markdown);
-  client.invalidateQueries({ queryKey: ["notebook-tree", ref.notebook] });
-  return { path, report: out.report };
-}
-
-/** A conflict on a rich page or a canvas: the user's version goes to `Name (my edits).hmdoc` (or `.canvas`) beside it, under
- *  a free name. */
+/** A conflict on a canvas or a Draw.io board: the user's version goes to `Name (my edits).canvas` (or `.drawio`, `.dio`) beside
+ *  it, under a free name. */
 export async function saveBothVersions(client: QueryClient, ref: FileRef, text: string) {
   const canvas = isCanvas(ref.path);
   const drawio = isDrawio(ref.path);
-  const ext = canvas ? "canvas" : drawio ? (ref.path.toLowerCase().endsWith(".dio") ? "dio" : "drawio") : "hmdoc";
+  const ext = canvas ? "canvas" : drawio ? (ref.path.toLowerCase().endsWith(".dio") ? "dio" : "drawio") : "canvas";
   const stem = pageTitle(ref.path).replace(/\.(canvas|drawio|dio)$/i, "");
   const path = await createUnique(ref.notebook, folderOf(ref.path), `${stem} (my edits)`, text, ext);
   client.invalidateQueries({ queryKey: ["notebook-tree", ref.notebook] });
@@ -228,13 +172,11 @@ export async function movePath(client: QueryClient, notebook: string, from: stri
   let plan: Awaited<ReturnType<typeof planFor>> = null;
   try {
     await Promise.all([
-      waitDocxSaves(notebook, from),
       waitPdfSaves(notebook, from),
-      waitDocxSaves(notebook, to),
       waitPdfSaves(notebook, to),
     ]);
     // A page at the destination with unsaved edits would be overwritten by the move (Codex re-review of fa08348, F2).
-    if (unsavedUnder(notebook, to).length || unsavedDocxUnder(notebook, to).length || unsavedPdfUnder(notebook, to).length) {
+    if (unsavedUnder(notebook, to).length || unsavedPdfUnder(notebook, to).length) {
       throw new Error(`${to} has unsaved edits; save or discard them first`);
     }
     plan = await planFor(client, notebook, from, to);
@@ -339,7 +281,7 @@ export async function trashPath(client: QueryClient, notebook: string, path: str
   await refuseWhenOpenElsewhere(notebook, [path], "delete it");
   const done = await hold(notebook, path, "delete");
   try {
-    await Promise.all([waitDocxSaves(notebook, path), waitPdfSaves(notebook, path)]);
+    await waitPdfSaves(notebook, path);
     const ref = { notebook, path };
     const doc = useDocuments.getState().docs[keyOf(ref)];
     const binStamp = useDocxStore.getState().sessions[docxKey(ref)]?.stamp
@@ -377,7 +319,7 @@ export async function newPageHere(client: QueryClient) {
   await newPage(client, notebook, folder).catch((e) => toast(classify(e).message, "error"));
 }
 
-/** Make the page a missing `[[link]]` names: a rich page starts as a valid one, any other page is empty. */
+/** Make the page a missing `[[link]]` names: an empty page. */
 export async function createMissingPage(notebook: string, path: string) {
-  await createDoc(notebook, path, isRichDoc(path) ? newPageText(pageTitle(path)) : "");
+  await createDoc(notebook, path, "");
 }

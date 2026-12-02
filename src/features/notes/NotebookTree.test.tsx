@@ -46,3 +46,14 @@ describe("the agent edits badge of a folder notebook", () => {
   });
 });
 
+
+describe("the notebook actions menu", () => {
+  it("offers no Word document and no rich page: Word files are only shown, and Markdown is the one page format", async () => {
+    await edits(0);
+    await act(async () => (document.querySelector('[aria-label="Notebook actions"]') as HTMLButtonElement).click());
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent);
+    expect(items).toContain("New canvas");
+    expect(items).toContain("New PDF document");
+    expect(items.filter((t) => /Word|rich/i.test(t ?? ""))).toEqual([]);
+  });
+});

@@ -64,7 +64,6 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { FileTab } = await import("./FileTab");
 const { PrintHost, usePrintIntent, usePrintJob } = await import("./printPage");
 const { useExportReport } = await import("./exportReport");
-const { stringifyEnvelope } = await import("../hmdoc/envelope");
 const { useWorkspace } = await import("../../workspace/store");
 const { useApp } = await import("../../store");
 const docs = await import("../../documents/store");
@@ -360,18 +359,16 @@ describe("Export to HTML and Word", () => {
     await until(() => !document.querySelector(".print-root"), "the end of the export");
   });
 
-  it("a rich page offers Word only, and exports through its Markdown", async () => {
-    const heading = { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Plan" }] };
-    const hello = { type: "paragraph", content: [{ type: "text", text: "Hello" }] };
-    files.set("Plan.hmdoc", stringifyEnvelope({ schemaVersion: 1, format: "hivemind-rich", meta: { title: "Plan" }, content: { type: "doc", content: [heading, hello] } } as never));
-    exports.answer = { notebook: "nb-1", path: "Plan.docx" };
-    await open("Plan.hmdoc", undefined, ".rich-doc");
-    expect(await exportItems()).toEqual(["Export to Markdown…", "Export to Word…"]);
-    await click(item("Export to Word…"));
-    await until(() => toasts.length, "the toast");
-    expect(exports.saved.map((f) => f.name)).toEqual(["Plan.docx"]);
-    expect(new TextDecoder().decode(exports.saved[0].bytes.slice(0, 2))).toBe("PK");
-    expect(dialog()).toBeNull();
+  it("a .hmdoc file is plain text now and offers no export", async () => {
+    files.set("Plan.hmdoc", '{"content": {}}' + String.fromCharCode(10));
+    await open("Plan.hmdoc");
+    expect(document.querySelector(".cm-content")?.textContent).toContain('"content"');
+    expect([...document.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual(["Source", "History"]);
+    await click(document.querySelector('[aria-label="Page actions"]'));
+    expect(item("Copy path")).not.toBeNull();
+    expect(item("Export to Word…")).toBeNull();
+    expect(item("Export to PDF…")).toBeNull();
+    expect(item("Convert to rich page")).toBeNull();
   });
 });
 
@@ -469,15 +466,6 @@ describe("Print", () => {
     await open("notes.txt");
     await click(document.querySelector('[aria-label="Page actions"]'));
     expect(item("Copy path")).not.toBeNull();
-    expect(item("Print…")).toBeNull();
-  });
-
-  it("is not offered for a rich page", async () => {
-    const hello = { type: "paragraph", content: [{ type: "text", text: "Hello" }] };
-    files.set("Plan.hmdoc", stringifyEnvelope({ schemaVersion: 1, format: "hivemind-rich", meta: { title: "Plan" }, content: { type: "doc", content: [hello] } } as never));
-    await open("Plan.hmdoc", undefined, ".rich-doc");
-    await click(document.querySelector('[aria-label="Page actions"]'));
-    expect(item("Export to Word…")).not.toBeNull();
     expect(item("Print…")).toBeNull();
   });
 });

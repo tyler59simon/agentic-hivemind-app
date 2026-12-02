@@ -1,4 +1,4 @@
-// The editor of a `.canvas` file (NS-7C), loaded lazily like the `.hmdoc` editor. The board is drawn from the document
+// The editor of a `.canvas` file (NS-7C), loaded lazily. The board is drawn from the document
 // session's text and writes the whole file back through `onChange` after each gesture, so saving, drafts, history, the hash
 // precondition and the changed-on-disk banner work as for every page. Opening or looking at a board never writes it.
 //

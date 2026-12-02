@@ -4,7 +4,10 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// Bump when a table, a column or what an extractor stores changes: the next start drops the database and indexes again.
-pub const VERSION: u32 = 4;
+///
+/// 5 (2026-12-02): `.hmdoc` pages were removed, so a version 4 database, which holds `hmdoc` rows, is dropped and the
+/// notebooks are read again without them.
+pub const VERSION: u32 = 5;
 
 const TABLES: &str = "
 CREATE TABLE pages (

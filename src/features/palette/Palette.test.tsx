@@ -15,7 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\one", title: "Main", added: "" }, { id: "nb-2", path: "C:\\two", title: "Work", added: "" }];
-      case "index_pages": if (indexFails) throw new Error("The search index is not available"); return [page("nb-1", "Inbox.md"), page("nb-1", "Projects/Plan.hmdoc", "hmdoc"), page("nb-2", "Journal.md"), page("nb-2", "board.canvas", "canvas"), page("nb-9", "Gone.md")];
+      case "index_pages": if (indexFails) throw new Error("The search index is not available"); return [page("nb-1", "Inbox.md"), page("nb-1", "Projects/Plan.md"), page("nb-2", "Journal.md"), page("nb-2", "board.canvas", "canvas"), page("nb-9", "Gone.md")];
       case "notebook_tree": return { entries: args.id === "nb-1" ? [{ path: "Tree only.md", kind: "page" }, { path: "pic.png", kind: "other" }] : [], truncated: false };
       case "open_recent": return [];
       case "lm": return { exit_code: 0, error: null, result: { notes: [] } };

@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\nb", title: "Notebook", added: "" }];
-      case "docx_read": return { doc: { type: "doc", content: [{ type: "paragraph" }] }, media: {}, sha256: "sha", size: 4096, mtimeMs: 1, readOnly: null, warnings: [], hasHeadersFooters: false };
+      case "docx_read": return { sha256: "sha", size: 4096, mtimeMs: 1, readOnly: null };
       case "docx_raw": return new ArrayBuffer(16);
       default: return null;
     }

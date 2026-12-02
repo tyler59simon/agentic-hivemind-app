@@ -144,9 +144,9 @@ pub fn remove_notebook(conn: &Connection, sem: &Semantic, notebook: &str) -> rus
     Ok(())
 }
 
-/// The bytes to index (at most `READ_CAP`, or a whole rich page) and the hash of the whole file, as the editor's save
+/// The bytes to index (at most `READ_CAP`) and the hash of the whole file, as the editor's save
 /// precondition has it. A file over 64 MB is indexed by its name only.
-fn read_for_index(full: &Path, kind: &str) -> std::io::Result<(Vec<u8>, String)> {
+fn read_for_index(full: &Path) -> std::io::Result<(Vec<u8>, String)> {
     let mut file = std::fs::File::open(full)?;
     let mut bytes = Vec::new();
     file.by_ref().take(MAX_READ + 1).read_to_end(&mut bytes)?;
@@ -154,7 +154,7 @@ fn read_for_index(full: &Path, kind: &str) -> std::io::Result<(Vec<u8>, String)>
         return Ok((Vec::new(), String::new()));
     }
     let hash = crate::files::sha256(&bytes);
-    bytes.truncate(if kind == "hmdoc" { extract::HMDOC_CAP } else { READ_CAP });
+    bytes.truncate(READ_CAP);
     Ok((bytes, hash))
 }
 
@@ -165,7 +165,7 @@ pub fn related_text(reach: &Reach, rel: &str) -> String {
     let Ok(full) = reach.file(rel) else { return String::new() };
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let Some(kind) = kind_of(name) else { return String::new() };
-    let Ok((bytes, _)) = read_for_index(&full, kind) else { return String::new() };
+    let Ok((bytes, _)) = read_for_index(&full) else { return String::new() };
     let page = extract::extract(kind, name, &bytes);
     let first = units::cut(&page.title, &page.lines).into_iter().find(|u| u.text != page.title.trim()).and_then(|u| u.text.split_once('\n').map(|(_, text)| text.split_whitespace().collect::<Vec<_>>().join(" ")));
     let text = match first {
@@ -211,7 +211,7 @@ pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &s
             return Err(format!("{rel} was not indexed: {why}"));
         }
     };
-    let (bytes, hash) = read_for_index(&full, kind).map_err(|e| format!("Could not read {}: {e}", full.display()))?;
+    let (bytes, hash) = read_for_index(&full).map_err(|e| format!("Could not read {}: {e}", full.display()))?;
     if mode != Mode::Force && let Some(k) = known {
         let same: Option<String> = conn.query_row("SELECT sha256 FROM pages WHERE id = ?1", [k.id], |r| r.get(0)).ok();
         if same.as_deref() == Some(hash.as_str()) && !hash.is_empty() {
@@ -568,7 +568,7 @@ pub fn embed_pass(conn: &mut Connection, sem: &Semantic, roots: &[Root], progres
                 continue;
             };
             let Ok(meta) = std::fs::metadata(&full) else { continue };
-            let result = read_for_index(&full, kind).map_err(|e| format!("Could not read {}: {e}", full.display())).and_then(|(bytes, hash)| {
+            let result = read_for_index(&full).map_err(|e| format!("Could not read {}: {e}", full.display())).and_then(|(bytes, hash)| {
                 if hash == *sha {
                     let name = rel.rsplit('/').next().unwrap_or(rel);
                     let page = extract::extract(kind, name, &bytes);

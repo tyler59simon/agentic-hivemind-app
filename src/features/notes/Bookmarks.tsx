@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { treeQuery } from "../../documents/io";
 import { bookmarkKey, moved, removeBookmark, retitled, sameBookmark, updateBookmarks, useBookmarkRows, isMissing, type Bookmark, type BookmarkKind, type Existence, type Row } from "../../lib/bookmarks";
 import { classify } from "../../lib/errors";
-import { isMarkdown, isRichDoc } from "../../lib/notebooks";
+import { isMarkdown } from "../../lib/notebooks";
 import { recentQuery } from "../../lib/opens";
 import { Menu } from "../../ui/Menu";
 import { toast } from "../../ui/toast";
@@ -76,7 +76,7 @@ export function BookmarksSection() {
           {rows.map((row) => {
             const b = row.bookmark;
             const missing = isMissing(b, known);
-            const Icon = b.kind === "file" && b.path && !isMarkdown(b.path) && !isRichDoc(b.path) ? File : ICONS[b.kind];
+            const Icon = b.kind === "file" && b.path && !isMarkdown(b.path) ? File : ICONS[b.kind];
             return (
               <li key={bookmarkKey(row.store, b)} data-bookmark={bookmarkKey(row.store, b)} className={`tree-row bookmark-row${missing ? " missing" : ""}`}>
                 {renaming && renaming.row.store === row.store && sameBookmark(renaming.row.bookmark, b)

@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     const path = a?.path as string;
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\nb", title: "Notebook", added: "" }];
-      case "notebook_tree": return { entries: [...files.keys()].map((p) => ({ path: p, kind: /\.(md|hmdoc)$/.test(p) ? "page" : /\.canvas$/.test(p) ? "text" : "other" })), truncated: false };
+      case "notebook_tree": return { entries: [...files.keys()].map((p) => ({ path: p, kind: /\.md$/.test(p) ? "page" : /\.canvas$/.test(p) ? "text" : "other" })), truncated: false };
       case "file_read":
         if (!files.has(path)) throw new Error(`${path} not found`);
         return { text: files.get(path), sha256: sha(files.get(path)!), size: files.get(path)!.length, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf" }, readOnly: null, binary: false };

@@ -11,7 +11,7 @@ Range.prototype.getClientRects = function () { return [] as unknown as DOMRectLi
 Range.prototype.getBoundingClientRect = function () { return new DOMRect(); };
 Element.prototype.scrollIntoView = () => {};
 
-const files = new Map<string, string>([["A.md", "# A\n\ntext\n"], ["B.txt", "plain\n"], ["P.hmdoc", "{}"]]);
+const files = new Map<string, string>([["A.md", "# A\n\ntext\n"], ["B.txt", "plain\n"]]);
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, a: Record<string, unknown>) => {
@@ -63,7 +63,6 @@ beforeEach(() => {
       { id: "live", kind: "file", file: file("A.md"), mode: "live" },
       { id: "src", kind: "file", file: file("A.md"), mode: "source" },
       { id: "text", kind: "file", file: file("B.txt") },
-      { id: "page", kind: "file", file: file("P.hmdoc") },
       { id: "note", kind: "note", ref: "d:1", mode: "reading" },
       { id: "new", kind: "new-note" },
       { id: "newfile", kind: "new-file" },
@@ -82,7 +81,7 @@ afterEach(async () => {
   applyPaperDefault("theme", false);
 });
 
-const KINDS = ["read", "live", "src", "text", "page", "note", "new", "newfile"];
+const KINDS = ["read", "live", "src", "text", "note", "new", "newfile"];
 
 describe("the pane of a document tab", () => {
   it("is plain under the theme's background", async () => {

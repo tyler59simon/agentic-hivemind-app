@@ -1,5 +1,5 @@
 // How the embeds are drawn (NS-3D, MD-1 stage C): DOM, never React and never an iframe. Each embed draws as
-// `(box, attrs, env) => cleanup`, so the same drawing serves a `.hmdoc` node view, a Live widget and Reading. A view reads
+// `(box, attrs, env) => cleanup`, so the same drawing serves a Live widget and Reading. A view reads
 // what it shows (a note, a diagram, a file, a PDF page) and never writes the page by itself: it calls `env.update` or
 // `env.edit` and the page decides. A source that is missing draws a placeholder with the stored title, not an error page.
 import { EditorState, Compartment } from "@codemirror/state";

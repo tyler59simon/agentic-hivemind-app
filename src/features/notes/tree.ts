@@ -11,8 +11,7 @@ export interface Node {
 }
 
 const low = (s: string) => s.toLowerCase();
-const PAGE = /\.(md|markdown|hmdoc)$/i;
-const RICH = /\.hmdoc$/i;
+const PAGE = /\.(md|markdown)$/i;
 
 /** Sort one folder's children: the sidecar's order first, then folders, then by name. */
 function sorted(nodes: Node[], order: string[] | undefined): Node[] {
@@ -37,15 +36,9 @@ export function buildTree(entries: Entry[], meta?: NotebookMeta): Node[] {
   }
   const build = (folder: string): Node[] => {
     const here = byFolder.get(low(folder)) ?? [];
-    // A folder named like a page holds that page's subpages; when `Plan.md` and `Plan.hmdoc` both exist the folder is the
-    // Markdown page's, whatever order they are listed in (R1-15).
+    // A folder named like a page holds that page's subpages; the later page wins between two of a name.
     const pages = new Map<string, Node>();
-    for (const n of here.filter((x) => x.kind === "page")) {
-      const key = low(n.name.replace(PAGE, ""));
-      const had = pages.get(key);
-      // The later page wins between two of a kind, as it always did; a rich page never takes the folder from a Markdown one.
-      if (!had || !(RICH.test(n.name) && !RICH.test(had.name))) pages.set(key, n);
-    }
+    for (const n of here.filter((x) => x.kind === "page")) pages.set(low(n.name.replace(PAGE, "")), n);
     const out: Node[] = [];
     for (const node of here) {
       if (node.kind === "dir") {
@@ -148,7 +141,7 @@ export function ancestors(path: string): string[] {
   const out: string[] = [];
   for (let i = 1; i < parts.length; i++) {
     const folder = parts.slice(0, i).join("/");
-    out.push(folder, `${folder}.md`, `${folder}.hmdoc`);
+    out.push(folder, `${folder}.md`);
   }
   return out.map(low);
 }

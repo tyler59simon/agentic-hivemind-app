@@ -100,8 +100,8 @@ export interface Capabilities {
   docs?: { version: number; max_page_bytes: number; folder_policy?: boolean | number; accept_edited?: boolean;
     /** 1: `doc read --file` and `doc propose --file` for folder notebook pages, and folder proposals in `proposals`. */
     folder_proposals?: number;
-    /** 1: every file of a document folder is a page: text files (UTF-8 or cp1252) can be proposed to; binary, PDF, Word,
-     *  `.hmdoc` and `.canvas` files are read-only. */
+    /** 1: every file of a document folder is a page: text files (UTF-8 or cp1252) can be proposed to; binary, PDF, Word
+     *  and `.canvas` files are read-only. */
     files?: number;
     /** `doc read` returns the text of Word documents, and of PDFs when `pdf` is true (pypdf installed). */
     extract?: { docx?: boolean; pdf?: boolean } };

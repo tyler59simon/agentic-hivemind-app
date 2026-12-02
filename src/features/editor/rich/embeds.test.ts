@@ -319,14 +319,14 @@ describe("review fixes", () => {
     expect(resolveFile("Fresh.excalidraw", { notebook: nb("nbB"), folder: "" })).toBeNull();
   });
 
-  it("R16: the dialogs of a Markdown page are told to hide the fields Markdown does not save", async () => {
+  it("R16: the dialogs of a Markdown page hide the fields Markdown does not save", async () => {
     picks.dialogProps.length = 0;
     picks.next = { file: "x.pdf", page: 1, title: "" };
     const { view } = editor("![[x.pdf]]\n\nEnd", -1);
     await settle();
     view.dom.querySelector<HTMLButtonElement>(".md-embed-bar button")!.click();
     await settle(60);
-    expect(picks.dialogProps[0].markdown).toBe(true);
+    expect(picks.dialogProps[0]).not.toHaveProperty("markdown");
   });
 
   it("R17: a click on a drawing's picture opens the drawing editor", async () => {

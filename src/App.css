@@ -112,7 +112,7 @@
   --doc-line-height: 1.6;
   --doc-width: 54rem;
   /* The spacing scale (DESK-TYPE): --sp-N is N / 20 rem (--sp-10 is .5rem), the steps the padding, gap and margin of the
-     interface use. Document text (.markdown, .md-editor, Hmdoc pages, docx and PDF pages, the scrolling text of a canvas card) keeps its own spacing. The compact
+     interface use. Document text (.markdown, .md-editor, docx and PDF pages, the scrolling text of a canvas card) keeps its own spacing. The compact
      density below replaces every step with three quarters of it, and shortens the fixed row and control heights. */
   --sp-2: .1rem;
   --sp-3: .15rem;
@@ -905,7 +905,7 @@ input[type="checkbox"] { accent-color: var(--success); }
 .result-meta { display: flex; gap: var(--sp-8); align-items: center; flex-wrap: wrap; }
 
 .note { max-width: 54rem; padding: var(--sp-28) var(--sp-32) 4rem; }
-/* The reading column of a Markdown note (Reading, Source, Live, memory notes) follows the Settings width; Hmdoc, Canvas, Draw.io and the rest keep 54rem. */
+/* The reading column of a Markdown note (Reading, Source, Live, memory notes) follows the Settings width; Canvas, Draw.io and the rest keep 54rem. */
 .note.doc-column { max-width: calc(var(--doc-width) * var(--doc-zoom, 1)); }
 /* Full width has no length to multiply (`calc(none * 1)` would be invalid), so it is stated: the column fills the pane at any zoom,
    and the text wraps there. Typography sets the attribute on <html>. */
@@ -1656,77 +1656,11 @@ sup.wiki-cite .removed { color: var(--muted); text-decoration: line-through; }
 .item-row.on { background: var(--bg-active); }
 button.icon { border: none; padding: var(--sp-5); }
 
-/* The rich editor (from NS-3B), used by .hmdoc pages: a page drawn without Markdown syntax. */
-.rich-editor { display: flex; flex-direction: column; min-height: 22rem; }
-/* Node views hide parts with the hidden attribute; their own display rules must not show them (UI pass of NS-3B). */
-.rich-editor [hidden] { display: none !important; }
-.rich-toolbar .icon-button.active { background: var(--accent-soft); color: var(--fg); }
-.rich-toolbar-sep { width: 1px; align-self: stretch; margin: var(--sp-4) var(--sp-6); background: var(--border); }
-.rich-wrap { position: relative; padding-left: 1.6rem; }
-.rich-host { min-height: 20rem; }
-.rich-doc { outline: none; white-space: pre-wrap; min-height: 20rem; padding-bottom: 6rem; }
-.rich-doc p.is-editor-empty:first-child::before, .rich-doc .is-empty::before { content: attr(data-placeholder); color: var(--muted); float: left; height: 0; pointer-events: none; }
-.rich-doc blockquote p { margin: .2rem 0; }
-.rich-doc ul[data-type], .rich-doc li[data-checked] { list-style: none; }
-.rich-doc li[data-checked] { display: flex; gap: .45rem; align-items: flex-start; margin-left: -1.3rem; }
-.rich-doc li[data-checked] > label { flex: none; margin-top: .3rem; }
-.rich-doc li[data-checked] > div { flex: 1; min-width: 0; }
-.rich-doc li[data-checked][data-checked="true"] > div { color: var(--muted); text-decoration: line-through; }
-.rich-doc table { border-collapse: collapse; margin: .6rem 0; table-layout: fixed; }
-.rich-doc th, .rich-doc td { border: 1px solid var(--border); padding: .25rem .5rem; min-width: 4rem; vertical-align: top; position: relative; }
-.rich-doc th { background: var(--bg-alt); font-weight: 700; }
-.rich-doc td p, .rich-doc th p { margin: 0; }
-.rich-doc .selectedCell::after { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
-.rich-doc hr { border: none; border-top: 2px solid var(--border); margin: 1.2rem 0; }
-.rich-doc hr.ProseMirror-selectednode { border-top-color: var(--accent); }
-.rich-doc a { color: var(--accent); cursor: text; }
-.rich-atom.rich-selected, .rich-doc .ProseMirror-selectednode { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
-.rich-wikilink { color: var(--accent); text-decoration: underline dotted; cursor: pointer; }
-.rich-math { display: inline-block; }
-.rich-math-block { display: block; text-align: center; padding: .4rem 0; margin: .4rem 0; overflow-x: auto; cursor: pointer; }
-.rich-fnref { font-size: .75em; vertical-align: super; color: var(--accent); cursor: default; }
-.rich-fnref::before { content: "["; } .rich-fnref::after { content: "]"; }
-.rich-footnote { border-top: 1px solid var(--border-soft); padding-top: .3rem; margin-top: .6rem; font-size: .95rem; }
-.rich-footnote::before { content: "[^" attr(data-footnote) "]: "; color: var(--muted); font-size: .85rem; }
-.rich-raw-inline { font-family: var(--font-mono); font-size: .88em; color: var(--muted); background: var(--bg-code); border-radius: .3rem; padding: 0 .25rem; }
-.rich-raw-inline.rich-comment { font-style: italic; opacity: .75; }
-.rich-raw { margin: .5rem 0; border: 1px dashed var(--border-strong); border-radius: .4rem; background: var(--bg-code); white-space: normal; }
-.rich-raw-label { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: .25rem .6rem 0; }
-.rich-raw-code .cm-editor { background: transparent; font-size: .9rem; }
-.rich-raw-code .cm-editor.cm-focused { outline: none; }
-.rich-image img { max-width: 100%; border-radius: .3rem; vertical-align: middle; }
+/* A missing picture or file in a Markdown page, and in canvas cards. */
 .rich-missing { color: var(--muted); font-style: italic; border: 1px dashed var(--border); border-radius: .3rem; padding: 0 .3rem; }
-.rich-embed { display: inline-block; max-width: 100%; }
-.rich-embed.rich-embed-page { display: block; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: .4rem; padding: .3rem .8rem .5rem; margin: .4rem 0; background: var(--bg-alt); white-space: normal; }
-.rich-embed-head { display: flex; justify-content: space-between; gap: 1rem; font-size: .85rem; color: var(--muted); padding-bottom: .2rem; }
-.rich-embed-body { max-height: 28rem; overflow: auto; }
-.rich-callout { --callout: var(--accent); position: relative; margin: .8rem 0; padding: .4rem .9rem; border-left: 3px solid var(--callout); border-radius: 0 .4rem .4rem 0; background: color-mix(in srgb, var(--callout) 10%, transparent); }
-.rich-callout-chip { float: right; border: none; background: none; color: var(--callout); font-size: .8rem; padding: 0 .2rem; cursor: pointer; }
-.rich-callout-title { font-weight: 700; color: var(--callout); min-height: 1.4em; }
-.rich-callout-content > p { margin: .2rem 0; }
-.rich-callout-menu { position: absolute; right: .4rem; top: 1.8rem; z-index: 20; display: grid; padding: var(--sp-6); background: var(--bg-alt); border: 1px solid var(--border-strong); border-radius: .5rem; }
-.rich-callout-menu button { border: none; text-align: left; padding: var(--sp-4) var(--sp-12); }
-.rich-code { position: relative; margin: .6rem 0; }
-.rich-code-bar { position: absolute; right: .4rem; top: .3rem; z-index: 1; }
-.rich-code-lang { width: 8rem; font-size: .8rem; padding: 0 .3rem; background: transparent; border: 1px solid transparent; color: var(--muted); text-align: right; }
-.rich-code-lang:hover, .rich-code-lang:focus { border-color: var(--border); background: var(--bg-input); }
-.rich-code pre { margin: 0; white-space: pre; }
-.rich-mermaid { margin-top: .4rem; overflow-x: auto; white-space: normal; }
-.rich-mermaid svg { display: block; max-width: 100%; }
-.rich-attaching { color: var(--muted); font-style: italic; border: 1px dashed var(--border); border-radius: 4px; padding: 0 4px; }
-.rich-grip { position: absolute; left: 0; width: 1.2rem; height: 1.5rem; padding: 0; border: none; background: none; color: var(--muted); cursor: grab; touch-action: none; font-size: .8rem; letter-spacing: -.15em; opacity: .55; }
-.rich-grip:hover { opacity: 1; color: var(--fg); background: var(--bg-hover); border-radius: .3rem; }
-.rich-drop-line { position: absolute; left: 1.6rem; right: 0; height: 2px; background: var(--accent); pointer-events: none; }
-.rich-slash { position: absolute; z-index: 30; list-style: none; margin: 0; padding: var(--sp-6); min-width: 15rem; max-height: 22rem; overflow: auto; background: var(--bg-alt); border: 1px solid var(--border-strong); border-radius: .5rem; }
-.rich-slash button { display: flex; justify-content: space-between; gap: var(--sp-20); width: 100%; border: none; padding: var(--sp-6) var(--sp-12); text-align: left; }
-.rich-slash button.active { background: var(--bg-active); }
-.rich-popover { position: absolute; z-index: 30; width: min(26rem, 100%); padding: var(--sp-14); display: grid; gap: var(--sp-10); }
-.rich-popover label { display: grid; gap: var(--sp-4); }
-.rich-popover textarea { font-family: var(--font-mono); }
 
-/* Rich pages (NS-3C): the palette, power tables, columns, toggles, page width and cover. Colours are stored by name and
-   drawn through these variables, so one page reads in every theme: a foreground for text, a background for highlights
-   and cells. Dark values are the default; the light theme overrides them. */
+/* The colour palette: named colours drawn through these variables, so they read in every theme (the canvas uses them): a
+   foreground for text, a background for fills. Dark values are the default; the light theme overrides them. */
 :root {
   --pal-gray-fg: #b6bdc6; --pal-gray-bg: #3b414a;
   --pal-red-fg: #ff8d8d; --pal-red-bg: #5c2632;
@@ -1748,70 +1682,12 @@ button.icon { border: none; padding: var(--sp-5); }
   --pal-purple-fg: #6a3fb5; --pal-purple-bg: #eadeff;
   --pal-pink-fg: #b0286f; --pal-pink-bg: #ffdbec;
 }
-.hm-tc-gray { color: var(--pal-gray-fg); } .hm-tc-red { color: var(--pal-red-fg); } .hm-tc-orange { color: var(--pal-orange-fg); } .hm-tc-yellow { color: var(--pal-yellow-fg); }
-.hm-tc-green { color: var(--pal-green-fg); } .hm-tc-blue { color: var(--pal-blue-fg); } .hm-tc-purple { color: var(--pal-purple-fg); } .hm-tc-pink { color: var(--pal-pink-fg); }
-.rich-doc mark.hm-hl { color: inherit; border-radius: .2rem; padding: 0 .1rem; }
-.rich-doc .hm-hl-gray, .rich-doc .hm-bg-gray, .hm-swatch.hm-bg-gray { background: var(--pal-gray-bg); }
-.rich-doc .hm-hl-red, .rich-doc .hm-bg-red, .hm-swatch.hm-bg-red { background: var(--pal-red-bg); }
-.rich-doc .hm-hl-orange, .rich-doc .hm-bg-orange, .hm-swatch.hm-bg-orange { background: var(--pal-orange-bg); }
-.rich-doc .hm-hl-yellow, .rich-doc .hm-bg-yellow, .hm-swatch.hm-bg-yellow { background: var(--pal-yellow-bg); }
-.rich-doc .hm-hl-green, .rich-doc .hm-bg-green, .hm-swatch.hm-bg-green { background: var(--pal-green-bg); }
-.rich-doc .hm-hl-blue, .rich-doc .hm-bg-blue, .hm-swatch.hm-bg-blue { background: var(--pal-blue-bg); }
-.rich-doc .hm-hl-purple, .rich-doc .hm-bg-purple, .hm-swatch.hm-bg-purple { background: var(--pal-purple-bg); }
-.rich-doc .hm-hl-pink, .rich-doc .hm-bg-pink, .hm-swatch.hm-bg-pink { background: var(--pal-pink-bg); }
-.hm-swatch { display: inline-block; width: .9em; height: .9em; margin-right: .5em; border: 1px solid var(--border-strong); border-radius: .2em; vertical-align: -.1em; }
-.menu-list button:has(.hm-swatch) { display: flex; align-items: center; }
 
-/* Page width and cover. */
-.hmdoc-page { width: 100%; margin: 0 auto; }
-.hmdoc-width-normal .hmdoc-page { max-width: 48rem; }
-.hmdoc-width-wide .hmdoc-page { max-width: 76rem; }
-.hmdoc-width-full .hmdoc-page { max-width: none; }
-.hmdoc-cover { position: relative; display: flex; align-items: center; justify-content: flex-end; min-height: 1.6rem; margin: .3rem 0 .6rem; border-radius: .4rem; overflow: hidden; }
-.hmdoc-cover.has-cover { min-height: 8rem; max-height: 16rem; justify-content: center; background: var(--bg-alt); }
-.hmdoc-cover img { display: block; width: 100%; max-height: 16rem; object-fit: cover; }
-.hmdoc-cover-button { position: absolute; right: .4rem; top: .2rem; border: none; background: transparent; color: var(--muted); font-size: .85rem; opacity: .75; }
-.hmdoc-cover.has-cover .hmdoc-cover-button { background: var(--bg-alt); opacity: .9; }
-.hmdoc-cover-button:hover { opacity: 1; color: var(--fg); }
-.hmdoc-cover:focus-visible { outline: 2px solid var(--accent); }
-
-/* Power tables. */
-.hmdoc-doc th, .hmdoc-doc td { white-space: normal; }
-.hmdoc-doc .tableWrapper { overflow-x: auto; }
-.hmdoc-doc .column-resize-handle { position: absolute; right: -2px; top: 0; bottom: 0; width: 4px; background: var(--accent); pointer-events: none; }
-.hmdoc-doc.resize-cursor { cursor: col-resize; }
-.hmdoc-doc .hm-row-hidden, .hmdoc-doc .hm-table-hidden { display: none; }
-.hmdoc-doc .hm-formula-src { display: none; }
-.hm-formula { font-variant-numeric: tabular-nums; cursor: text; }
-.hm-formula-error { color: var(--error); font-weight: 600; }
-.hm-sorted { margin: .6rem 0; white-space: normal; }
-.hm-sorted-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .2rem; }
-/* The note and both buttons share a line: the note gives way first, and the bar wraps only when the pane is narrow. */
-.hm-sorted-note { flex: 1 1 12rem; min-width: 0; color: var(--muted); font-size: .85rem; }
-.hm-sorted-bar button { flex: none; font-size: .8rem; padding: .1rem .5rem; white-space: nowrap; }
-.hm-copy.rich-doc { min-height: 0; padding-bottom: 0; }
-.hm-sorted table { border-collapse: collapse; table-layout: auto; }
-.hm-sorted th, .hm-sorted td { border: 1px solid var(--border); padding: .25rem .5rem; min-width: 4rem; vertical-align: top; }
-.hm-sorted th { background: var(--bg-alt); font-weight: 700; }
-.hm-sorted td p, .hm-sorted th p { margin: 0; }
+/* A labelled row in the embed dialogs. */
 .hm-view-row { display: flex; align-items: center; gap: .5rem; margin: .5rem 0; flex-wrap: wrap; }
 .hm-view-row > span { min-width: 8rem; }
 
-/* Columns and toggles. */
-.hm-columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1rem; margin: .6rem 0; }
-.hm-column { min-width: 0; padding: .1rem .6rem; border: 1px dashed var(--border); border-radius: .3rem; }
-.hm-toggle { position: relative; margin: .5rem 0; padding-left: 1.4rem; }
-.hm-toggle-caret { position: absolute; left: 0; top: .05rem; border: none; background: none; color: var(--muted); padding: 0 .2rem; cursor: pointer; }
-.hm-toggle-summary { font-weight: 600; min-height: 1.4em; }
-.hm-toggle.closed .hm-toggle-content > :not(.hm-toggle-summary) { display: none; }
-
-/* Column alignment of a rich page table, and the icon that tells a rich page from a Markdown page of the same name. */
-.rich-doc .hm-align-left { text-align: left; }
-.rich-doc .hm-align-center { text-align: center; }
-.rich-doc .hm-align-right { text-align: right; }
-.tab-icon { flex: none; opacity: .75; }
-
-/* Embeds of a rich page (NS-3D). */
+/* Embeds of a Markdown page (NS-3D, MD-1 stage C). */
 .hm-embed { display: block; margin: .5rem 0; white-space: normal; }
 .hm-notecard, .hm-code-range, .hm-pdf, .hm-embed-missing { border: 1px solid var(--border); border-radius: .4rem; background: var(--bg-alt); padding: .5rem .8rem; }
 .hm-notecard { border-left: 3px solid var(--accent); }
@@ -1833,7 +1709,7 @@ button.icon { border: none; padding: var(--sp-5); }
 .hm-gallery-item img { display: block; width: 100%; height: 100%; object-fit: cover; aspect-ratio: 4 / 3; }
 .hm-drawing-block { position: relative; }
 .hm-drawing-edit { position: absolute; top: .4rem; right: .4rem; opacity: 0; background: var(--bg-alt); color: var(--fg); border: 1px solid var(--border-strong); border-radius: .4rem; padding: .2rem .6rem; cursor: pointer; }
-.hm-drawing-block:hover .hm-drawing-edit, .hm-drawing-block.rich-selected .hm-drawing-edit, .hm-drawing-edit:focus { opacity: 1; }
+.hm-drawing-block:hover .hm-drawing-edit, .hm-drawing-edit:focus { opacity: 1; }
 .hm-lightbox { position: fixed; inset: 0; z-index: 2000; background: rgba(0, 0, 0, .85); display: flex; align-items: center; justify-content: center; outline: none; }
 .hm-lightbox img { max-width: 92vw; max-height: 86vh; object-fit: contain; }
 .hm-lightbox-label { position: absolute; bottom: .8rem; left: 0; right: 0; text-align: center; color: #fff; font-size: .9rem; }
@@ -1848,22 +1724,6 @@ button.icon { border: none; padding: var(--sp-5); }
 .hm-pick-grid label { display: flex; flex-direction: column; gap: var(--sp-4); }
 .hm-pick-grid img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: .3rem; }
 
-/* Free-positioned blocks: frames are placed by their stored x, y, width, height and z. */
-.hm-freeform { position: relative; isolation: isolate; margin: .6rem 0; border: 1px dashed var(--border); border-radius: .4rem; overflow: auto;
-  background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 8px 8px; }
-.hm-freeform.readonly { border-color: transparent; background-image: none; }
-.hm-freeform-canvas { position: relative; height: 100%; min-width: 100%; }
-.hm-freeform-bar { position: absolute; top: .2rem; right: .3rem; z-index: 5; }
-.hm-freeform.readonly .hm-freeform-bar { display: none; }
-.hm-frame { position: absolute; box-sizing: border-box; border: 1px solid var(--border); border-radius: .3rem; background: var(--bg); display: flex; flex-direction: column; }
-.hm-frame.readonly { border-color: transparent; background: transparent; }
-.hm-frame-handle { flex: none; display: flex; justify-content: space-between; align-items: center; height: 1.2rem; padding: 0 .3rem; cursor: grab; color: var(--muted); background: var(--bg-alt); border-radius: .3rem .3rem 0 0; user-select: none; touch-action: none; }
-.hm-frame-handle:active { cursor: grabbing; }
-.hm-frame.readonly .hm-frame-handle, .hm-frame.readonly .hm-frame-corner { display: none; }
-.hm-frame-remove { border: none; background: none; color: var(--muted); cursor: pointer; padding: 0 .2rem; }
-.hm-frame-content { flex: 1; min-height: 0; overflow: auto; padding: .2rem .5rem; }
-.hm-frame-corner { position: absolute; right: 0; bottom: 0; width: .9rem; height: .9rem; cursor: nwse-resize; touch-action: none;
-  background: linear-gradient(135deg, transparent 50%, var(--muted) 50%); border-radius: 0 0 .3rem 0; }
 
 /* The drawing editor: Excalidraw over the whole window (below dialogs, z 40, and toasts, z 60). Its links to excalidraw.com, library browsing and help are hidden. */
 .hm-drawing { position: fixed; inset: 0; z-index: 38; background: var(--bg); display: flex; flex-direction: column; }
@@ -2096,24 +1956,18 @@ button.owner-chip { cursor: pointer; }
 .drawio-page-rename { width: 8rem; font-size: .82rem; padding: var(--sp-3) var(--sp-7); }
 .drawio-page-add { font-size: .82rem; padding: var(--sp-4) var(--sp-10); }
 
-/* Word (.docx) preview, Tiptap editor, and shared binary history. */
-.file-editor:has(> .docx-preview-shell), .file-editor:has(> .docx-editor-shell) { display: flex; flex-direction: column; overflow: hidden; }
-.docx-preview-shell, .docx-editor-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* Word (.docx) preview and shared binary history. */
+.file-editor:has(> .docx-preview-shell) { display: flex; flex-direction: column; overflow: hidden; }
+.docx-preview-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .docx-preview-bar { display: flex; gap: var(--sp-6); align-items: center; padding: var(--sp-7) var(--sp-16); border-bottom: 1px solid var(--border); background: var(--bg-alt); }
 .docx-preview-bar button { font-size: .82rem; padding: var(--sp-4) var(--sp-10); }
 .docx-preview-bar button.on { background: var(--accent-soft); border-color: var(--accent); }
-.docx-preview-scroll, .docx-editor-scroll { flex: 1; min-height: 0; overflow: auto; padding: 1.25rem; background: var(--bg-alt); }
+.docx-preview-scroll { flex: 1; min-height: 0; overflow: auto; padding: 1.25rem; background: var(--bg-alt); }
 /* The box that takes the zoomed size is centred when it fits, and starts at the left edge when it is wider than the area. The zoomed
    box inside keeps the size at 100% and is scaled from its top left corner. */
 .docx-preview-scale { width: fit-content; margin: 0 auto; overflow: clip; overflow-clip-margin: 14px; }
 .docx-preview-zoomed { width: max-content; transform-origin: 0 0; }
 .docx-preview-host .docx-wrapper { background: transparent !important; padding: 0 !important; }
-.docx-page-sheet { max-width: 52rem; min-height: 36rem; margin: 0 auto; padding: 2rem 2.5rem; background: #ffffff; color: #111827; border: 1px solid var(--border); border-radius: .35rem; box-shadow: 0 2px 10px rgba(0, 0, 0, .06); }
-.docx-rich-body { outline: none; min-height: 28rem; }
-.docx-inline-img { max-width: 100%; height: auto; vertical-align: middle; }
-.docx-page-break { margin: 1.2rem 0; border-top: 2px dashed var(--border-strong); text-align: center; font-size: .8rem; color: var(--muted); padding-top: .25rem; user-select: none; }
-.docx-raw-block { margin: .6rem 0; padding: .45rem .7rem; border: 1px dashed var(--border-strong); border-radius: .35rem; background: var(--bg-alt); color: var(--muted); font-size: .84rem; user-select: none; }
-.docx-toolbar { flex-wrap: wrap; }
 .binary-history { flex: 1; overflow: auto; padding: var(--sp-20); }
 .binary-history-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-16); padding: var(--sp-11) .75rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--bg-alt); }
 
@@ -2269,9 +2123,9 @@ button.owner-chip { cursor: pointer; }
    A glyph control keeps the size it is drawn at and gets a transparent 24 px box centred on it (the ::before rule below), so the
    layout does not move. A control with a drawn border grows to 24 px instead (min-width and min-height), which only changes the
    ones that were smaller. src/shell/target.css.test.ts keeps the list in step. */
-.tab-close, .tag-x, .tree-toggle, .drawio-page-del, .canvas-swatch, .status-menu .menu-button, .split-divider, .hm-frame-remove { position: relative; }
+.tab-close, .tag-x, .tree-toggle, .drawio-page-del, .canvas-swatch, .status-menu .menu-button, .split-divider { position: relative; }
 .tab-close::before, .tag-x::before, .tree-toggle::before, .drawio-page-del::before, .canvas-swatch::before, .status-menu .menu-button::before,
-.pdf-ann-del::before, .hm-toggle-caret::before, .hm-frame-remove::before, .rich-grip::before, .md-editor .cm-rich-resize::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 24px); height: max(100%, 24px); transform: translate(-50%, -50%); }
+.pdf-ann-del::before, .md-editor .cm-rich-resize::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 24px); height: max(100%, 24px); transform: translate(-50%, -50%); }
 /* The divider between source and preview is 5 px wide; its box lies over both sides and takes no layout width (as .splitter does). */
 /* The divider is drawn above the preview after it, or the preview would cover the right half of the hit box. */
 .split-divider { z-index: 1; }
@@ -2279,10 +2133,7 @@ button.owner-chip { cursor: pointer; }
 /* The board handles are drawn at 12 and 10 screen px whatever the zoom (--k scales the board); the box is 24 screen px. */
 .canvas-handle::before, .canvas-corner::before { content: ""; position: absolute; left: 50%; top: 50%; width: calc(24px / var(--k, 1)); height: calc(24px / var(--k, 1)); transform: translate(-50%, -50%); }
 /* The frame's corner grip lies at the frame's corner; its box reaches inwards. */
-.hm-frame-corner::before { content: ""; position: absolute; right: 0; bottom: 0; width: 24px; height: 24px; }
 /* The frame's move strip is 1.2 rem high; its box is 24 px over it. The remove button inside is positioned too, so it stays above the box. */
-.hm-frame-handle { position: relative; }
-.hm-frame-handle::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 24px; transform: translateY(-50%); }
 .canvas-tools button:not(.canvas-swatch), .panzoom-tools button, .pdf-toolbar button:not(.canvas-swatch), .docx-preview-bar button, .pdf-thumb-ops button, .icon-menu .menu-button { min-width: 24px; min-height: 24px; }
 /* The table menus of Live mode (.cm-rich-table-menu, above) are native selects, which cannot have a pseudo-element: they are 1.5 rem by 24 px. */
 /* The track of a switch is 20 px high; the label around it is the target. */
@@ -2303,8 +2154,7 @@ button.owner-chip { cursor: pointer; }
 @media (forced-colors: active) {
   [role="tab"][aria-selected="true"], [aria-selected="true"].tree-row, .tree-row.on, .note-tab-pill.on, .nav-item.on,
   .wiki-tree-row.on, .chip.on, .icon-button.on, .icon-button.active, .segmented .on, .pill-tabs .on, .folder-pick.on, .tree-item.on, .tag-row.on,
-  .palette li button.on, .search-group li button.on, .history-list button.on, .session-item.on, .review-item.on, .item-row.on, .link-row.on,
-  .rich-slash button.active, .drawio-page-tab.on, .docx-preview-bar button.on, .pdf-toolbar button.on, .panzoom-tools button.on, .pdf-thumb-row.on,
+  .palette li button.on, .search-group li button.on, .history-list button.on, .session-item.on, .review-item.on, .item-row.on, .link-row.on, .drawio-page-tab.on, .docx-preview-bar button.on, .pdf-toolbar button.on, .panzoom-tools button.on, .pdf-thumb-row.on,
   .bigfile-row.selected, .calendar-day.shown, .mini-node.on, button[aria-pressed="true"], [aria-current="true"], [aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
   .line-tabs .on { border-bottom-color: Highlight; }
   .calendar-day.today { border-color: Highlight; }
@@ -2318,7 +2168,7 @@ button.owner-chip { cursor: pointer; }
   /* The focus ring is Highlight in every place that draws one with the accent colour, and a box that shows focus by its border gets a ring. */
   button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, input:focus, select:focus, .field textarea:focus, .start-task:focus,
   .exec textarea:focus, .modal .exec-capture-text:focus, .modal .exec-form textarea:focus, .exec-item textarea:focus, .md-editor .cm-rich-table input:focus,
-  .tree-row:focus-visible, .page-host:focus-visible, .pane-body:focus-visible, .note-rail:focus-visible, .splitter:focus-visible, .hmdoc-cover:focus-visible,
+  .tree-row:focus-visible, .page-host:focus-visible, .pane-body:focus-visible, .note-rail:focus-visible, .splitter:focus-visible,
   .canvas-node:focus-visible, .drawio-node:focus-visible, .switch input:focus-visible + span, .note-tab-pill:has(> .tab-main:focus-visible),
   .top-search:focus-within, .composer-box:focus-within, .term-box:focus-within, .wiki-search:focus-within, .tag-picker:focus-within { outline-color: Highlight; }
   .top-search:focus-within, .composer-box:focus-within, .term-box:focus-within, .wiki-search:focus-within, .tag-picker:focus-within { outline-style: solid; outline-width: 2px; outline-offset: -1px; }

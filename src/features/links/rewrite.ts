@@ -4,7 +4,7 @@
 // afterwards; `applyPlan` writes them, page by page, each only while it still has the bytes the index read.
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { movedPath, type FileRef } from "../../documents/keys";
-import { fileName, folderOf, isRichDoc, type Loaded, type SaveOutcome, type Stamp, type FileFormat } from "../../lib/notebooks";
+import { fileName, folderOf, type Loaded, type SaveOutcome, type Stamp, type FileFormat } from "../../lib/notebooks";
 import type { IncomingLink } from "../../lib/noteindex";
 import { pagePart, resolveWritten, samePage, type PageEnv } from "./resolve";
 
@@ -99,27 +99,6 @@ export function mapLinks(text: string, fn: (link: WrittenLink) => string | null)
   return lines.join("\n");
 }
 
-/** The links of a rich page's JSON (`wikiLink` and `embed` nodes), rewritten the same way; null when it is not a rich page. */
-export function mapRichLinks(text: string, fn: (link: WrittenLink) => string | null): string | null {
-  let file: { content?: unknown };
-  try { file = JSON.parse(text); } catch { return null; }
-  if (!file || typeof file !== "object" || !file.content) return null;
-  const walk = (node: unknown) => {
-    if (!node || typeof node !== "object") return;
-    const n = node as { type?: string; attrs?: { value?: unknown }; content?: unknown[] };
-    if ((n.type === "wikiLink" || n.type === "embed") && typeof n.attrs?.value === "string") {
-      const [target, ...alias] = n.attrs.value.split("|");
-      const mark = target.search(/[#^]/);
-      const page = (mark < 0 ? target : target.slice(0, mark)).trim();
-      const next = page ? fn({ kind: "wiki", page }) : null;
-      if (next !== null) n.attrs.value = [next + (mark < 0 ? "" : target.slice(mark)), ...alias].join("|");
-    }
-    if (Array.isArray(n.content)) n.content.forEach(walk);
-  };
-  walk(file.content);
-  return JSON.stringify(file, null, 2) + (text.endsWith("\n") ? "\n" : "");
-}
-
 // ---- the plan --------------------------------------------------------------------------------------------------------
 
 /** What to write in place of one link target in one page. */
@@ -146,7 +125,7 @@ function relativeTo(folder: string, path: string): string {
   return [...up.slice(common).map(() => ".."), ...down.slice(common)].join("/");
 }
 
-const editable = (path: string) => /\.(md|markdown|hmdoc)$/i.test(path);
+const editable = (path: string) => /\.(md|markdown)$/i.test(path);
 
 /** What a link that no longer reaches `moved` must say, tried the way the old one was written first; null when no
  *  spelling of the new page reaches it from `source`. */
@@ -164,10 +143,10 @@ function respell(c: IncomingLink, source: FileRef, moved: FileRef, after: PageEn
   const old = pagePart(c.raw);
   const title = after.notebooks.find((n) => n.id === moved.notebook)?.title;
   const path = stripMd(moved.path);
-  const stem = fileName(path).replace(/\.hmdoc$/i, "");
+  const stem = fileName(path);
   // A link that wrote the extension keeps writing it.
-  const kept = /\.(md|markdown|hmdoc)$/i.test(old);
-  const named = kept ? [fileName(moved.path), stem, `${stem}.hmdoc`] : [stem, `${stem}.hmdoc`, fileName(moved.path)];
+  const kept = /\.(md|markdown)$/i.test(old);
+  const named = kept ? [fileName(moved.path), stem] : [stem, fileName(moved.path)];
   const forms = [...named, path, moved.path];
   const prefixed = title ? (kept ? [`${title}/${moved.path}`, `${title}/${path}`] : [`${title}/${path}`, `${title}/${moved.path}`]) : [];
   const rooted = kept ? [moved.path, path] : [path, moved.path];
@@ -210,9 +189,9 @@ export function planRewrite(args: { notebook: string; from: string; to: string; 
 }
 
 /** A page's text with the plan's links for it rewritten. */
-export function rewriteText(path: string, text: string, fixes: LinkFix[]): string | null {
+export function rewriteText(text: string, fixes: LinkFix[]): string | null {
   const answer = (link: WrittenLink) => fixes.find((f) => f.kind === link.kind && (f.from === link.page || (link.kind === "wiki" && low(f.from) === low(link.page))))?.to ?? null;
-  return isRichDoc(path) ? mapRichLinks(text, answer) : mapLinks(text, answer);
+  return mapLinks(text, answer);
 }
 
 // ---- applying it -----------------------------------------------------------------------------------------------------
@@ -240,7 +219,7 @@ export async function applyPlan(plan: Plan, io: PageIo): Promise<Applied> {
       const loaded = await io.read(page.notebook, page.path);
       if (loaded.binary || loaded.readOnly) { skip(loaded.readOnly ?? "it is not a text file"); continue; }
       if (loaded.sha256 !== page.sha256) { skip("it changed after Hivemind read it"); continue; }
-      const next = rewriteText(page.path, loaded.text, page.fixes);
+      const next = rewriteText(loaded.text, page.fixes);
       if (next === null) { skip("it is not a page Hivemind can rewrite"); continue; }
       if (next === loaded.text) { skip("its links already say what they should"); continue; }
       const done = await io.save(page.notebook, page.path, next, { sha256: loaded.sha256, size: loaded.size, mtimeMs: loaded.mtimeMs }, loaded.format);

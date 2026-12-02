@@ -46,14 +46,6 @@
       },
       {
         "ext": [
-          "hmdoc"
-        ],
-        "name": "Hivemind rich page",
-        "description": "Hivemind rich page",
-        "role": "Editor"
-      },
-      {
-        "ext": [
           "canvas"
         ],
         "name": "JSON Canvas board",

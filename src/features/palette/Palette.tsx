@@ -16,7 +16,7 @@ import { turnOffSnippets } from "../../lib/snippets";
 import { isPopout } from "../../lib/windows";
 import { useWorkspaceDialog } from "../workspaces/WorkspaceDialogs";
 import { domains, list } from "../../lib/lm";
-import { folderOf, isMarkdown, isRichDoc, notebooksQuery, pageTitle, treeQuery } from "../../lib/notebooks";
+import { folderOf, isMarkdown, notebooksQuery, pageTitle, treeQuery } from "../../lib/notebooks";
 import { pagesQuery } from "../../lib/noteindex";
 import { recentQuery, recentRef } from "../../lib/opens";
 import { openFromDisk } from "../notes/opening";
@@ -135,15 +135,14 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "macro-play", label: "Macro: play the last one", detail: format("editor.macro-play"), run: () => { close(); void playMacro(editor as unknown as Target, macro.steps, 1); editor.focus(); } },
       { key: "macro-end", label: "Macro: play to the end of the file", run: () => { close(); void playMacro(editor as unknown as Target, macro.steps, "end"); editor.focus(); } },
     ] : [];
-    // Export to PDF (DOCOS-1A), HTML and Word, and Print page (DOCOS-1E) when a Markdown page is the tab on screen, or Word for a rich page;
+    // Export to PDF (DOCOS-1A), HTML and Word, and Print page (DOCOS-1E) when a Markdown page is the tab on screen;
     // the tab runs it.
     const pageOnScreen = tab?.kind === "file" && !!tab.file && isMarkdown(tab.file.path) && railHere;
-    const richOnScreen = tab?.kind === "file" && !!tab.file && isRichDoc(tab.file.path) && railHere;
     if (pageOnScreen) {
       power.push({ key: "export-pdf", label: "Export to PDF…", run: () => { close(); usePrintIntent.getState().request(tab.id, "pdf"); } });
       power.push({ key: "export-html", label: "Export to HTML…", run: () => { close(); usePrintIntent.getState().request(tab.id, "html"); } });
     }
-    if (pageOnScreen || richOnScreen) power.push({ key: "export-docx", label: "Export to Word…", run: () => { close(); usePrintIntent.getState().request(tab.id, "docx"); } });
+    if (pageOnScreen) power.push({ key: "export-docx", label: "Export to Word…", run: () => { close(); usePrintIntent.getState().request(tab.id, "docx"); } });
     if (pageOnScreen) power.push({ key: "print", label: "Print page", run: () => { close(); usePrintIntent.getState().request(tab.id, "print"); } });
     // Zoom of the document on screen (DOC-ZOOM); the window zoom entries below stay for everything else.
     // What is on screen decides: a file in the hex or large file viewer is zoomed as that, whatever mode its tab has.

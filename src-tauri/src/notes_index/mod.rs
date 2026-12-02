@@ -352,7 +352,7 @@ mod tests {
         write(&nb.path, "Projects/Plan.md", "# Plan\n[[Inbox]] and #work");
         write(&nb.path, "Projects/board.canvas", r#"{"nodes":[{"id":"a","type":"text","text":"idea"}]}"#);
         write(&nb.path, "notes.txt", "plain text");
-        write(&nb.path, "Rich.hmdoc", r#"{"schemaVersion":1,"format":"hivemind-rich","meta":{},"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"rich words"}]}]}}"#);
+        write(&nb.path, "Rich.hmdoc", "{\"content\": \"rich words\"}");
         write(&nb.path, "image.png", "not indexed");
         write(&nb.path, ".git/hidden.md", "# hidden");
         write(&nb.path, ".hivemind/trash/old.md", "# trashed");
@@ -361,11 +361,12 @@ mod tests {
         let index = started(&dir);
         index.sync(vec![nb.clone()]);
         index.flush();
-        assert_eq!(pages(&index), ["nb-1:Inbox.md", "nb-1:Projects/Plan.md", "nb-1:Projects/board.canvas", "nb-1:Rich.hmdoc", "nb-1:notes.txt"]);
-        assert_eq!(all(&index, "rich words"), ["nb-1:Rich.hmdoc"]);
+        assert_eq!(pages(&index), ["nb-1:Inbox.md", "nb-1:Projects/Plan.md", "nb-1:Projects/board.canvas", "nb-1:notes.txt"]);
+        // A `.hmdoc` file is not a page any more (removed 2026-12-02): it is not indexed.
+        assert_eq!(all(&index, "rich words"), Vec::<String>::new());
         assert_eq!(all(&index, "idea"), ["nb-1:Projects/board.canvas"]);
         let status = index.status().unwrap();
-        assert_eq!((status.pages, status.progress.state, status.progress.error.is_none()), (5, "idle", true));
+        assert_eq!((status.pages, status.progress.state, status.progress.error.is_none()), (4, "idle", true));
         finish(index, &dir);
     }
 
@@ -1354,7 +1355,6 @@ mod tests {
         let nb = root(&dir, "nb-1");
         write(&nb.path, "Plan.md", "---\ntitle: Plan\nstatus: active\ntags: [a, b]\n---\n# Plan\n- [ ] open one\n- [x] done one 📅 2026-12-01\n```\n- [ ] in code\n```\n");
         write(&nb.path, "Plain.md", "# Plain\nno tasks, no frontmatter");
-        write(&nb.path, "Rich.hmdoc", r#"{"schemaVersion":1,"format":"hivemind-rich","meta":{},"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"- [ ] not a task here"}]}]}}"#);
         let index = started(&dir);
         index.sync(vec![nb.clone()]);
         index.flush();
@@ -1437,6 +1437,25 @@ mod tests {
         assert_eq!(serde_json::Value::Object(rows[0].props.clone()), serde_json::json!({ "status": "active", "priority": "10", "due": "2026-12-01", "tags": ["work", "big"] }));
         assert!(!rows[0].sha256.is_empty());
         finish(index, &dir);
+    }
+
+    #[test]
+    fn an_index_made_before_hmdoc_pages_were_removed_is_made_again_without_their_rows() {
+        let dir = scratch();
+        let db = dir.join("index.sqlite3");
+        // A version 4 index, as the last release made it, with a Markdown page and a `.hmdoc` page.
+        {
+            let (conn, _) = schema::open_versioned(&db, 4).unwrap();
+            for (path, kind) in [("a.md", "md"), ("Plan.hmdoc", "hmdoc")] {
+                conn.execute("INSERT INTO pages (notebook, path, kind, title, sha256, size, mtime_ms, indexed_at) VALUES ('nb', ?1, ?2, 'T', '', 0, 0, 0)", [path, kind]).unwrap();
+            }
+        }
+        let (conn, fresh) = schema::open(&db).unwrap();
+        assert!(fresh, "the old index is dropped, so every notebook is read again");
+        assert_eq!(conn.query_row("SELECT count(*) FROM pages WHERE kind = 'hmdoc'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

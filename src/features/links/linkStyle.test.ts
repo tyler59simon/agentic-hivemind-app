@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { linkStyleOf, linkTo, type LinkStyle } from "./linkStyle";
 
-const files = ["Inbox.md", "Plans/Q1.md", "Plans/Notes.md", "Archive/Notes.md", "assets/shot.png", "Plans/img/shot.png", "Plans/spec.pdf", "Plans/Q2.hmdoc"];
+const files = ["Inbox.md", "Plans/Q1.md", "Plans/Notes.md", "Archive/Notes.md", "assets/shot.png", "Plans/img/shot.png", "Plans/spec.pdf"];
 const style = (markdown: boolean, format: LinkStyle["format"]): LinkStyle => ({ markdown, format });
 
 describe("the style a vault asks for", () => {
@@ -28,7 +28,6 @@ describe("a link to a file", () => {
     ["wiki, shortest: a page drops .md", style(false, "shortest"), "Plans/Q1.md", "Inbox.md", "[[Q1]]"],
     ["wiki, shortest: pages that share a name take their path", style(false, "shortest"), "Archive/Notes.md", "Inbox.md", "[[Archive/Notes]]"],
     ["wiki, shortest: a page the tree does not list yet counts as unique", style(false, "shortest"), "Plans/New.md", "Inbox.md", "[[New]]"],
-    ["wiki, shortest: a rich page keeps its extension", style(false, "shortest"), "Plans/Q2.hmdoc", "Inbox.md", "[[Q2.hmdoc]]"],
     ["wiki, relative", style(false, "relative"), "assets/shot.png", "Plans/Q1.md", "![[../assets/shot.png]]"],
     ["wiki, relative: the same folder", style(false, "relative"), "Plans/Notes.md", "Plans/Q1.md", "[[Notes]]"],
     ["wiki, absolute", style(false, "absolute"), "Plans/Notes.md", "Inbox.md", "[[Plans/Notes]]"],

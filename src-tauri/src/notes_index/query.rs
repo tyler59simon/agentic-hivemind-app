@@ -59,7 +59,7 @@ pub struct Filters {
     /// A folder of the notebook: its pages and those of its subfolders.
     pub folder: Option<String>,
     pub tag: Option<String>,
-    /// `md`, `hmdoc`, `canvas` or `txt`.
+    /// `md`, `canvas` or `txt`.
     pub kind: Option<String>,
     pub modified_after_ms: Option<i64>,
 }

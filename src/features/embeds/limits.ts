@@ -1,4 +1,4 @@
-// What the embeds (NS-3D, MD-1 stage C) share with the rules that check a `.hmdoc` page: the most a code range or a
+// What the embeds (NS-3D, MD-1 stage C) share: the most a code range or a
 // gallery holds, the pictures a gallery takes and the slug of a system.
 export const PICTURE_PATH = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 export const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;

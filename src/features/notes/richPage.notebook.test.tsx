@@ -21,7 +21,7 @@ import { useRichPage, type RichPage } from "./richPage";
 
 async function richFor(page: Partial<RichPage>): Promise<RichContext> {
   let got!: RichContext;
-  function Probe() { got = useRichPage({ ref: { notebook: "nb-1", path: "Plans/A.hmdoc" }, files: ["Plans/A.hmdoc", "docs/Spec.pdf"], base: "http://hmfile.localhost/g1/", loose: false, follow: vi.fn(), takesLink: () => true, ...page }); return null; }
+  function Probe() { got = useRichPage({ ref: { notebook: "nb-1", path: "Plans/A.md" }, files: ["Plans/A.md", "docs/Spec.pdf"], base: "http://hmfile.localhost/g1/", loose: false, follow: vi.fn(), takesLink: () => true, ...page }); return null; }
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
   return got;
@@ -30,7 +30,7 @@ async function richFor(page: Partial<RichPage>): Promise<RichContext> {
 describe("the notebook of a rich page", () => {
   it("is the page's own folder notebook, with its files", async () => {
     const rich = await richFor({});
-    expect(rich.notebook!.files).toEqual(["Plans/A.hmdoc", "docs/Spec.pdf"]);
+    expect(rich.notebook!.files).toEqual(["Plans/A.md", "docs/Spec.pdf"]);
   });
 
   it("gives a URL under the picture grant, from the notebook's root and not the page's folder", async () => {

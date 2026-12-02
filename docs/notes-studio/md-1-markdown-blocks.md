@@ -1,12 +1,12 @@
 # MD-1: Markdown as the only page format
 
-Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) and [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. MD-1 moves what `.hmdoc` pages can do into Markdown pages, then deletes `.hmdoc`. It has six stages, A to F. Stages A to E are built; F is planned.
+Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) and [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. MD-1 moves what `.hmdoc` pages can do into Markdown pages, then deletes `.hmdoc`. It has six stages, A to F, all built. `.hmdoc` was removed on 2026-12-02 (stage F).
 
 ## Decision
 
 The user decided this on 2026-12-02.
 
-- Markdown is Hivemind's only page format. `.hmdoc` is erased. There is no converter: `toMarkdown.ts` (the "Export to Markdown" report) stays until stage F and is deleted with the rest.
+- Markdown is Hivemind's only page format. `.hmdoc` is erased. There is no converter: `toMarkdown.ts` (the "Export to Markdown" report) was deleted with the rest in stage F.
 - The Word editor is removed. The Word preview, Export to Word (`exportDocx.ts`) and the OneNote `.docx` import stay.
 - Features of `.hmdoc` that Markdown can carry are rebuilt as Markdown, in the stages below. Features it cannot carry are lost.
 
@@ -23,7 +23,7 @@ The user decided this on 2026-12-02.
 
 ## What is lost
 
-These are the entries of `CLASSIFIED` in `src/features/hmdoc/toMarkdown.ts` that have no Markdown form and are not planned. Pages keep their text; the formatting goes.
+These are the entries of `CLASSIFIED` in `src/features/hmdoc/toMarkdown.ts` (deleted in stage F; see git history before `MD-1 Stage F`) that have no Markdown form and were not carried over. Pages keep their text; the formatting goes.
 
 - Text colours (`mark:textColor`).
 - Highlight colours other than the default (`attr:highlight.color`).
@@ -269,6 +269,25 @@ table-views:
 
 **Tests:** `src/features/tables/formulas.test.ts` (the moved engine tests), `src/features/tables/sheet.test.ts` (the grid adapter: header row, alignment row skipped, escaped pipes, cell positions; formulas, the A1 rule, errors, bad formulas, `\=`; view parsing with valid, missing, unknown-column and bad-operator cases; writing front matter; the id line; slugs; sort and filter), `src/features/editor/rich/tables.test.ts` (Live results and formulas while edited, errors, `\=`, the picker, a view's read-only copy with the stored text unchanged, formulas over stored rows, saving a view with and without a `^id`, deleting, invalid YAML), `src/features/notes/PageView.tables.test.tsx` (Reading results and titles, errors, `\=`, the picker and the copy, the export copy and the HTML file), and two cases in `src/features/notes/exportDocx.test.ts`.
 
-### F. Delete `.hmdoc` and the Word editor (planned)
+### F. Delete `.hmdoc` and the Word editor (built)
 
-Remove the `.hmdoc` format and its editor (Tiptap, `src/features/hmdoc/`, `src/features/rich/`), `toMarkdown.ts` and the Word editor. Keep the Word preview, Export to Word and the OneNote `.docx` import. Saved tabs of a removed kind are dropped by a workspace version bump, as in CON-18.
+Built on 2026-12-02. Markdown is the only page format. There is no converter and no migration of `.hmdoc` files.
+
+**Removed**
+
+- `src/features/hmdoc/` (the editor, the envelope and its rules, `convert.ts`, `toMarkdown.ts`, the fixtures and their tests).
+- The Tiptap parts of `src/features/rich/` (schema, editing, views, toolbar, slash menu, popovers, block handle, Markdown import and export of documents). Kept there: `markdown.ts` and `micromark/obsidian.ts`, which Export to Word reads Markdown with (`src/features/notes/exportDocx.ts`).
+- The `@tiptap/*` dependencies in `package.json`.
+- The Word editor: `DocxEditor.tsx`, `schema.ts`, the Edit mode of `DocxTab.tsx`, the edit and save half of `src/features/docx/store.ts` (a Word session now holds only the file's stamp, its read-only reason and a reload counter), `saveDocxSession` and its call in `saveFileTab`, the Word editor's part of window moves in `src/lib/transfer.ts`, and "New Word document" in the notebook and section menus. A tab saved in Edit mode opens the preview.
+- Rust: `patch_docx`, `blank_docx`, the `docx_save` and `docx_create` commands (all of `src-tauri/src/docx/write.rs`) and the `.hmdoc` file association in `src-tauri/tauri.conf.json`. The reader (`docx_read`, `docx_raw`, `binary_restore`) stays.
+- The `.hmdoc` paths of the index (`extract.rs`, `links.rs`, `writer.rs`, `query.rs`) and `PAGE_EXT` in `src-tauri/src/notebooks/mod.rs`. The index `VERSION` went from 4 to 5, so the next start drops the database and reads the notebooks again without `hmdoc` rows (the same mechanism as the earlier bumps).
+- The `.hm-` and `.rich-` rules of `src/App.css` that only `.hmdoc` or Tiptap drew. The Markdown embeds keep `hm-embed`, `hm-pdf`, `hm-gallery-*`, `hm-code-range`, `hm-range-*`, `hm-embed-missing`, `hm-lightbox-*`, `hm-drawing-*`, `hm-pick-*`, `hm-view-row` and `rich-missing`, and the canvas keeps the `--pal-*` colour variables.
+- "Convert to rich page" and "Export to Markdown" in the page and tree menus, "New rich page", the rich page icon on tabs, and the Rich page filter of notes search.
+
+**Not carried over** (the list under "What is lost" above): text colours, highlight colours other than the default, callout icons, merged cells, column widths and cell backgrounds, cells of several blocks, header columns, list numbering below 0, free-positioned blocks, cover image and page width.
+
+**A `.hmdoc` file left in a notebook** is an ordinary text file: it shows in the tree, opens in Source as JSON, is not indexed, and has no page actions. It is not a page, so links resolve to it only by its full name (`[[Plan.hmdoc]]`). Saved tabs need no workspace version bump, because they open as text files.
+
+**Tests:** `src/features/notes/FileTab.print.test.tsx` (a `.hmdoc` file opens as plain text with no export), `src/features/notes/NotebookTree.test.tsx` (no Word document or rich page in the menu), `src/features/docx/docx.test.tsx` (a tab left in Edit mode shows the preview, stays clean, follows a rename, and is released on close), `src/lib/transfer.binary.test.ts` and `src/popout/PopoutApp.test.tsx` (a Word tab moves with no session), `src/features/links/resolve.test.ts`, and in Rust `an_index_made_before_hmdoc_pages_were_removed_is_made_again_without_their_rows` in `notes_index/mod.rs`, the tree and extract tests, and the reader tests in `docx/mod.rs`.
+
+**Needs the running app:** opening an existing notebook that has `.hmdoc` files and a version 4 index (the index rebuilds once), a Word document in Preview and History, Export to Word opened in Word, and the look of the tree, tabs and Markdown embeds after the CSS cleanup.

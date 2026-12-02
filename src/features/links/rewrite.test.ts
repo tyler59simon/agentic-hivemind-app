@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { Loaded, SaveOutcome } from "../../lib/notebooks";
 import type { IncomingLink } from "../../lib/noteindex";
-import { applyPlan, mapLinks, mapRichLinks, planRewrite, rewriteText, type PageIo, type Plan } from "./rewrite";
+import { applyPlan, mapLinks, planRewrite, rewriteText, type PageIo, type Plan } from "./rewrite";
 import type { PageEnv } from "./resolve";
 
 const swap = (from: string, to: string) => (l: { page: string }) => (l.page === from ? to : null);
@@ -88,22 +88,10 @@ describe("mapLinks", () => {
   });
 });
 
-describe("mapRichLinks", () => {
-  const page = (value: string) => JSON.stringify({ schemaVersion: 1, content: { type: "doc", content: [{ type: "paragraph", content: [{ type: "wikiLink", attrs: { value } }] }] } }, null, 2) + "\n";
-  it("rewrites the target of a wikiLink node and keeps its heading and alias", () => {
-    const out = mapRichLinks(page("Old#Part|alias"), swap("Old", "New"))!;
-    expect(JSON.parse(out).content.content[0].content[0].attrs.value).toBe("New#Part|alias");
-    expect(out.endsWith("\n")).toBe(true);
-  });
-  it("is null for text that is not a rich page", () => {
-    expect(mapRichLinks("# Markdown", swap("a", "b"))).toBeNull();
-  });
-});
-
 // ---- the plan --------------------------------------------------------------------------------------------------------
 
 const pagesBy: Record<string, string[]> = {
-  "nb-1": ["Inbox.md", "Plan.md", "Projects/Roadmap.md", "Projects/Sub/Deep.md", "Archive/Old.md", "Board.canvas", "Rich.hmdoc"],
+  "nb-1": ["Inbox.md", "Plan.md", "Projects/Roadmap.md", "Projects/Sub/Deep.md", "Archive/Old.md", "Board.canvas"],
   "nb-2": ["Journal.md", "Plan.md"],
 };
 const env: PageEnv = { notebooks: [{ id: "nb-1", title: "Main" }, { id: "nb-2", title: "Work" }], pagesOf: (id) => pagesBy[id], memory: [] };
@@ -189,20 +177,12 @@ describe("planRewrite", () => {
     expect(plan.pages).toEqual([]);
     expect(plan.stuck).toEqual([{ notebook: "nb-1", path: "Board.canvas", raw: "Plan.md", why: "Hivemind does not rewrite links in this kind of page" }]);
   });
-
-  it("a rich page's links are planned like any other page's", () => {
-    const plan = planRewrite({ notebook: "nb-1", from: "Plan.md", to: "Strategy.md", moved: ["Plan.md"], env, incoming: [link("nb-1", "Rich.hmdoc", "Plan")] });
-    expect(fixesOf(plan, "nb-1", "Rich.hmdoc")).toEqual([{ kind: "wiki", from: "Plan", to: "Strategy" }]);
-  });
 });
 
 describe("rewriteText", () => {
-  it("rewrites by the page's kind", () => {
+  it("rewrites the links of a page's text", () => {
     const fixes = [{ kind: "wiki" as const, from: "Plan", to: "Strategy" }];
-    expect(rewriteText("A.md", "[[plan]] and [[Plan#H]]", fixes)).toBe("[[Strategy]] and [[Strategy#H]]");
-    const rich = JSON.stringify({ content: { type: "doc", content: [{ type: "wikiLink", attrs: { value: "Plan" } }] } });
-    expect(JSON.parse(rewriteText("A.hmdoc", rich, fixes)!).content.content[0].attrs.value).toBe("Strategy");
-    expect(rewriteText("A.hmdoc", "not json", fixes)).toBeNull();
+    expect(rewriteText("[[plan]] and [[Plan#H]]", fixes)).toBe("[[Strategy]] and [[Strategy#H]]");
   });
 });
 

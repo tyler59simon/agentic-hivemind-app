@@ -1,4 +1,4 @@
-import { Columns2, LayoutPanelTop, PanelRight, Plus, X } from "lucide-react";
+import { Columns2, PanelRight, Plus, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
@@ -14,7 +14,7 @@ import { drawnTab } from "../documents/viewer";
 import { newPageHere } from "../features/notes/actions";
 import { hasTextColumn, resolveTextZoom, stepTabZoom, useDocZoom, useShownZoom, zoomKindOf } from "../lib/docZoom";
 import { DOC_WIDTHS } from "../lib/fonts";
-import { fileName, isMarkdown, isRichDoc } from "../lib/notebooks";
+import { fileName, isMarkdown } from "../lib/notebooks";
 import { announceDocumentLook, useWhitePaper } from "../lib/paper";
 import { firstMatch, useFormat } from "../lib/shortcuts";
 import { useType } from "../lib/typography";
@@ -99,7 +99,6 @@ function TabPill({ tab, paneId, active, dropBefore, onPick, onClose }: { tab: Ta
       onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, from: e.currentTarget.querySelector<HTMLElement>("[role=tab]")! }); }}>
       <div role="tab" aria-selected={active} tabIndex={active ? 0 : -1} className="tab-main"
         onClick={() => { if (!dragClickSwallowed()) onPick(); }} onKeyDown={(e) => { const from = e.currentTarget; tabKey(e, { open: onPick, close: onClose, menu: (at) => setMenu({ ...at, from }) }); }}>
-        {tab.kind === "file" && isRichDoc(tab.file?.path ?? "") && <LayoutPanelTop size="1em" aria-hidden className="tab-icon" />}
         <span className="tab-label">{tabLabel(tab)}</span>
         {dirty && <><span className="dot" aria-hidden>●</span><span className="visually-hidden">, unsaved</span></>}
       </div>

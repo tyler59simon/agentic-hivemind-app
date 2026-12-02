@@ -208,10 +208,10 @@ describe("the unified top-bar search box (CON-11)", () => {
     expect(document.querySelector<HTMLSelectElement>("select[aria-label='Tag']")!.value).toBe("plan");
     expect(calls.some((c) => c.cmd === "index_search" && (c.args.filters as { tag?: string }).tag === "plan")).toBe(true);
     calls.length = 0;
-    await setValue(document.querySelector("select[aria-label='Kind']")!, "hmdoc");
+    await setValue(document.querySelector("select[aria-label='Kind']")!, "canvas");
     await settle();
     expect(searchedLm()).toBe(false);
-    expect(calls.filter((c) => c.cmd === "index_search").some((c) => (c.args.filters as { kind?: string }).kind === "hmdoc")).toBe(true);
+    expect(calls.filter((c) => c.cmd === "index_search").some((c) => (c.args.filters as { kind?: string }).kind === "canvas")).toBe(true);
   });
 });
 

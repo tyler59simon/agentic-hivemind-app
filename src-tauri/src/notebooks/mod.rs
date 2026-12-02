@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Text files a notebook shows as editable pages or text files. Everything else opens with the system app.
-const PAGE_EXT: &[&str] = &["md", "markdown", "hmdoc"];
+const PAGE_EXT: &[&str] = &["md", "markdown"];
 const TEXT_EXT: &[&str] = &[
     "txt", "log", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "csv", "tsv", "xml", "svg", "html", "css", "js", "ts", "tsx", "jsx", "py", "rs", "go",
     "java", "c", "h", "cpp", "cs", "ps1", "sh", "bat", "sql", "env", "canvas", "base", "mmd", "mermaid", "drawio", "dio",
+    // Rich pages (2026-12-02: removed) were JSON; a stray one opens as plain text like any other JSON file.
+    "hmdoc",
 ];
 const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 12;
@@ -333,7 +335,7 @@ mod tests {
                 ("Projects", &Kind::Dir),
                 ("Projects/Roadmap", &Kind::Dir),
                 ("Projects/Roadmap.md", &Kind::Page),
-                ("Projects/Roadmap/Plan.hmdoc", &Kind::Page),
+                ("Projects/Roadmap/Plan.hmdoc", &Kind::Text),
                 ("Projects/Roadmap/Q1.markdown", &Kind::Page),
             ]
         );
