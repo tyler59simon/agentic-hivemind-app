@@ -38,7 +38,10 @@ export interface OutgoingLink { raw: string; kind: "wiki" | "md" | "file"; embed
 /** A link some page wrote whose target is named like the page asked about. Whether it reaches that page is for the
  *  resolver to say. `sha256` is the page's hash when it was indexed. */
 export interface IncomingLink extends OutgoingLink { notebook: string; path: string; sha256: string }
-export interface Mention { notebook: string; path: string; title: string; snippet: string }
+/** One place a page names another without linking it (OBS-1 C). `line` is 0-based and `start`/`end` are UTF-16 offsets in that
+ *  line of the page's text (LF endings); `matched` is the text as written, `name` the page name or alias it matched, and `sha256`
+ *  the hash of the bytes the position was read from. */
+export interface Mention { notebook: string; path: string; title: string; snippet: string; line: number; start: number; end: number; matched: string; name: string; alias: boolean; sha256: string }
 export interface IndexLinks { outgoing: OutgoingLink[]; incoming: IncomingLink[]; unlinked: Mention[] }
 
 /** `aliases`: the names the page's frontmatter `aliases` or `alias` gives it (OBS-1). */

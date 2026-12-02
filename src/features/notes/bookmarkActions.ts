@@ -58,6 +58,13 @@ function shownTab(ref: FileRef): string | undefined {
   return tab?.kind === "file" && tab.file && keyOf(tab.file) === keyOf(ref) ? tab.id : undefined;
 }
 
+/** Open a page with the cursor at `offset` of `text` (the page's text as the caller read it): the quick switcher's heading and
+ *  block jump. */
+export function openAtOffset(ref: FileRef, text: string, offset: number, opts: { split?: boolean } = {}) {
+  openPage(ref, opts);
+  placeCursor(ref, text, offset, shownTab(ref));
+}
+
 /** Open what a bookmark names. The caller has checked that it is not missing. */
 export function openBookmark(b: Bookmark, opts: { split?: boolean } = {}) {
   const ref = b.notebook && b.path ? { notebook: b.notebook, path: b.path } : null;

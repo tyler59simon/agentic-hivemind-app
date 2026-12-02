@@ -8,6 +8,7 @@ import { classify } from "../../lib/errors";
 import { notebooksQuery, pageTitle, treeQuery } from "../../lib/notebooks";
 import { INDEX_KEY, linksQuery, marked, pagesQuery, type IncomingLink, type IndexedPage, type Mention, type OutgoingLink } from "../../lib/noteindex";
 import { toast } from "../../ui/toast";
+import { linkMention } from "./mentions";
 import { createMissingPage, openPage } from "../notes/actions";
 import { buildEnv, memoryNotesQuery } from "./env";
 import { openMemoryNote, useFollowLink } from "./follow";
@@ -60,14 +61,35 @@ function Snippet({ text }: { text: string }) {
   return <>{marked(text).map((p, i) => (p.on ? <mark key={i}>{p.text}</mark> : <span key={i}>{p.text}</span>))}</>;
 }
 
+const spot = (m: Mention) => [m.notebook, m.path, m.line, m.start].join("\n");
+
 /** Linked and unlinked mentions of the page. */
 export function Backlinks({ file }: { file: FileRef }) {
+  const client = useQueryClient();
   const { links, loading, env, titles } = usePageLinks(file);
+  // Mentions linked from here (the index has not read the page again yet), and how far each line moved, so a second mention on
+  // the same line still lands on its text. Both are per read of the page: a new hash starts clean.
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const [moved, setMoved] = useState<{ page: string; line: number; at: number; by: number }[]>([]);
   const linked = useMemo(() => (links && env ? confirmBacklinks(file, links.incoming, env, titles) : []), [links, env, file, titles]);
   if (loading || !links) return <p className="muted pad">Loading…</p>;
   // A page that links here is not also an unlinked mention.
   const seen = new Set(linked.map((r) => `${r.notebook}\n${r.path}`));
-  const mentions: Mention[] = links.unlinked.filter((m) => !seen.has(`${m.notebook}\n${m.path}`));
+  const mentions: Mention[] = links.unlinked.filter((m) => !seen.has(`${m.notebook}\n${m.path}`) && !done.has(`${m.sha256}\n${spot(m)}`));
+  const pageOf = (m: Mention) => `${m.sha256}\n${m.notebook}\n${m.path}`;
+  const where = (m: Mention): Mention => {
+    const by = moved.filter((x) => x.page === pageOf(m) && x.line === m.line && x.at < m.start).reduce((n, x) => n + x.by, 0);
+    return by ? { ...m, start: m.start + by, end: m.end + by } : m;
+  };
+  const link = async (m: Mention) => {
+    try {
+      const r = await linkMention(where(m), pageTitle(file.path));
+      if (!r.ok) { toast(r.why, "warn"); client.invalidateQueries({ queryKey: [INDEX_KEY] }); return; }
+      setDone((d) => new Set(d).add(`${m.sha256}\n${spot(m)}`));
+      setMoved((x) => [...x, { page: pageOf(m), line: m.line, at: m.start, by: r.delta }]);
+      client.invalidateQueries({ queryKey: [INDEX_KEY] });
+    } catch (e) { toast(classify(e).message, "error"); }
+  };
   return (
     <div className="links-panel">
       <section className="links-section">
@@ -83,10 +105,13 @@ export function Backlinks({ file }: { file: FileRef }) {
       <section className="links-section">
         <h3>Unlinked mentions <span className="muted">{mentions.length}</span></h3>
         {mentions.length ? mentions.map((m) => (
-          <button key={`${m.notebook}:${m.path}`} className="back-row" onClick={(e) => open({ notebook: m.notebook, path: m.path }, e)} title={m.path}>
-            <span className="back-title">{m.title}</span>
-            <span className="back-context muted small"><Snippet text={m.snippet} /></span>
-          </button>
+          <div key={spot(m)} className="mention-row">
+            <button className="back-row" onClick={(e) => open({ notebook: m.notebook, path: m.path }, e)} title={m.path}>
+              <span className="back-title">{m.title}</span>
+              <span className="back-context muted small"><Snippet text={m.snippet} /></span>
+            </button>
+            <button className="link small" onClick={() => void link(m)} title={`Turn this mention into a link to ${pageTitle(file.path)}`}>Link</button>
+          </div>
         )) : <p className="muted small">No other page uses this page's name.</p>}
       </section>
     </div>

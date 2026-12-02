@@ -679,28 +679,57 @@ pub fn incoming_named(conn: &Connection, paths: &[String], names: &[String], lim
     Ok(out)
 }
 
-/// A page that names another in its text without linking to it.
+/// One place where a page names another in its text without linking to it. A page with several has several rows.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Mention {
     pub notebook: String,
     pub path: String,
     pub title: String,
+    /// The line of the mention with the matched words between `MARK_OPEN` and `MARK_CLOSE`, cut to about 120 characters.
     pub snippet: String,
+    /// 0-based line of the page's text (LF line endings) and the span of the mention in it, in UTF-16 units.
+    pub line: u32,
+    pub start: u32,
+    pub end: u32,
+    /// The text as the page writes it, and the page name or alias it matched (`alias` says which).
+    pub matched: String,
+    pub name: String,
+    pub alias: bool,
+    /// The hash of the bytes the position was read from: the Link button writes only while the page still has it.
+    pub sha256: String,
 }
 
-/// Pages of the same notebook that contain the page's name, or one of its aliases (OBS-1), as a phrase and have no link written
-/// with any of those names.
-pub fn unlinked(conn: &Connection, notebook: &str, path: &str, limit: usize) -> rusqlite::Result<Vec<Mention>> {
+/// Occurrences kept per page.
+const MENTIONS_PER_PAGE: usize = 10;
+/// Characters of the line kept around a mention in its snippet.
+const SNIPPET_AROUND: usize = 50;
+
+fn snippet_of(f: &super::mentions::Found) -> String {
+    let chars: Vec<char> = f.text.chars().collect();
+    // The match is found again by its UTF-16 span, so a line with wide characters is cut on character borders.
+    let (mut at, mut units) = (0, 0u32);
+    while at < chars.len() && units < f.start {
+        units += chars[at].len_utf16() as u32;
+        at += 1;
+    }
+    let len = f.matched.chars().count();
+    let (from, to) = (at.saturating_sub(SNIPPET_AROUND), (at + len + SNIPPET_AROUND).min(chars.len()));
+    let part = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    format!("{}{}{MARK_OPEN}{}{MARK_CLOSE}{}{}", if from > 0 { "…" } else { "" }, part(from, at), part(at, at + len), part(at + len, to), if to < chars.len() { "…" } else { "" })
+}
+
+/// Places in the notebook's other pages that contain the page's name, or one of its aliases (OBS-1), as whole words outside code,
+/// links, tags, URLs, block ids and front matter, in pages that have no link written with any of those names. `read` gives a
+/// page's bytes by its path; the positions come from them, not from the index, so they match the file.
+pub fn unlinked(conn: &Connection, notebook: &str, path: &str, limit: usize, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> rusqlite::Result<Vec<Mention>> {
     let stem = super::extract::stem(path.rsplit('/').next().unwrap_or(path));
-    let mut names = vec![stem];
-    names.extend(aliases_of(conn, notebook, path)?);
+    let mut names = vec![(stem, false)];
+    names.extend(aliases_of(conn, notebook, path)?.into_iter().map(|a| (a, true)));
     // A name of fewer than three letters or digits would match nearly every page.
+    names.retain(|(n, _)| n.chars().filter(|c| c.is_alphanumeric()).count() >= 3);
     let mut phrases: Vec<String> = Vec::new();
-    for name in &names {
-        if name.chars().filter(|c| c.is_alphanumeric()).count() < 3 {
-            continue;
-        }
+    for (name, _) in &names {
         let Some(phrase) = fts_query(&format!("\"{}\"", name.replace('"', " "))) else { continue };
         if !phrases.contains(&phrase) {
             phrases.push(phrase);
@@ -710,19 +739,39 @@ pub fn unlinked(conn: &Connection, notebook: &str, path: &str, limit: usize) -> 
         return Ok(Vec::new());
     }
     // A link written with the file name or with any alias counts as a link, whichever name the page's text uses.
-    let mut keys: Vec<String> = names.iter().map(|n| alias_key(n)).chain(std::iter::once(page_key(path))).collect();
+    let mut keys: Vec<String> = names.iter().map(|(n, _)| alias_key(n)).chain(std::iter::once(page_key(path))).collect();
     keys.sort();
     keys.dedup();
     let marks = vec!["?"; keys.len()].join(",");
+    let wanted = limit.clamp(1, 200);
+    // The index finds the pages that contain a name; some of them hold it only as a link or in code, so ask for more than
+    // `wanted` and keep the pages where the text really has a mention.
     let mut stmt = conn.prepare(&format!(
-        "SELECT p.notebook, p.path, p.title, snippet(fts, 2, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) FROM fts JOIN pages p ON p.id = fts.rowid          WHERE fts MATCH ? AND p.notebook = ? AND p.path <> ?          AND NOT EXISTS (SELECT 1 FROM links l WHERE l.page = p.id AND l.target_name IN ({marks})) ORDER BY bm25(fts, 8.0, 3.0, 1.0, 4.0), p.path LIMIT {}",
-        limit.clamp(1, 200)
+        "SELECT p.notebook, p.path, p.title FROM fts JOIN pages p ON p.id = fts.rowid          WHERE fts MATCH ? AND p.notebook = ? AND p.path <> ?          AND NOT EXISTS (SELECT 1 FROM links l WHERE l.page = p.id AND l.target_name IN ({marks})) ORDER BY bm25(fts, 8.0, 3.0, 1.0, 4.0), p.path LIMIT {}",
+        wanted * 4
     ))?;
     let query = format!("{{body}} : ({})", phrases.join(" OR "));
     let mut args = vec![query, notebook.to_string(), path.to_string()];
     args.extend(keys);
-    let rows = stmt.query_map(params_from_iter(args), |r| Ok(Mention { notebook: r.get(0)?, path: r.get(1)?, title: r.get(2)?, snippet: r.get(3)? }))?;
-    rows.collect()
+    let pages: Vec<(String, String, String)> = stmt.query_map(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    let mut with = 0;
+    for (nb, page, title) in pages {
+        if with >= wanted {
+            break;
+        }
+        let Some(bytes) = read(&page) else { continue };
+        let sha256 = crate::files::sha256(&bytes);
+        let found = super::mentions::locate(&super::extract::text_of(&bytes), &names, MENTIONS_PER_PAGE);
+        if found.is_empty() {
+            continue;
+        }
+        with += 1;
+        for f in found {
+            out.push(Mention { notebook: nb.clone(), path: page.clone(), title: title.clone(), snippet: snippet_of(&f), line: f.line, start: f.start, end: f.end, matched: f.matched, name: f.name, alias: f.alias, sha256: sha256.clone() });
+        }
+    }
+    Ok(out)
 }
 
 /// How many pages each notebook has in the index.

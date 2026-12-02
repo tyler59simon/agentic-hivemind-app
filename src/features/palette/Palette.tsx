@@ -20,8 +20,13 @@ import { folderOf, isMarkdown, notebooksQuery, pageTitle, treeQuery } from "../.
 import { pagesQuery } from "../../lib/noteindex";
 import { recentQuery, recentRef } from "../../lib/opens";
 import { openFromDisk } from "../notes/opening";
-import { currentNotebook, firstNotebook, newPageHere, openPage } from "../notes/actions";
-import { anchorAt, bookmarkOfTab, toggleBookmark } from "../notes/bookmarkActions";
+import { readDoc } from "../../documents/io";
+import type { FileRef } from "../../documents/keys";
+import { useRecentPages, watchRecentPages } from "../../lib/recentPages";
+import { blockIds, blockRanges, headingList } from "../editor/rich/parse";
+import { readTyped } from "./switcher";
+import { createNamedPage, currentNotebook, firstNotebook, newPageHere, openPage, splitTyped } from "../notes/actions";
+import { anchorAt, bookmarkOfTab, openAtOffset, toggleBookmark } from "../notes/bookmarkActions";
 import { openToday } from "../notes/dailyActions";
 import { usePrintIntent } from "../notes/printPage";
 import { useTemplateIntent } from "../notes/DailyViews";
@@ -51,9 +56,31 @@ import { systemsQuery, useSystemIntent } from "../systems/useSystem";
 
 /** `section`: the sidebar section this entry goes to; hiding the section drops the entry. */
 interface Entry {
-  key: string; label: string; detail?: string; section?: Page; run: () => void;
+  key: string; label: string; detail?: string; section?: Page;
+  /** `beside` (Ctrl+Enter, or Ctrl+click) opens a page next to the one on screen. */
+  run: (beside?: boolean) => void;
   /** Other names the entry is found by: a page's front matter aliases (OBS-1). */
   also?: string[];
+  /** The notebook page the entry opens. */
+  page?: FileRef;
+}
+
+/** Entries shown at most. */
+const SHOWN = 50;
+
+/** The entries `query` finds, best first: by name, or by an alias, which shows as the detail and ranks just below the same match
+ *  on the page's own name. */
+function rank(list: Entry[], query: string): Entry[] {
+  return list
+    .map((e) => {
+      const name = fuzzy(query, e.label);
+      const hit = (e.also ?? []).map((a) => ({ a, score: fuzzy(query, a) })).filter((x) => x.score !== null).sort((x, y) => y.score! - x.score!)[0];
+      if (hit && (name === null || hit.score! - 1 > name)) return { e: { ...e, detail: [`alias ${hit.a}`, e.detail].filter(Boolean).join(" · ") }, score: hit.score! - 1 };
+      return { e, score: name };
+    })
+    .filter((x) => x.score !== null)
+    .sort((a, b) => (b.score! - a.score!))
+    .map((x) => x.e);
 }
 
 /** Extra commands registered by features (new note, graph, activity, tags…). */
@@ -81,6 +108,8 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
   const indexed = useQuery({ ...pagesQuery(), enabled: app.palette === "notes" });
   const trees = useQueries({ queries: (notebooks.data ?? []).map((nb) => ({ ...treeQuery(nb.id), enabled: app.palette === "notes" && indexed.isError })) });
   const recent = useQuery({ ...recentQuery(), enabled: app.palette === "notes" });
+  const recentPages = useRecentPages((s) => s.pages);
+  useEffect(() => watchRecentPages(), []);
   const addNotebook = useAddNotebook();
   const collapsed = useLayout((s) => s.sidebarCollapsed);
   const focusMode = useLayout((s) => s.focusMode);
@@ -112,8 +141,8 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       // Every page of every notebook too, with its notebook and folder as the detail.
       const names = new Map((notebooks.data ?? []).map((nb) => [nb.id, nb.title]));
       const entry = (notebook: string, path: string, also?: string[]): Entry => ({
-        key: `${notebook}:${path}`, label: pageTitle(path), detail: [names.get(notebook), folderOf(path)].filter(Boolean).join(" · "), also,
-        run: () => { app.setPalette(null); openPage({ notebook, path }); },
+        key: `${notebook}:${path}`, label: pageTitle(path), detail: [names.get(notebook), folderOf(path)].filter(Boolean).join(" · "), also, page: { notebook, path },
+        run: (beside) => { app.setPalette(null); openPage({ notebook, path }, { split: !!beside }); },
       });
       const pages = indexed.data
         ? indexed.data.filter((p) => names.has(p.notebook)).map((p) => entry(p.notebook, p.path, p.aliases))
@@ -123,8 +152,11 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
         key: `recent:${r.id}`, label: r.name, detail: `${parentFolder(r.path)} · recent file`,
         run: () => { app.setPalette(null); openPage(recentRef(r)); },
       }));
-      // The newest few lead, so an empty query shows them; ties keep this order.
-      return [...files.slice(0, 8), ...found, ...pages, ...files.slice(8)];
+      // The pages opened most recently in this app lead, newest first, so an empty query shows them and equal matches keep that
+      // order; then the newest files from disk (NS-1B).
+      const order = new Map(recentPages.map((p, i) => [`${p.notebook}:${p.path}`, i]));
+      const lead = pages.filter((p) => order.has(p.key)).sort((a, b) => order.get(a.key)! - order.get(b.key)!);
+      return [...lead, ...files.slice(0, 8), ...found, ...pages.filter((p) => !order.has(p.key)), ...files.slice(8)];
     }
     const close = () => app.setPalette(null);
     const page = (route: Route) => () => { close(); app.go(route); };
@@ -248,30 +280,69 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       })),
     ];
     return all.filter((e) => !e.section || !hidden.includes(e.section));
-  }, [app, ws, notes.data, known.data, registry.data, projectsOn, systems.data, systemsOn, wikiOn, pdfOn, maintenanceOn, hidden, client, onSettings, onReconnect, notebooks.data, trees, indexed.data, addNotebook, recent.data, keys, collapsed, focusMode, overlay, railHere, tabMark, tabMarked]);
+  }, [app, ws, notes.data, known.data, registry.data, projectsOn, systems.data, systemsOn, wikiOn, pdfOn, maintenanceOn, hidden, client, onSettings, onReconnect, notebooks.data, trees, indexed.data, addNotebook, recent.data, recentPages, keys, collapsed, focusMode, overlay, railHere, tabMark, tabMarked]);
+
+  // What is typed, read as `Page#heading`, `Page#^block` or a plain search (OBS-1 stage C).
+  const typed = useMemo(() => (app.palette === "notes" ? readTyped(query) : { kind: "pages" as const }), [app.palette, query]);
+  const target = useMemo(() => (typed.kind === "pages" ? undefined : rank(entries.filter((e) => e.page), typed.page)[0]?.page), [entries, typed]);
+  const body = useQuery({
+    queryKey: ["switcher-text", target?.notebook, target?.path],
+    queryFn: async () => {
+      const open = useDocuments.getState().docs[keyOf(target!)];
+      return open && open.status !== "loading" && open.status !== "error" ? open.text : (await readDoc(target!)).text;
+    },
+    enabled: !!target && isMarkdown(target.path), gcTime: 0, retry: false,
+  });
+  // Where the Create row would put the page: `folder/Name` in that folder, a bare name where Ctrl+N puts a page.
+  const create = useMemo(() => {
+    if (app.palette !== "notes" || typed.kind !== "pages" || !query.trim()) return null;
+    const named = splitTyped(query);
+    if (!named) return null;
+    const here = currentNotebook(notebooks.data?.[0]?.id);
+    const pagesHere = entries.filter((e) => e.page && e.page.notebook === here.notebook);
+    const stem = (path: string) => path.replace(/\.(md|markdown)$/i, "").toLowerCase();
+    const want = named.name.toLowerCase();
+    const taken = named.folder !== null
+      ? pagesHere.some((e) => stem(e.page!.path) === `${named.folder!.toLowerCase()}/${want}`)
+      : pagesHere.some((e) => e.label.toLowerCase() === want || (e.also ?? []).some((a) => a.toLowerCase() === want));
+    return taken ? null : query.trim();
+  }, [app.palette, typed, query, entries, notebooks.data]);
 
   const shown = useMemo(() => {
-    const best = entries
-      .map((e) => {
-        const name = fuzzy(query, e.label);
-        // A page found by an alias shows the alias as its detail, and ranks just below the same match on its own name.
-        const hit = (e.also ?? []).map((a) => ({ a, score: fuzzy(query, a) })).filter((x) => x.score !== null).sort((x, y) => y.score! - x.score!)[0];
-        if (hit && (name === null || hit.score! - 1 > name)) return { e: { ...e, detail: [`alias ${hit.a}`, e.detail].filter(Boolean).join(" · ") }, score: hit.score! - 1 };
-        return { e, score: name };
-      })
-      .filter((x) => x.score !== null)
-      .sort((a, b) => (b.score! - a.score!))
-      .slice(0, 50)
-      .map((x) => x.e);
-    // Ctrl+O always ends with the way to any file on disk (NS-1B).
+    if (typed.kind !== "pages") {
+      if (!target || !body.data) return [];
+      const title = pageTitle(target.path);
+      const close = () => app.setPalette(null);
+      if (typed.kind === "headings") {
+        const list = headingList(body.data).filter((h) => h.title).map((h) => ({ h, score: fuzzy(typed.filter, h.title) })).filter((x) => x.score !== null);
+        if (typed.filter) list.sort((x, y) => y.score! - x.score!);
+        return list.slice(0, SHOWN).map(({ h }, i): Entry => ({
+          key: `heading:${i}`, label: h.title, detail: `${"#".repeat(h.level)} · ${title}`,
+          run: (beside) => { close(); openAtOffset(target, body.data!, h.from, { split: !!beside }); },
+        }));
+      }
+      const ranges = blockRanges(body.data);
+      const list = blockIds(body.data).map((b, i) => ({ b, from: ranges[i].from, score: fuzzy(typed.filter, `${b.id} ${b.line}`) })).filter((x) => x.score !== null);
+      if (typed.filter) list.sort((x, y) => y.score! - x.score!);
+      return list.slice(0, SHOWN).map(({ b, from }): Entry => ({
+        key: `block:${b.id}`, label: `^${b.id}`, detail: `${b.line.length > 80 ? `${b.line.slice(0, 80)}…` : b.line} · ${title}`,
+        run: (beside) => { close(); openAtOffset(target, body.data!, from, { split: !!beside }); },
+      }));
+    }
+    const best = rank(entries, query).slice(0, SHOWN);
     if (app.palette !== "notes") return best;
-    return [...best, { key: "open-from-disk", label: "Open file from disk…", detail: "any file", run: () => { app.setPalette(null); void openFromDisk(); } }];
-  }, [entries, query, app]);
+    // Ctrl+O ends with Create (when no page has the typed name) and the way to any file on disk (NS-1B).
+    return [
+      ...best,
+      ...(create ? [{ key: "create", label: `Create ${create}`, detail: "Shift+Enter", run: (beside?: boolean) => { app.setPalette(null); void createNamedPage(client, create, { split: !!beside }); } }] : []),
+      { key: "open-from-disk", label: "Open file from disk…", detail: "any file", run: () => { app.setPalette(null); void openFromDisk(); } },
+    ];
+  }, [entries, query, app, typed, target, body.data, create, client]);
 
   // Escape closes the palette, and only the palette when it is open over a dialog (DESK-4).
   useLayer(!!app.palette, () => app.setPalette(null));
   if (!app.palette) return null;
-  const choose = (entry?: Entry) => entry?.run();
+  const choose = (entry?: Entry, beside = false) => entry?.run(beside);
   return (
     <div className="overlay" onMouseDown={() => app.setPalette(null)}>
       <div className="palette" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Palette">
@@ -280,17 +351,22 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(i + 1, shown.length - 1)); }
             else if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); }
-            else if (e.key === "Enter") choose(shown[index]);
+            else if (e.key === "Enter") {
+              // Shift+Enter makes the page typed, whatever is selected; Ctrl+Enter opens beside the page on screen (as Ctrl+click does).
+              const make = e.shiftKey && app.palette === "notes" && typed.kind === "pages" && splitTyped(query) ? query.trim() : null;
+              if (make) void createNamedPage(client, make, { split: e.ctrlKey || e.metaKey }).then(() => undefined), app.setPalette(null);
+              else choose(shown[index], e.ctrlKey || e.metaKey);
+            }
           }} />
         <ul>
           {shown.map((entry, i) => (
             <li key={entry.key}>
-              <button className={i === index ? "on" : ""} onMouseEnter={() => setIndex(i)} onClick={() => choose(entry)}>
+              <button className={i === index ? "on" : ""} onMouseEnter={() => setIndex(i)} onClick={(e) => choose(entry, e.ctrlKey || e.metaKey)}>
                 <span>{entry.label}</span>{entry.detail && <span className="muted">{entry.detail}</span>}
               </button>
             </li>
           ))}
-          {app.palette === "notes" && notes.isLoading && <li className="muted pad">Loading…</li>}
+          {app.palette === "notes" && (notes.isLoading || (typed.kind !== "pages" && !!target && body.isLoading)) && <li className="muted pad">Loading…</li>}
         </ul>
         <div className="visually-hidden" role="status">{shown.length ? `${shown.length} ${shown.length === 1 ? "result" : "results"}` : "No results"}</div>
       </div>

@@ -20,6 +20,7 @@ import { discardDocxUnder, docxKey, useDocxStore } from "../docx/store";
 import { discardPdfUnder, pdfKey, unsavedPdfUnder, usePdfStore, waitPdfSaves } from "../pdf/store";
 import { fileName, folderOf, isBase, isCanvas, isDocx, isDrawio, isMarkdown, isMermaid, isPdf, isSvg, notebooksQuery, pageTitle } from "../../lib/notebooks";
 import { isLoose, saveAs, saveBytesAs } from "../../lib/opens";
+import { useRecentPages } from "../../lib/recentPages";
 import { refuseWhenOpenElsewhere } from "../../lib/windows";
 import { untitledText } from "./untitled";
 import { toast } from "../../ui/toast";
@@ -184,6 +185,7 @@ export async function movePath(client: QueryClient, notebook: string, from: stri
     forgetMoved(notebook, from);
     retargetAll(notebook, from, to);
     await retargetBookmarks(client, notebook, from, to);
+    useRecentPages.getState().moved(notebook, from, to);
   } finally {
     done();
     doneTo();
@@ -322,4 +324,30 @@ export async function newPageHere(client: QueryClient) {
 /** Make the page a missing `[[link]]` names: an empty page. */
 export async function createMissingPage(notebook: string, path: string) {
   await createDoc(notebook, path, "");
+}
+
+/** Ctrl+O, Shift+Enter or the Create row: make the page `typed` names and open it. `Name` goes where Ctrl+N puts a page (the
+ *  focused page's notebook and folder, else the first notebook); `folder/Name` goes into that folder of the notebook, which is made
+ *  if it is not there. A name already taken becomes `Name 2`. */
+export async function createNamedPage(client: QueryClient, typed: string, opts: { split?: boolean } = {}) {
+  const named = splitTyped(typed);
+  if (!named) { toast("That is not a page name.", "warn"); return; }
+  const { notebook, folder } = currentNotebook(await firstNotebook(client));
+  if (!notebook) { toast("Add a notebook first: the Notes page lists them.", "warn"); return; }
+  try {
+    const path = await createUnique(notebook, named.folder ?? folder, named.name, "");
+    client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
+    openPage({ notebook, path }, opts);
+  } catch (e) {
+    toast(classify(e).message, "error");
+  }
+}
+
+/** The folder (when the text names one) and page name of what the user typed in the switcher: `a/b/Name` is the folder `a/b`.
+ *  Null when nothing usable is left (empty, `..` segments, or characters no file name can hold). */
+export function splitTyped(typed: string): { folder: string | null; name: string } | null {
+  const parts = typed.trim().replace(/[\\]/g, "/").split("/").map((p) => p.trim()).filter(Boolean);
+  const last = parts.pop()?.replace(/\.(md|markdown)$/i, "").trim();
+  if (!last || [...parts, last].some((p) => p === "." || p === ".." || /[:*?"<>|]/.test(p))) return null;
+  return { folder: parts.length ? parts.join("/") : null, name: last };
 }

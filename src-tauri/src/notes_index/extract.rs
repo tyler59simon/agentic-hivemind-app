@@ -51,7 +51,7 @@ fn decoded(bytes: &[u8]) -> String {
 
 /// The text of a file's bytes with LF line endings: UTF-8 (with or without a byte order mark) at once, any other
 /// encoding the way the editor reads it. Binary data gives no text.
-fn text_of(bytes: &[u8]) -> String {
+pub fn text_of(bytes: &[u8]) -> String {
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     // Text with NUL bytes is UTF-16 or binary, and the editor's detection tells which.
     let plain = !body.iter().take(8000).any(|b| *b == 0);

@@ -180,20 +180,34 @@ export function section(text: string, heading?: string): string | null {
   return text.slice(headings[start].from, next ? next.from : text.length).replace(/\s+$/, "");
 }
 
+/** Where the page's front matter block ends (the offset after its closing line), or 0 when the page has none. */
+function frontMatterEnd(text: string): number {
+  if (!/^---[ \t]*\r?\n/.test(text)) return 0;
+  const close = /^(---|\.\.\.)[ \t]*$/gm;
+  close.lastIndex = text.indexOf("\n") + 1;
+  const end = close.exec(text);
+  if (!end) return 0;
+  const after = end.index + end[0].length;
+  return text[after] === "\r" && text[after + 1] === "\n" ? after + 2 : text[after] === "\n" ? after + 1 : after;
+}
+
 /** The headings of `text`, in order, with the position each starts at. */
 export function headingList(text: string): { level: number; from: number; title: string }[] {
   // Headings as Markdown parses them: a `# line` inside a code fence is not one, and Setext headings are (Codex review
   // of 398b956, P3).
+  // The front matter is not Markdown: its closing `---` would read as a Setext underline (OBS-1 stage C).
+  const skip = frontMatterEnd(text);
+  const body = text.slice(skip);
   const headings: { level: number; from: number; title: string }[] = [];
-  const top = headingParser.parse(text).topNode;
+  const top = headingParser.parse(body).topNode;
   for (let node = top.firstChild; node; node = node.nextSibling) {
     const m = /^(ATXHeading|SetextHeading)(\d)$/.exec(node.name);
     if (!m) continue;
-    const raw = text.slice(node.from, node.to);
+    const raw = body.slice(node.from, node.to);
     const title = m[1] === "ATXHeading"
       ? raw.replace(/^#{1,6}[ \t]*/, "").replace(/([ \t]+#+)?[ \t]*$/, "")
       : raw.split(/\r?\n/).slice(0, -1).join(" "); // every line before the underline (Codex re-review of 87a0a1f)
-    headings.push({ level: Number(m[2]), from: node.from, title: title.trim() });
+    headings.push({ level: Number(m[2]), from: node.from + skip, title: title.trim() });
   }
   return headings;
 }
@@ -240,8 +254,10 @@ function collectBlocks(parent: SyntaxNode, text: string, out: { id: string; body
 /** The blocks of `text` that have an id, as `block()` finds them. */
 function blocksOf(text: string) {
   const out: { id: string; body: string; from: number; to: number }[] = [];
-  collectBlocks(headingParser.parse(text).topNode, text, out);
-  return out;
+  const skip = frontMatterEnd(text);
+  const body = text.slice(skip);
+  collectBlocks(headingParser.parse(body).topNode, body, out);
+  return skip ? out.map((b) => ({ ...b, from: b.from + skip, to: b.to + skip })) : out;
 }
 
 /** Every block `block()` can resolve, with its id and the range it covers in `text`: the paragraph or list item (children

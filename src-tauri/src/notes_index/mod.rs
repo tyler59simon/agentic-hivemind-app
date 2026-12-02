@@ -13,6 +13,7 @@ pub mod commands;
 pub mod extract;
 pub mod links;
 mod matrix;
+pub mod mentions;
 pub mod props;
 pub mod query;
 mod scan;
@@ -826,13 +827,51 @@ mod tests {
         let roadmap = index.read(|c| query::incoming(c, &["Roadmap.md".to_string()], 100)).unwrap();
         assert_eq!(roadmap.len(), 1);
         // Unlinked: Inbox mentions "Roadmap" without linking to it; Notes links it, and is in another notebook anyway.
-        let unlinked = index.read(|c| query::unlinked(c, "nb-1", "Roadmap.md", 20)).unwrap();
+        let unlinked = index.read(|c| query::unlinked(c, "nb-1", "Roadmap.md", 20, &|rel| std::fs::read(root(&dir, "nb-1").path.join(rel)).ok())).unwrap();
         let mut mentioned: Vec<&str> = unlinked.iter().map(|m| m.path.as_str()).collect();
         mentioned.sort();
         assert_eq!(mentioned, ["Archive/Roadmap.md", "Inbox.md"]);
         let tags = index.read(|c| query::tags(c, None)).unwrap();
         assert_eq!(tags.iter().map(|t| (t.tag.as_str(), t.count)).collect::<Vec<_>>(), [("planning", 2), ("work", 2)]);
         assert_eq!(index.read(|c| query::tags(c, Some("nb-2"))).unwrap(), []);
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn unlinked_mentions_carry_positions_and_skip_block_ids_front_matter_code_and_links() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Costs.md", "---
+aliases: [Spend]
+---
+# Costs");
+        write(&nb.path, "Page.md", "---
+title: Costs
+---
+# Page
+The costs rose. A line with ^costs
+The Spend grew, see `Costs` and [Costs](x.md).
+```
+Costs
+```
+Costs last");
+        write(&nb.path, "Only block.md", "# Only block
+A paragraph ^costs
+And `Costs` in code.");
+        write(&nb.path, "Linked.md", "# Linked
+Costs and [[Costs]].");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let read = |rel: &str| std::fs::read(nb.path.join(rel)).ok();
+        let found = index.read(|c| query::unlinked(c, "nb-1", "Costs.md", 20, &read)).unwrap();
+        // Only Page.md has real mentions: Only block.md has a block id and a code span, Linked.md links the page.
+        assert!(found.iter().all(|m| m.path == "Page.md"), "{found:?}");
+        let spans: Vec<(u32, u32, u32, &str, &str, bool)> = found.iter().map(|m| (m.line, m.start, m.end, m.matched.as_str(), m.name.as_str(), m.alias)).collect();
+        assert_eq!(spans, [(4, 4, 9, "costs", "Costs", false), (5, 4, 9, "Spend", "Spend", true), (9, 0, 5, "Costs", "Costs", false)]);
+        assert!(found.iter().all(|m| m.sha256.len() == 64 && m.snippet.contains(query::MARK_OPEN)));
+        // The hash is the page's, as the editor loads it.
+        assert_eq!(found[0].sha256, crate::files::sha256(&std::fs::read(nb.path.join("Page.md")).unwrap()));
         finish(index, &dir);
     }
 
@@ -870,9 +909,10 @@ The Roadmap again.");
         assert_eq!(through.iter().map(|l| format!("{}:{}", l.path, l.raw)).collect::<Vec<_>>(), ["Linker.md:Master plan"]);
         assert!(index.read(|c| query::incoming(c, &["Roadmap.md".to_string()], 100)).unwrap().is_empty());
         // Unlinked mentions search the aliases too, and a page that links through an alias is not a mention.
-        let unlinked = index.read(|c| query::unlinked(c, "nb-1", "Roadmap.md", 20)).unwrap();
+        let unlinked = index.read(|c| query::unlinked(c, "nb-1", "Roadmap.md", 20, &|rel| std::fs::read(root(&dir, "nb-1").path.join(rel)).ok())).unwrap();
         let mut mentioned: Vec<&str> = unlinked.iter().map(|m| m.path.as_str()).collect();
         mentioned.sort();
+        mentioned.dedup();
         assert_eq!(mentioned, ["Mentions too.md", "Mentions.md"]);
         // Editing the front matter replaces the aliases.
         write(&nb.path, "Roadmap.md", "---
@@ -1422,7 +1462,7 @@ aliases: [Only one]
             index.read(|c| query::incoming(c, &["Folder5/Sub5/Page number 5505.md".to_string()], 500)).unwrap();
         });
         let unlinked = time("unlinked mentions of one page", &|| {
-            index.read(|c| query::unlinked(c, "nb-big", "Folder5/Sub5/Page number 5505.md", 30)).unwrap();
+            index.read(|c| query::unlinked(c, "nb-big", "Folder5/Sub5/Page number 5505.md", 30, &|rel| std::fs::read(nb.path.join(rel)).ok())).unwrap();
         });
         let listed = time("page list", &|| {
             index.read(|c| query::pages(c, None)).unwrap();

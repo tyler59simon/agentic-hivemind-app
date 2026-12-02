@@ -97,13 +97,22 @@ pub struct Links {
 #[tauri::command]
 pub async fn index_links(state: State<'_, AppState>, notebook: String, path: String) -> Result<Links, String> {
     let index = state.index.clone();
+    // The registered folder, checked as the editor checks it: a mention's position comes from the page's own bytes.
+    let reach = crate::studio::root_of(&state, &notebook).ok();
     blocking(move || {
+        let read = |rel: &str| -> Option<Vec<u8>> {
+            let (root, protected) = reach.as_ref()?;
+            let full = super::writer::Reach::new(root, protected).file(rel).ok()?;
+            let meta = std::fs::metadata(&full).ok()?;
+            if meta.len() > crate::files::MAX_READ { return None; }
+            std::fs::read(full).ok()
+        };
         index.read(|c| {
             // Links written with one of the page's aliases reach it too (OBS-1); the resolver confirms each.
             let aliases = query::aliases_of(c, &notebook, &path)?;
             let mut incoming = query::incoming_named(c, std::slice::from_ref(&path), &aliases, 1000)?;
             incoming.retain(|l| !(l.notebook == notebook && l.path == path));
-            Ok(Links { outgoing: query::outgoing(c, &notebook, &path)?, incoming, unlinked: query::unlinked(c, &notebook, &path, 30)? })
+            Ok(Links { outgoing: query::outgoing(c, &notebook, &path)?, incoming, unlinked: query::unlinked(c, &notebook, &path, 30, &read)? })
         })
     })
     .await
