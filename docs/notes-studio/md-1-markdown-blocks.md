@@ -1,6 +1,6 @@
 # MD-1: Markdown as the only page format
 
-Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) and [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. MD-1 moves what `.hmdoc` pages can do into Markdown pages, then deletes `.hmdoc`. It has six stages, A to F. Stages A to D are built; E and F are planned.
+Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) and [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. MD-1 moves what `.hmdoc` pages can do into Markdown pages, then deletes `.hmdoc`. It has six stages, A to F. Stages A to E are built; F is planned.
 
 ## Decision
 
@@ -206,9 +206,68 @@ Side-by-side columns in a Markdown page, drawn in Live and Reading, kept by the 
 
 **Tests:** `src/features/editor/rich/columns.test.ts` (parsing of 2 to 5 columns, blank lines, caption and fallbacks; Live draws the widget when inactive and the source when the cursor is in the layout; the grid with titles and colours; a table and a PDF embed in a column; a click and the fold button; the slash entry), `src/features/notes/PageView.columns.test.tsx` (Reading grid and column count, caption, folds, fallbacks, the export copy and the HTML file), and two cases in `src/features/notes/exportDocx.test.ts`.
 
-### E. Table formulas and saved views (planned)
+### E. Table formulas and saved views (built)
 
-Formulas in Markdown tables and saved sort and filter views of a table, in Live and Reading. The syntax is decided with the user in this stage.
+Formulas in Markdown tables and saved sort and filter views of a table, in Live and Reading. The user decided the syntax on 2026-12-02. Outside Hivemind the formula text and the `^id` line show as written, which is intended.
+
+**Syntax**
+
+- **Formula:** the cell text is the formula, for example `=SUM(B2:B3)`. Numbers, `+ - * /`, parentheses, unary minus, A1 references and ranges, and `SUM`, `AVG`, `MIN`, `MAX` and `COUNT` (the engine of `.hmdoc`, unchanged).
+- **A1 rule:** the header row is row 1. `A1` is the first header cell, `B2` is the second column of the first body row, and `SUM(B2:B4)` adds the first three body rows of column B. The alignment row (`| --- |`) is not part of the grid. Columns are lettered from the left (`A`, `B`, ... `Z`, `AA`).
+- **Not a formula:** a cell that starts with `=` but does not parse (`=hello`, `= 5 5`) is shown as text. A cell that starts with `\=` shows a literal `=` and is never a formula.
+- **Errors:** the engine's text (`#REF!`, `#CYCLE!`, `#VALUE!`, `#DIV/0!`) is shown in the cell, in the error colour, with the formula as the tooltip.
+- **Saved views:** the table has an Obsidian block id as the next paragraph after it, and the views are in the front matter under `table-views.<id>`:
+
+```
+---
+table-views:
+  costs:
+    - name: By amount
+      sort: [{ column: Amount, dir: desc }]
+      filter: [{ column: Status, op: equals, value: open }]
+---
+
+| Item | Amount | Status |
+| ---- | -----: | ------ |
+| a    |     10 | open   |
+
+^costs
+```
+
+- **The id line:** it must come after one blank line. A `^costs` line that touches the table is read by Markdown as one more row of the table (as in Obsidian), so it is not an id. The id is only read on a top-level table.
+- **Operators:** the set of `matches`: `contains`, `equals`, `greater`, `less`, `empty`, `filled`. The example the user gave used `is`; the operator is `equals`. A filter with another operator is ignored, so is a sort with a direction that is not `asc` or `desc`, and a sort or filter that names a column the table has no header for. A view with no name is dropped. Nothing throws.
+- **Columns** are named by their header text (compared without case). `sort` and `filter` may each list several entries (filters all apply; sorts apply in order); `sort` or `filter` written as a single map is read as a list of one.
+
+**Rules as built**
+
+- **Formulas compute over the stored rows**, in the order the page has them, never over a view's order. A formula in a view's copy shows the value it has in the stored table.
+- **Live:** a table drawn as a grid shows each formula cell's result, with the formula as the tooltip. The cell being edited (focus) shows the text, formula included; leaving it shows the result again. Every other formula cell is worked out again as a cell changes. A view draws a read-only copy of the grid (sorted and filtered, results shown) in place of the editable one. Source shows the formula text as written.
+- **Reading:** `remarkTables` (`src/features/editor/rich/reading.ts`) reads the table's cells from the page text by position, replaces each formula cell's content with its result and sets `title` to the formula. `prepare` keeps a `^id` paragraph that follows a table as a private-use marker so the plugin can read the id, then the plugin removes the paragraph (the id is never shown). `ReadTable` in `PageView.tsx` draws the picker and the reordered rows.
+- **The picker:** a small select above the table, "All rows" and each view's name, only when the table has an id with at least one valid view. The choice is state of the table component in Reading and of the editor view in Live (`chosenViews` in `widgets.ts`). It is not saved and starts at "All rows".
+- **Creating and deleting a view (Live only):** a "View..." button above a top-level table (visible on hover or focus) opens a form: name, sort column and direction, filter column, operator and value. Save writes the view (a view of the same name is replaced) and shows it. With a view chosen the form is filled with its values and has Delete view. Both write the page's front matter through `src/features/notes/frontmatter.ts` (`setStructured`, `removeProp`), which changes only the lines of `table-views`. A table with no `^id` gets one in the same edit: a slug of its first header cell (`newId`), made unique among the ids and the `table-views` keys of the page, as its own paragraph after one blank line. A page whose front matter is not valid YAML is not changed and the error goes to the page's failure message.
+- **Redraw:** a change to the front matter redraws every table in Live (`update` in `blocks.ts`); a change to the paragraph after a table redraws that table.
+- **Exports:** PDF, Print and HTML copy a fresh Reading render with `eager`, which has no picker and shows every row, so they show all stored rows with formula results, whatever view the reader had chosen. Word (`exportDocx.ts`) writes each formula's result as the cell text, every stored row, and leaves out the `^id` paragraph after a table.
+
+**Where the code is**
+
+- `src/features/tables/formulas.ts` (moved from `src/features/hmdoc/formulas.ts` with its test; `.hmdoc` imports it from there until stage F), `sheet.ts` (`cellsOfModel`, `cellsOfMdast`, `showCells`), `views.ts` (`parseViews`, `readViews`, `writeViews`, `idAfter`, `newId`, `idsOf`, `matches`, `viewRows`).
+- `src/features/notes/frontmatter.ts`: `readStructured`, `setStructured` (nested YAML under a key, the maps under `sort` and `filter` in flow style), and `pairLines` shared with `removeProp`.
+- `src/features/editor/rich/widgets.ts`: `TableWidget` with `TableMeta`, `viewTable`, `viewBar`, `viewForm`, `saveViews`. `blocks.ts`: `tableMeta`, `frontEnd`.
+- `src/App.css`: `.cm-rich-table-bar`, `.cm-rich-table-form`, `.cm-rich-table-view`, `.formula-error`, `.md-table-views`.
+
+**Not done**
+
+- A table inside a list item or quote has no views and no View button in Live; its formulas work. Reading shows views for any table that has an id.
+- The `^id` line must be separated from the table by a blank line; a touching line is a table row.
+- There is no rename: saving under a new name adds a view, and the old one is deleted by choosing it and pressing Delete view. There is no reorder.
+- The Live form edits one sort and one filter per view. A view with several of each, written by hand, is drawn correctly, but opening the form on it shows the first of each and saving replaces the view with that one sort and filter.
+- Writing a view rewrites the whole `table-views` value: comments written inside it are lost, and an entry of a view that was malformed (and so left out) is dropped for that table. Other front matter keys are not touched.
+- A view's sort compares the shown text, so a column of formulas sorts by result.
+- Formulas in the header row work like any other cell. There are no names for columns in formulas, no `IF` or other functions, and no cross-table references.
+- Merged cells, column widths and header columns of `.hmdoc` have no Markdown form (see "What is lost").
+- The look of the picker, the View form, the read-only copy and the error colour, the focus swap between formula and result while typing, and a front matter edit while a table is drawn need the running app to check.
+
+**Tests:** `src/features/tables/formulas.test.ts` (the moved engine tests), `src/features/tables/sheet.test.ts` (the grid adapter: header row, alignment row skipped, escaped pipes, cell positions; formulas, the A1 rule, errors, bad formulas, `\=`; view parsing with valid, missing, unknown-column and bad-operator cases; writing front matter; the id line; slugs; sort and filter), `src/features/editor/rich/tables.test.ts` (Live results and formulas while edited, errors, `\=`, the picker, a view's read-only copy with the stored text unchanged, formulas over stored rows, saving a view with and without a `^id`, deleting, invalid YAML), `src/features/notes/PageView.tables.test.tsx` (Reading results and titles, errors, `\=`, the picker and the copy, the export copy and the HTML file), and two cases in `src/features/notes/exportDocx.test.ts`.
 
 ### F. Delete `.hmdoc` and the Word editor (planned)
 

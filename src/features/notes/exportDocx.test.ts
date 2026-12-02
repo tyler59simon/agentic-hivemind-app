@@ -287,3 +287,21 @@ describe("what Word cannot hold", () => {
     expect(report).toEqual([]);
   });
 });
+
+describe("table formulas (MD-1 stage E)", () => {
+  it("writes a formula's result, not the formula, and every stored row whatever views the page saves", async () => {
+    const text = "---\ntable-views:\n  t:\n    - name: v\n      filter: [{ column: A, op: equals, value: 1 }]\n---\n\n| A | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n| =A2+A3 | =SUM(B2:B3) |\n\n^t\n";
+    const { doc } = await make(text);
+    expect(doc).toContain(">4<");
+    expect(doc).toContain(">6<");
+    expect(doc).not.toContain("SUM");
+    expect(doc).not.toContain("^t");
+    expect(doc.match(/<w:tr>|<w:tr /g)).toHaveLength(4);
+  });
+
+  it("writes an error result as its text and a cell that is not a formula as written", async () => {
+    const { doc } = await make("| A | B |\n| - | - |\n| =B9 | =hello |");
+    expect(doc).toContain(">#REF!<");
+    expect(doc).toContain(">=hello<");
+  });
+});

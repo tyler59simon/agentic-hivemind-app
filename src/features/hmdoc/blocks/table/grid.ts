@@ -3,7 +3,7 @@
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { TableMap } from "@tiptap/pm/tables";
 import type { FilterOp, TableView } from "../../envelope";
-import { plainNumber, Sheet, showResult, type Grid } from "../../formulas";
+import { plainNumber, Sheet, showResult, type Grid } from "../../../tables/formulas";
 
 export interface TableGrid extends Grid {
   map: TableMap;

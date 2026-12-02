@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { createContext, isValidElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Children, cloneElement, createContext, isValidElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Markdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -13,7 +13,9 @@ import { Mermaid, mermaidSource } from "../../ui/Mermaid";
 import { useWorkspace } from "../../workspace/store";
 import type { EmbedPage } from "../editor/rich/context";
 import { block, relativePath, section, splitSize } from "../editor/rich/parse";
-import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, WIKI_PICTURE } from "../editor/rich/reading";
+import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, remarkTables, WIKI_PICTURE } from "../editor/rich/reading";
+import { readViews, viewRows, type PageViews } from "../tables/views";
+import type { Shown } from "../tables/sheet";
 import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
 import { QueryBlock } from "./QueryView";
@@ -24,7 +26,7 @@ import { scrollBehavior } from "../../lib/motion";
 import { webImageNote } from "../../lib/webImage";
 
 // Live draws only `~~x~~` as strikethrough, so Reading does too (remark-gfm would also take `~x~`).
-const PLUGINS: NonNullable<Options["remarkPlugins"]> = [[remarkGfm, { singleTilde: false }], remarkEmbeds, remarkWikilinks, remarkHighlights, remarkCallouts, remarkSafeHtml];
+const PLUGINS: NonNullable<Options["remarkPlugins"]> = [[remarkGfm, { singleTilde: false }], remarkEmbeds, remarkWikilinks, remarkHighlights, remarkCallouts, remarkTables, remarkSafeHtml];
 const keepUrl = (url: string) => (url.startsWith(WIKI_PREFIX) || url.startsWith(WIKI_PICTURE) ? url : defaultUrlTransform(url));
 
 /** Follow a `[[link]]`; `from` is the path of the page it is in when that is an embedded page, so it resolves from that
@@ -101,6 +103,58 @@ function Fence({ lang, source, className }: { lang?: string; source: string; cla
 
 /** True inside a `[!gallery]` callout: its pictures are buttons that open the lightbox, so the keyboard reaches them. */
 const InGallery = createContext(false);
+
+/** The saved views of the page's tables, by block id (MD-1 stage E). */
+const TableViews = createContext<PageViews>({});
+
+/** The text of a hast node. */
+const hastText = (n: HastNode): string => (n.type === "text" ? n.value ?? "" : (n.children ?? []).map(hastText).join(""));
+
+/** The cells of a drawn table as text: the header row, then the body rows. */
+function hastCells(table: HastNode): Shown[][] {
+  const rows: Shown[][] = [];
+  const visit = (n: HastNode) => {
+    for (const k of n.children ?? []) {
+      if (k.type !== "element") continue;
+      if (k.tagName === "tr") rows.push((k.children ?? []).filter((c) => c.type === "element").map((c) => ({ text: hastText(c).trim() })));
+      else visit(k);
+    }
+  };
+  visit(table);
+  return rows;
+}
+
+/** A table of the page. When the page saves views of it, a picker above it ("All rows" and each view's name) draws a sorted
+ *  and filtered copy of its rows: the formulas were worked out over the stored rows, and the rows themselves are not moved.
+ *  A copy drawn to print or export (`eager`) has no picker and shows every row. */
+function ReadTable({ node, id, eager, children, ...rest }: { node?: HastNode; id?: string; eager?: boolean; children?: ReactNode }) {
+  const views = useContext(TableViews)[id ?? ""] ?? [];
+  const [chosen, setChosen] = useState("");
+  const view = eager ? undefined : views.find((v) => v.name === chosen);
+  let body = children;
+  if (view && node) {
+    const shown = hastCells(node);
+    const kids = Children.toArray(children);
+    body = kids.map((k) => {
+      if (!isValidElement<{ children?: ReactNode }>(k) || k.type !== "tbody") return k;
+      const trs = Children.toArray(k.props.children).filter(isValidElement);
+      return trs.length === shown.length - 1 ? cloneElement(k, undefined, viewRows(shown, view).map((r) => trs[r - 1])) : k;
+    });
+  }
+  return (
+    <>
+      {views.length && !eager ? (
+        <div className="md-table-views">
+          <select aria-label="Table view" value={view?.name ?? ""} onChange={(e) => setChosen(e.target.value)}>
+            <option value="">All rows</option>
+            {views.map((v) => <option key={v.name} value={v.name}>{v.name}</option>)}
+          </select>
+        </div>
+      ) : null}
+      <table {...rest}>{body}</table>
+    </>
+  );
+}
 
 /** A picture of a gallery as a labelled button. */
 function GalleryPicture({ children, label }: { children: ReactNode; label: string }) {
@@ -279,13 +333,19 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
         }
         return <Embed target={target} heading={heading} blockId={blockId} read={embed} watch={watch} onLink={onLink} pictures={pictures} eager={eager} />;
       },
+      table: ({ node, children, ...rest }) => {
+        const { "data-table-id": id, ...props } = rest as Record<string, unknown>;
+        return <ReadTable node={node as unknown as HastNode} id={typeof id === "string" ? id : undefined} eager={eager} {...props}>{children}</ReadTable>;
+      },
       // A toggle (`<details>`, a foldable callout) is open in a copy drawn to print or export, so its text is not hidden.
       details: ({ node: _node, open, children, ...rest }) => <details {...rest} open={open || eager || undefined}>{children}</details>,
       h1: heading("h1"), h2: heading("h2"), h3: heading("h3"), h4: heading("h4"), h5: heading("h5"), h6: heading("h6"),
     };
   }, [tabId, onLink, base, folder, files, embed, watch, nested, eager, hooks, resolver]);
+  // The views are in the front matter, which Reading does not parse as Markdown.
+  const pageViews = useMemo(() => (text.includes("table-views") ? readViews(text) : {}), [text]);
   const body = text.trim()
-    ? <Markdown remarkPlugins={PLUGINS} components={components} urlTransform={keepUrl}>{prepared.text}</Markdown>
+    ? <TableViews.Provider value={pageViews}><Markdown remarkPlugins={PLUGINS} components={components} urlTransform={keepUrl}>{prepared.text}</Markdown></TableViews.Provider>
     : nested ? null : <p className="muted">This page is empty. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> to write.</p>;
   if (nested) return <div className="markdown">{body}</div>;
   return (

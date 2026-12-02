@@ -6,7 +6,9 @@ import { EditorView, WidgetType } from "@codemirror/view";
 import { webImageNote } from "../../../lib/webImage";
 import { renderMath } from "../../../ui/Math";
 import { diagramClick, drawMermaid, skipReason } from "../../../ui/Mermaid";
-import type { RichContext } from "./context";
+import { cellsOfModel, showCells, type Shown } from "../../tables/sheet";
+import { FILTER_OPS, idsOf, newId, viewRows, writeViews, type FilterOp, type View } from "../../tables/views";
+import { richContext, type RichContext } from "./context";
 import { block, section, withWidth, type Callout } from "./parse";
 import * as T from "./tables";
 
@@ -289,11 +291,44 @@ function focusCell(view: EditorView, from: number, row: number, col: number) {
   }
 }
 
+/** What a top-level table knows of its saved views (MD-1 stage E): its block id, when the page has one, and the views the
+ *  front matter holds under that id. A table inside a list or quote has none. */
+export interface TableMeta { id: string | null; views: View[] }
+
+/** The view each table of an editor shows, by block id: what the reader picked this session, not saved anywhere. */
+const chosenViews = new WeakMap<EditorView, Map<string, string>>();
+const chosenOf = (view: EditorView, id: string | null) => (id ? chosenViews.get(view)?.get(id) : undefined);
+function choose(view: EditorView, id: string, name: string | undefined) {
+  let map = chosenViews.get(view);
+  if (!map) chosenViews.set(view, (map = new Map()));
+  if (name === undefined) map.delete(id);
+  else map.set(id, name);
+}
+
+/** The change that turns `a` into `b`: everything between their common start and common end. */
+function diffChange(a: string, b: string): { from: number; to: number; insert: string } | null {
+  if (a === b) return null;
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let q = 0;
+  while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
+  return { from: p, to: a.length - q, insert: b.slice(p, b.length - q) };
+}
+
+const OP_LABELS: Record<FilterOp, string> = { contains: "contains", equals: "equals", greater: "greater than", less: "less than", empty: "is empty", filled: "is not empty" };
+
+/** A formula cell carries its formula as a tooltip, and an error result its mark. */
+function markFormula(input: HTMLElement, cell: Shown | undefined) {
+  if (cell?.formula) input.title = cell.formula;
+  else input.removeAttribute("title");
+  input.classList.toggle("cm-rich-formula-error", !!cell?.error);
+}
+
 export class TableWidget extends WidgetType {
-  constructor(readonly source: string, readonly readOnly: boolean, readonly prefix?: TablePrefix) { super(); }
+  constructor(readonly source: string, readonly readOnly: boolean, readonly prefix?: TablePrefix, readonly meta?: TableMeta) { super(); }
   eq(o: TableWidget) {
     return o.source === this.source && o.readOnly === this.readOnly && o.prefix?.first === this.prefix?.first && o.prefix?.rest === this.prefix?.rest
-      && o.prefix?.lens.join() === this.prefix?.lens.join();
+      && o.prefix?.lens.join() === this.prefix?.lens.join() && JSON.stringify(o.meta) === JSON.stringify(this.meta);
   }
   get estimatedHeight() { return 32 * (this.source.split("\n").length - 1); }
 
@@ -307,16 +342,22 @@ export class TableWidget extends WidgetType {
 
   updateDOM(dom: HTMLElement) {
     const model = T.parseTable(stripPrefix(this.source, this.prefix));
+    // A table showing a view, or whose views changed, is drawn again.
+    if (dom.dataset.view || dom.dataset.meta !== JSON.stringify(this.meta ?? null)) return false;
     const inputs = dom.querySelectorAll<HTMLInputElement>("input[data-row]");
     // Both dimensions must match: 2 columns by 2 rows and 1 column by 4 rows have as many cells (Codex review of 398b956).
     const same = model && dom.dataset.rows === String(model.rows.length) && dom.dataset.cols === String(model.header.length);
     if (!model || !same || dom.dataset.readOnly !== String(this.readOnly)) return false;
     gridSource.set(dom, this.source);
     gridPrefix.set(dom, this.prefix);
+    const grid = showCells(cellsOfModel(model));
     for (const input of inputs) {
       const row = Number(input.dataset.row), col = Number(input.dataset.col);
-      const want = shown(row < 0 ? model.header[col] : model.rows[row][col]);
+      // The cell being edited shows its own text; the others show what they work out to.
+      const raw = shown(row < 0 ? model.header[col] : model.rows[row][col]);
+      const want = input === dom.ownerDocument.activeElement ? raw : grid[row + 1][col]?.text ?? raw;
       if (input.value !== want) input.value = want;
+      markFormula(input, grid[row + 1][col]);
     }
     dom.querySelectorAll<HTMLTableCellElement>("[data-col]").forEach((c) => { c.style.textAlign = model.align[Number(c.dataset.col)] ?? ""; });
     return true;
@@ -340,16 +381,24 @@ export class TableWidget extends WidgetType {
   }
 
   private fill(box: HTMLElement, view: EditorView) {
-    const model = T.parseTable(stripPrefix(this.source, this.prefix));
+    // The text the grid has now: it may have been edited since this widget was made.
+    const model = T.parseTable(stripPrefix(gridSource.get(box) ?? this.source, gridPrefix.get(box) ?? this.prefix));
     box.dataset.readOnly = String(this.readOnly);
     if (!model) { box.textContent = this.source; return; }
     box.dataset.rows = String(model.rows.length);
     box.dataset.cols = String(model.header.length);
+    box.dataset.meta = JSON.stringify(this.meta ?? null);
+    const grid = showCells(cellsOfModel(model));
+    const active = this.meta?.id ? this.meta.views.find((v) => v.name === chosenOf(view, this.meta!.id)) : undefined;
+    box.dataset.view = active?.name ?? "";
+    const bar = this.viewBar(box, view, model, active);
+    if (active) { box.replaceChildren(...(bar ? [bar] : []), this.viewTable(model, grid, active)); return; }
     const table = el("table");
     const cols = model.header.length;
     const cell = (row: number, col: number, text: string) => {
       const input = el("input");
-      input.value = shown(text);
+      input.value = grid[row + 1][col]?.text ?? shown(text);
+      markFormula(input, grid[row + 1][col]);
       input.dataset.row = String(row);
       input.dataset.col = String(col);
       input.readOnly = this.readOnly;
@@ -359,6 +408,17 @@ export class TableWidget extends WidgetType {
         if (m) this.write(view, box, T.setCell(m, row, col, input.value));
       });
       input.addEventListener("keydown", (e) => this.key(e, view, box, row, col));
+      // The cell being edited shows its text, a formula included; a cell that is not shows what it works out to.
+      input.addEventListener("focus", () => {
+        const m = this.model(box);
+        if (m) input.value = shown(row < 0 ? m.header[col] : m.rows[row][col]);
+      });
+      input.addEventListener("blur", () => {
+        const m = this.model(box);
+        if (!m) return;
+        const g = showCells(cellsOfModel(m))[row + 1]?.[col];
+        if (g) { input.value = g.text; markFormula(input, g); }
+      });
       return input;
     };
     const menu = (label: string, ops: typeof COLUMN_OPS, at: number, focusOf: (n: number) => { row: number; col: number }) => {
@@ -403,7 +463,134 @@ export class TableWidget extends WidgetType {
     const thead = el("thead");
     thead.append(head);
     table.append(thead, body);
-    box.replaceChildren(table);
+    box.replaceChildren(...(bar ? [bar] : []), table);
+  }
+
+  /** The read-only copy a view draws: its rows sorted and filtered, the stored text untouched. */
+  private viewTable(model: T.TableModel, grid: Shown[][], active: View): HTMLElement {
+    const table = el("table", "cm-rich-table-view");
+    const row = (cells: Shown[], tag: "th" | "td") => {
+      const tr = el("tr");
+      cells.forEach((cell, col) => {
+        const c = el(tag, cell.error ? "cm-rich-formula-error" : undefined, cell.text);
+        c.style.textAlign = model.align[col] ?? "";
+        if (cell.formula) c.title = cell.formula;
+        tr.append(c);
+      });
+      return tr;
+    };
+    const thead = el("thead");
+    thead.append(row(grid[0], "th"));
+    const body = el("tbody");
+    for (const r of viewRows(grid, active)) body.append(row(grid[r], "td"));
+    table.append(thead, body);
+    return table;
+  }
+
+  /** The strip above a top-level table: the picker of its views, and a menu to save or delete one. */
+  private viewBar(box: HTMLElement, view: EditorView, model: T.TableModel, active: View | undefined): HTMLElement | null {
+    const meta = this.meta;
+    if (!meta) return null;
+    const bar = el("div", "cm-rich-table-bar");
+    if (meta.id && meta.views.length) {
+      const pick = el("select", "cm-rich-table-views");
+      pick.setAttribute("aria-label", "Table view");
+      pick.append(el("option", undefined, "All rows"));
+      for (const v of meta.views) { const o = el("option", undefined, v.name); o.value = v.name; pick.append(o); }
+      pick.value = active?.name ?? "All rows";
+      pick.addEventListener("change", () => {
+        choose(view, meta.id!, pick.selectedIndex > 0 ? pick.value : undefined);
+        this.fill(box, view);
+      });
+      bar.append(pick);
+    }
+    if (!this.readOnly) {
+      const open = el("button", "cm-rich-table-viewbtn", "View…");
+      open.type = "button";
+      open.title = "Save a sort and filter of this table as a view, or delete the chosen view";
+      open.addEventListener("click", () => {
+        const form = bar.querySelector(".cm-rich-table-form");
+        if (form) form.remove();
+        else bar.append(this.viewForm(box, view, model, active));
+      });
+      bar.append(open);
+    }
+    return bar.childElementCount ? bar : null;
+  }
+
+  /** The form that saves a view of this table: a name, a sort and a filter, by column name. Saving writes the page's front
+   *  matter (and a block id after the table when it has none). */
+  private viewForm(box: HTMLElement, view: EditorView, model: T.TableModel, active: View | undefined): HTMLElement {
+    const form = el("div", "cm-rich-table-form");
+    form.setAttribute("role", "group");
+    form.setAttribute("aria-label", "Save a view of this table");
+    const field = (label: string, control: HTMLElement) => { const l = el("label", undefined, label); l.append(control); form.append(l); return control; };
+    const select = (label: string, options: [string, string][], value: string) => {
+      const s = field(label, el("select")) as HTMLSelectElement;
+      for (const [v, text] of options) { const o = el("option", undefined, text); o.value = v; s.append(o); }
+      s.value = value;
+      return s;
+    };
+    const name = field("Name", el("input")) as HTMLInputElement;
+    name.value = active?.name ?? "";
+    const columns: [string, string][] = [["", "None"], ...model.header.map((h, i): [string, string] => [h, h || `Column ${i + 1}`])];
+    const sort = active?.sort[0], filter = active?.filter[0];
+    const sortCol = select("Sort by", columns, sort?.column ?? "");
+    const dir = select("Direction", [["asc", "Ascending"], ["desc", "Descending"]], sort?.dir ?? "asc");
+    const filterCol = select("Filter column", columns, filter?.column ?? "");
+    const op = select("Filter", FILTER_OPS.map((o): [string, string] => [o, OP_LABELS[o]]), filter?.op ?? "contains");
+    const value = field("Value", el("input")) as HTMLInputElement;
+    value.value = filter?.value ?? "";
+    const save = el("button", undefined, "Save view");
+    save.type = "button";
+    save.addEventListener("click", () => {
+      const label = name.value.trim();
+      if (!label) { name.focus(); return; }
+      const next: View = {
+        name: label,
+        sort: sortCol.value ? [{ column: sortCol.value, dir: dir.value as "asc" | "desc" }] : [],
+        filter: filterCol.value ? [{ column: filterCol.value, op: op.value as FilterOp, value: value.value }] : [],
+      };
+      const views = this.meta!.views;
+      const at = views.findIndex((v) => v.name === label);
+      this.saveViews(box, view, model, at >= 0 ? views.map((v, i) => (i === at ? next : v)) : [...views, next], label);
+    });
+    form.append(save);
+    if (active) {
+      const del = el("button", undefined, "Delete view");
+      del.type = "button";
+      del.addEventListener("click", () => this.saveViews(box, view, model, this.meta!.views.filter((v) => v.name !== active.name), undefined));
+      form.append(del);
+    }
+    return form;
+  }
+
+  /** Write `views` as this table's views: the front matter changes, and a table with no block id gets one after it. `pick` is
+   *  the view to show afterwards. */
+  private saveViews(box: HTMLElement, view: EditorView, model: T.TableModel, views: View[], pick: string | undefined) {
+    const source = gridSource.get(box)!;
+    const from = sourceAt(view, box, source);
+    if (from === null || view.state.readOnly) return;
+    const doc = view.state.doc;
+    const text = doc.toString();
+    const id = this.meta!.id ?? newId(model.header[0] ?? "", idsOf(text));
+    let next: string;
+    try { next = writeViews(text, id, views); } catch (e) {
+      view.state.facet(richContext)?.fail(`The views were not saved: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    const changes: { from: number; to?: number; insert: string }[] = [];
+    const front = diffChange(text, next);
+    if (front) changes.push(front);
+    if (!this.meta!.id) {
+      // The id is its own paragraph after the table (a line touching the table would be one of its rows), with a blank line after
+      // it when text follows.
+      const end = from + source.length;
+      const follows = end < doc.length && doc.lineAt(end + 1).text.trim() !== "";
+      changes.push({ from: end, insert: `\n\n^${id}${follows ? "\n" : ""}` });
+    }
+    choose(view, id, pick);
+    view.dispatch({ changes, userEvent: "input.table" });
   }
 
   /** Tab and Shift+Tab move between cells (Tab in the last cell adds a row), Enter adds a row below, the arrows move

@@ -3,7 +3,7 @@
 // order, quoting, spacing and line endings of the keys the user did not touch stay exactly as written. The document API
 // would write the whole block again in its own style, which is why it is used only to find where things are and to quote
 // a new value.
-import { Document, isMap, isScalar, isSeq, parseDocument, type Pair, type Scalar, type YAMLMap } from "yaml";
+import { Document, isMap, isScalar, isSeq, parseDocument, visit, type Pair, type Scalar, type YAMLMap } from "yaml";
 
 export type PropValue = string | number | boolean | string[];
 export type PropKind = "text" | "number" | "date" | "checkbox" | "list" | "link";
@@ -184,6 +184,16 @@ export function setProp(text: string, key: string, value: PropValue): string {
 
 const newLine = (key: string, value: PropValue) => `${scalarText(key)}: ${Array.isArray(value) ? flowList(value) : scalarText(value)}`;
 
+/** The lines of the pair `pair` in the block body: where its key's line starts and where its value's last line ends. */
+function pairLines(body: string, pair: Pair): { start: number; end: number } {
+  const keyRange = (pair.key as Scalar).range!;
+  const valueEnd = Math.max(rangeOf(pair.value)?.[1] ?? 0, keyRange[1]);
+  const start = body.lastIndexOf("\n", keyRange[0] - 1) + 1;
+  // A value that ends at a line's start (a block list) already includes its last line ending.
+  const end = body[valueEnd - 1] === "\n" ? valueEnd : (() => { const nl = body.indexOf("\n", valueEnd); return nl < 0 ? body.length : nl + 1; })();
+  return { start, end };
+}
+
 /** `text` without the property `key`: the lines of that key (a block list or map included) are removed, and nothing else.
  *  A key the page does not have changes nothing. */
 export function removeProp(text: string, key: string): string {
@@ -195,10 +205,44 @@ export function removeProp(text: string, key: string): string {
   const { block, body, doc } = found;
   const pair = (doc.contents as YAMLMap | null)?.items.find((p) => keyOf(p as Pair) === key) as Pair | undefined;
   if (!pair) return text;
-  const keyRange = (pair.key as Scalar).range!;
-  const valueEnd = Math.max(rangeOf(pair.value)?.[1] ?? 0, keyRange[1]);
-  const start = body.lastIndexOf("\n", keyRange[0] - 1) + 1;
-  // A value that ends at a line's start (a block list) already includes its last line ending.
-  const end = body[valueEnd - 1] === "\n" ? valueEnd : (() => { const nl = body.indexOf("\n", valueEnd); return nl < 0 ? body.length : nl + 1; })();
+  const { start, end } = pairLines(body, pair);
   return text.slice(0, block.from + start) + text.slice(block.from + end);
+}
+
+/** The value of the property `key` as plain data (a nested map or list included), or undefined when the page has no such
+ *  property or its properties cannot be read. */
+export function readStructured(text: string, key: string): unknown {
+  const found = parse(text);
+  if ("error" in found || !isMap(found.doc.contents)) return undefined;
+  const pair = found.doc.contents.items.find((p) => keyOf(p as Pair) === key) as Pair | undefined;
+  if (!pair) return undefined;
+  try { return (found.doc.toJS() as Record<string, unknown>)[key]; } catch { return undefined; }
+}
+
+/** `text` with the property `key` set to `value`, a nested map or list written as block YAML (the maps under `sort` and
+ *  `filter` in one line, as `{ column: Amount, dir: desc }`). The lines of the old value are replaced, and nothing else of
+ *  the page changes; comments inside the old value go. A page with no properties gets a block at its top. Throws when the
+ *  properties cannot be edited. */
+export function setStructured(text: string, key: string, value: unknown): string {
+  const found = parse(text);
+  if ("error" in found && found.error !== "none") throw new Error(found.error);
+  const eol = "error" in found ? (text.includes("\r\n") ? "\r\n" : "\n") : found.block.eol;
+  const doc = new Document({ [key]: value });
+  visit(doc, {
+    Pair(_, pair) {
+      if (isScalar(pair.key) && (pair.key.value === "sort" || pair.key.value === "filter") && isSeq(pair.value)) {
+        for (const item of pair.value.items) if (isMap(item)) item.flow = true;
+      }
+    },
+  });
+  const written = doc.toString({ lineWidth: 0 }).trimEnd().replace(/\r?\n/g, eol);
+  if ("error" in found) {
+    const bom = text.startsWith("\ufeff") ? "\ufeff" : "";
+    return `${bom}---${eol}${written}${eol}---${eol}${text.slice(bom.length)}`;
+  }
+  const { block, body, doc: parsed } = found;
+  const pair = (parsed.contents as YAMLMap | null)?.items.find((p) => keyOf(p as Pair) === key) as Pair | undefined;
+  if (!pair) return `${text.slice(0, block.close)}${written}${eol}${text.slice(block.close)}`;
+  const { start, end } = pairLines(body, pair);
+  return `${text.slice(0, block.from + start)}${written}${eol}${text.slice(block.from + end)}`;
 }

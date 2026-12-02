@@ -8,7 +8,7 @@ import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } 
 import type { Step } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { TableView } from "../../envelope";
-import { columnLabel, isFormula, showResult } from "../../formulas";
+import { columnLabel, isFormula, showResult } from "../../../tables/formulas";
 import { effectiveFilter, effectiveSort, hasHeaderRow, tableSheet, visibleRows } from "./grid";
 
 type Views = Record<string, TableView>;

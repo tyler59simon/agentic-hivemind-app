@@ -2,7 +2,7 @@
 // flattened, and each block is written by NS-3B's `writeBlock` in the default style. The report of what was lost is
 // counted by the same walk that builds the document, so it cannot say less than the file does.
 import type { Mark, Node as PMNode } from "@tiptap/pm/model";
-import { isFormula, showResult } from "./formulas";
+import { isFormula, showResult } from "../tables/formulas";
 import { DEFAULT_STYLE } from "../rich/markdown";
 import { richSchema } from "../rich/schema";
 import { writeBlock } from "../rich/toMarkdown";

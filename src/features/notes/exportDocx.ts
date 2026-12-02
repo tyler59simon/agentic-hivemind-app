@@ -8,6 +8,7 @@ import { findFile, linkedFile } from "./pictures";
 import { fenceKind, parseFence, type FenceSpec } from "../embeds/syntax";
 import { parseEmbed, splitSize } from "../editor/rich/parse";
 import { parse } from "../rich/markdown";
+import { cellsOfMdast, showCells } from "../tables/sheet";
 import { isWebUrl } from "../../lib/webImage";
 import { extOf, type Pic } from "./exportImages";
 
@@ -237,7 +238,9 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
     return reference;
   };
   const HEADINGS = [d.HeadingLevel.HEADING_1, d.HeadingLevel.HEADING_2, d.HeadingLevel.HEADING_3, d.HeadingLevel.HEADING_4, d.HeadingLevel.HEADING_5, d.HeadingLevel.HEADING_6];
-  const blocks = (nodes: readonly Node[], f: Frame, level = -1): (Docx.Paragraph | Docx.Table)[] => nodes.flatMap((n) => block(n, f, level));
+  // A table's block id (`^costs`, a paragraph after it) names its saved views and is not part of the text.
+  const isTableId = (n: Node, before?: Node) => before?.type === "table" && n.type === "paragraph" && n.children.length === 1 && n.children[0].type === "text" && /^\^[A-Za-z0-9-]+$/.test(n.children[0].value.trim());
+  const blocks = (nodes: readonly Node[], f: Frame, level = -1): (Docx.Paragraph | Docx.Table)[] => nodes.flatMap((n, i) => (isTableId(n, nodes[i - 1]) ? [] : block(n, f, level)));
   const item = (it: ListItem, reference: string, level: number, f: Frame): (Docx.Paragraph | Docx.Table)[] => {
     const mark = it.checked === null || it.checked === undefined ? [] : [text(it.checked ? "☑ " : "☐ ", {})];
     const out: (Docx.Paragraph | Docx.Table)[] = [];
@@ -305,6 +308,9 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
   };
   const table = (node: MdTable): Docx.Table => {
     const width = Math.max(...node.children.map((r) => r.children.length));
+    // Formulas are written as their results; the table is all of its stored rows, whatever views the page saves.
+    const cells = cellsOfMdast(node, input.text);
+    const shown = cells ? showCells(cells) : null;
     const align = (i: number) => ({ left: d.AlignmentType.LEFT, right: d.AlignmentType.RIGHT, center: d.AlignmentType.CENTER }[node.align?.[i] ?? "left"] ?? d.AlignmentType.LEFT);
     return new d.Table({
       width: { size: 100, type: d.WidthType.PERCENTAGE },
@@ -312,7 +318,7 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
         tableHeader: r === 0,
         children: Array.from({ length: width }, (_, c) => new d.TableCell({
           ...(r === 0 ? { shading: { type: d.ShadingType.CLEAR, fill: "E7E6E6", color: "auto" } } : {}),
-          children: [new d.Paragraph({ alignment: align(c), children: inline(row.children[c]?.children ?? [], r === 0 ? { bold: true } : {}) })],
+          children: [new d.Paragraph({ alignment: align(c), children: inline(shown?.[r]?.[c]?.formula ? [{ type: "text", value: shown[r][c].text }] : row.children[c]?.children ?? [], r === 0 ? { bold: true } : {}) })],
         })),
       })),
     });

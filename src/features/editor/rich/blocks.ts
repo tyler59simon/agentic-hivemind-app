@@ -10,17 +10,18 @@
 // cursor move redraws only the blocks it entered or left. A new syntax tree without an edit, a new configuration and a
 // refresh redraw everything.
 import { syntaxTree } from "@codemirror/language";
-import { MapMode, StateField, type ChangeDesc, type EditorState, type Range, type Transaction } from "@codemirror/state";
+import { MapMode, StateField, type ChangeDesc, type EditorState, type Range, type Text, type Transaction } from "@codemirror/state";
 import { Decoration, EditorView, type DecorationSet, type WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { galleryPictures, type MdSpec } from "../../embeds/markdown";
 import { continuation, fenceKind, GALLERY_TITLE, parseFence } from "../../embeds/syntax";
+import { idAfter, readViews, type PageViews } from "../../tables/views";
 import { richContext, richDark, richLook, richRefresh, type RichContext } from "./context";
 import { ColumnsWidget } from "./columnsWidget";
 import { MdEmbedWidget, type EmbedMarks } from "./embedWidget";
 import { chainWidths, headOf, marksOf, nestedBlock, outerMarksOf, levelsOf } from "./nested";
 import { parseCallout, parseColumns, parseEmbed, type Embed } from "./parse";
-import { CalloutTitleWidget, EmbedWidget, MathWidget, MermaidWidget, NestedWidget, NestMarkWidget, PictureWidget, TableWidget, toggleCallout } from "./widgets";
+import { CalloutTitleWidget, EmbedWidget, MathWidget, MermaidWidget, NestedWidget, NestMarkWidget, PictureWidget, TableWidget, toggleCallout, type TableMeta } from "./widgets";
 
 /** A paragraph longer than this is never a lone picture or embed, so it is not sliced to check. */
 const LONE_MAX = 4096;
@@ -294,7 +295,30 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
   }
 }
 
-interface Draw { state: EditorState; ctx: RichContext | null; dark: boolean; toggled: readonly number[]; stamp: number }
+interface Draw { state: EditorState; ctx: RichContext | null; dark: boolean; toggled: readonly number[]; stamp: number; views?: PageViews }
+
+/** Where the page's front matter ends (the end of its closing line), or -1 when it has none. */
+export function frontEnd(doc: Text): number {
+  if (doc.line(1).text.replace(/^\ufeff/, "").trimEnd() !== "---") return -1;
+  for (let n = 2; n <= Math.min(doc.lines, 2000); n++) {
+    const line = doc.line(n);
+    const t = line.text.trimEnd();
+    if (t === "---" || t === "...") return line.to;
+  }
+  return -1;
+}
+
+/** The block id of the top-level table that ends at `to`, with the views the front matter holds for it. */
+function tableMeta(d: Draw, to: number): TableMeta {
+  const { doc } = d.state;
+  const after: string[] = [];
+  for (let n = doc.lineAt(to).number + 1; n <= Math.min(doc.lines, doc.lineAt(to).number + 3); n++) after.push(doc.line(n).text);
+  const id = idAfter(after);
+  if (!id) return { id: null, views: [] };
+  const end = frontEnd(doc);
+  d.views ??= end < 0 ? {} : readViews(doc.sliceString(0, end));
+  return { id, views: d.views[id] ?? [] };
+}
 
 /** The decorations of one top-level block. */
 function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decoration>[]) {
@@ -302,7 +326,7 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
   const active = state.selection.ranges.some((r) => r.from <= to && r.to >= from);
   switch (node.name) {
     case "Table":
-      if (!active) out.push(replaceBlock(new TableWidget(state.sliceDoc(from, to), state.readOnly)).range(from, to));
+      if (!active) out.push(replaceBlock(new TableWidget(state.sliceDoc(from, to), state.readOnly, undefined, tableMeta(d, to))).range(from, to));
       return;
     case "FencedCode": {
       const info = node.getChild("CodeInfo");
@@ -375,6 +399,9 @@ function redraw(d: Draw, blocks: readonly Block[], deco: DecorationSet, dirty: [
   // Each range first grows to the whole top-level blocks it touches, so many edits inside one list (Replace All) are one
   // range and the list is walked, and decorated, once.
   dirty = dirty.map(([lo, hi]): [number, number] => {
+    // A paragraph right after a table may be its block id (`^costs`): the table is drawn again with it.
+    const next = firstEnding(blocks, lo);
+    if (next > 0 && blocks[next]?.name === "Paragraph" && blocks[next - 1].name === "Table" && blocks[next].from <= hi) lo = Math.min(lo, blocks[next - 1].from);
     for (let i = firstEnding(blocks, lo); i < blocks.length && blocks[i].from <= hi; i++) {
       lo = Math.min(lo, blocks[i].from);
       hi = Math.max(hi, blocks[i].to);
@@ -430,6 +457,11 @@ function update(value: Blocks, tr: Transaction): Blocks {
       dirty.push([e.value, e.value]);
     } else if (e.is(richRefresh)) { stamp++; everything = true; }
     else if (e.is(richLook)) everything = true; // embeds keep their stamp, so only the diagrams are new widgets
+  }
+  // The views of a table are in the front matter, so a change there redraws every table.
+  if (!everything && tr.docChanged) {
+    const before = frontEnd(tr.startState.doc), after = frontEnd(tr.state.doc);
+    if (before >= 0 || after >= 0) tr.changes.iterChangedRanges((fa, _ta, fb) => { if (fa <= before || fb <= after) everything = true; });
   }
   if (everything) return full(tr.state, toggled, stamp);
   if (!tr.docChanged && !dirty.length) {

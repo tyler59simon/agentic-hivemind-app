@@ -10,7 +10,7 @@ import { tableSheet, visibleRows, matches, hasRowSpans, effectiveFilter, effecti
 import { tableViews, viewsChanged } from "./blocks/table/plugin";
 import { withTableIds } from "./blocks/table/extensions";
 import type { TableView } from "./envelope";
-import { showCell } from "./formulas";
+import { showCell } from "../tables/formulas";
 import { hmdocExtensions, hmdocSchema } from "./schema";
 import { readContent } from "./validate";
 

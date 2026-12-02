@@ -4,6 +4,7 @@
 // callouts are remark plugins over the parsed tree.
 import { GFM, parser as baseParser } from "@lezer/markdown";
 import { frontBlock } from "../../notes/frontmatter";
+import { cellsOfMdast, showCells, type MdTableLike } from "../../tables/sheet";
 import { blockMarker, columnCount, COLUMNS_MIN, parseCallout, parseEmbed } from "./parse";
 import { richSyntax } from "./syntax";
 
@@ -11,6 +12,10 @@ import { richSyntax } from "./syntax";
 export const MATH_MARK = "";
 
 const parser = baseParser.configure([GFM, richSyntax]);
+
+/** Stands in front of a table's block id (`^costs`) in the text Reading parses, so `remarkTables` can tell which table the id
+ *  names. A private-use character, like `MATH_MARK`. */
+export const TABLE_ID_MARK = String.fromCharCode(0xe001);
 
 /** A code span holding `text` exactly: a backtick run longer than any inside it, and a space where it would touch one. */
 function codeSpan(text: string): string {
@@ -66,7 +71,8 @@ export function prepare(source: string): Prepared {
       if (node.name === "Paragraph") {
         // A trailing ` ^id` names the block for `![[Page#^id]]`; reading hides it (a paragraph of only the id goes).
         const mark = blockMarker(text.slice(node.from, node.to));
-        if (mark) edits.push({ from: node.from + mark.index, to: node.to, insert: "" });
+        // The id of a table stays, marked, until the table's plugin has read it.
+        if (mark) edits.push({ from: node.from + mark.index, to: node.to, insert: mark.alone && node.node.prevSibling?.name === "Table" ? TABLE_ID_MARK + mark.id : "" });
         return;
       }
       if (node.name === "Comment") {
@@ -297,4 +303,35 @@ function walkEmbeds(node: MdNode) {
 
 export function remarkEmbeds() {
   return (tree: MdNode) => walkEmbeds(tree);
+}
+
+/** The table's formulas become their results (the cell's own text is the title), and a table named by a block id after it
+ *  gets `data-table-id`, which the view picker reads (MD-1 stage E). The cells are read from the text by position, so a
+ *  formula is not taken apart by Markdown (`=A1*B1*2` has two asterisks). */
+function walkTables(node: MdNode, source: string) {
+  if (!node.children) return;
+  const kept: MdNode[] = [];
+  for (const [i, child] of node.children.entries()) {
+    if (child.type === "paragraph" && child.children?.length === 1 && child.children[0].type === "text" && child.children[0].value?.startsWith(TABLE_ID_MARK)) continue;
+    kept.push(child);
+    if (child.type !== "table") { walkTables(child, source); continue; }
+    const cells = cellsOfMdast(child as unknown as MdTableLike, source);
+    if (cells) {
+      const shown = showCells(cells);
+      child.children?.forEach((row, r) => row.children?.forEach((cell, c) => {
+        const result = shown[r]?.[c];
+        if (!result?.formula) return;
+        cell.children = [{ type: "text", value: result.text }];
+        cell.data = { ...cell.data, hProperties: { title: result.formula, ...(result.error ? { className: ["formula-error"] } : {}) } };
+      }));
+    }
+    const next = node.children[i + 1];
+    const id = next?.type === "paragraph" && next.children?.length === 1 && next.children[0].type === "text" ? next.children[0].value : undefined;
+    if (id?.startsWith(TABLE_ID_MARK)) child.data = { ...child.data, hProperties: { "data-table-id": id.slice(TABLE_ID_MARK.length) } };
+  }
+  node.children = kept;
+}
+
+export function remarkTables() {
+  return (tree: MdNode, file: { value: unknown }) => walkTables(tree, String(file.value));
 }

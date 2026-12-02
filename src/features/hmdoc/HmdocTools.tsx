@@ -11,7 +11,7 @@ import { addColumn, inColumns, insertColumns, MAX_COLUMNS, MIN_COLUMNS, removeCo
 import type { BlockCommand } from "../rich/slash";
 import { insertToggle } from "./blocks/toggle";
 import { FILTER_OPS, type FilterOp, type Meta, type TableView } from "./envelope";
-import { columnLabel } from "./formulas";
+import { columnLabel } from "../tables/formulas";
 import { PAGE_WIDTHS, PALETTE, type Colour, type PageWidth } from "./palette";
 
 const swatch = (c: Colour) => <span className={`hm-swatch hm-bg-${c}`} aria-hidden />;
