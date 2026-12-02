@@ -1875,6 +1875,30 @@ Page_Count:: 474
     }
 
     #[test]
+    fn a_front_matter_key_that_hides_an_inline_field_is_found_under_the_dataview_name() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "A.md", "---
+Status: read
+---
+# A
+status:: ignored
+");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let run = |query: &str| index.read(|c| structured::run(c, &serde_json::from_str::<structured::Query>(query).unwrap())).unwrap();
+        assert_eq!(run(r#"{"where":[{"prop":"status","op":"eq","value":"read"}]}"#).len(), 1);
+        assert!(run(r#"{"where":[{"prop":"status","op":"eq","value":"ignored"}]}"#).is_empty());
+        let row = run("{}").remove(0);
+        // The YAML key stays for an edit; the Dataview name is read-only.
+        assert_eq!(row.props["Status"], "read");
+        assert_eq!(row.props["status"], "read");
+        assert_eq!(row.inline, ["status"]);
+        finish(index, &dir);
+    }
+
+    #[test]
     fn the_name_of_a_field_is_the_one_the_webview_reads() {
         for (key, name) in [("Due Date", "due-date"), ("due_date", "due-date"), ("  A  b_c ", "a-b-c"), ("_x", "-x"), ("x_", "x-"), ("Ünï", "ünï")] {
             assert_eq!(structured::field_name(key), name, "{key:?}");

@@ -1,18 +1,19 @@
 // Dates and durations for Dataview queries (OBS-2 stage B): parsing `dur(3 days)`, adding a duration to a date, the text a
 // duration or a date is shown as, and `dateformat`. Pure functions over milliseconds; the value types live in `dql.ts`.
 //
-// A duration keeps three parts so that adding it follows the calendar: whole months (a year is 12), days (a week is 7), and the
+// A duration keeps three parts so that adding it follows the calendar: years, whole months, days (a week is 7), and the
 // rest in milliseconds. A month added to 31 January is the end of February; 30 days added is 30 days.
 
 export const DAY = 86_400_000;
 
-export interface Dur { months: number; days: number; ms: number }
+/** `years` count as 365 days when durations are compared or measured and as 12 calendar months when added to a date. */
+export interface Dur { years: number; months: number; days: number; ms: number }
 
 const has = (rec: object, key: string) => Object.prototype.hasOwnProperty.call(rec, key);
 
 /** Unit name to the part it counts and how many of that part make one. */
 const UNITS: Record<string, [keyof Dur, number]> = {
-  y: ["months", 12], yr: ["months", 12], yrs: ["months", 12], year: ["months", 12], years: ["months", 12],
+  y: ["years", 1], yr: ["years", 1], yrs: ["years", 1], year: ["years", 1], years: ["years", 1],
   mo: ["months", 1], month: ["months", 1], months: ["months", 1],
   w: ["days", 7], wk: ["days", 7], wks: ["days", 7], week: ["days", 7], weeks: ["days", 7],
   d: ["days", 1], day: ["days", 1], days: ["days", 1],
@@ -25,7 +26,7 @@ const UNITS: Record<string, [keyof Dur, number]> = {
 /** `3 days`, `1 week, 2 hours`, `1d3h`, `1 year and 2 months`: the duration the text says, or null when it is not one. */
 export function parseDur(text: string): Dur | null {
   const re = /(-?\d+(?:\.\d+)?)\s*([a-zA-Z]+)/g;
-  const out: Dur = { months: 0, days: 0, ms: 0 };
+  const out: Dur = { years: 0, months: 0, days: 0, ms: 0 };
   let rest = "", at = 0, found = false;
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const unit = m[2].toLowerCase();
@@ -41,14 +42,16 @@ export function parseDur(text: string): Dur | null {
   return found && /^[\s,]*(?:and[\s,]*)*$/i.test(rest) ? out : null;
 }
 
-export const totalMs = (d: Dur) => d.months * 30 * DAY + d.days * DAY + d.ms;
-export const scaleDur = (d: Dur, by: number): Dur => ({ months: d.months * by, days: d.days * by, ms: d.ms * by });
-export const addDurs = (a: Dur, b: Dur): Dur => ({ months: a.months + b.months, days: a.days + b.days, ms: a.ms + b.ms });
+export const totalMs = (d: Dur) => d.years * 365 * DAY + d.months * 30 * DAY + d.days * DAY + d.ms;
+export const scaleDur = (d: Dur, by: number): Dur => ({ years: d.years * by, months: d.months * by, days: d.days * by, ms: d.ms * by });
+export const addDurs = (a: Dur, b: Dur): Dur => ({ years: a.years + b.years, months: a.months + b.months, days: a.days + b.days, ms: a.ms + b.ms });
 
 /** The date `ms` moved by a duration (`sign` -1 takes it away): months by the calendar, then days, then the rest. */
 export function addDur(ms: number, dur: Dur, sign: 1 | -1 = 1): number {
   const d = new Date(ms);
-  const months = Math.trunc(dur.months * sign);
+  if (Number.isNaN(d.getTime())) return NaN;
+  const calendar = (dur.years * 12 + dur.months) * sign;
+  const months = Math.trunc(calendar);
   if (months) {
     const day = d.getDate();
     d.setDate(1);
@@ -57,14 +60,15 @@ export function addDur(ms: number, dur: Dur, sign: 1 | -1 = 1): number {
   }
   const days = dur.days * sign;
   d.setDate(d.getDate() + Math.trunc(days));
-  return d.getTime() + (days - Math.trunc(days)) * DAY + dur.ms * sign + (dur.months * sign - months) * 30 * DAY;
+  return d.getTime() + (days - Math.trunc(days)) * DAY + dur.ms * sign + (calendar - months) * 30 * DAY;
 }
 
 const plural = (n: number, unit: string) => `${n} ${unit}${Math.abs(n) === 1 ? "" : "s"}`;
 
 /** A duration as Dataview shows it: the units that are not zero, largest first, `1 year, 2 months, 1 week, 3 days, 4 hours`. */
 export function formatDur(d: Dur): string {
-  let months = d.months, rest = d.days * DAY + d.ms;
+  if (!Number.isFinite(totalMs(d))) return "";
+  let months = d.years * 12 + d.months, rest = d.days * DAY + d.ms;
   // Months and the rest of opposite signs are put together as days (a month is 30 days).
   if (months * rest < 0) { rest += months * 30 * DAY; months = 0; }
   const sign = months < 0 || rest < 0 ? -1 : 1;
@@ -102,6 +106,7 @@ const pad = (n: number, width = 2) => String(n).padStart(width, "0");
  *  Text in single quotes is kept as written. */
 export function formatDate(ms: number, format: string): string {
   const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
   const h12 = d.getHours() % 12 || 12;
   const tokens: Record<string, string> = {
     yyyy: pad(d.getFullYear(), 4), yy: pad(d.getFullYear() % 100), y: String(d.getFullYear()),

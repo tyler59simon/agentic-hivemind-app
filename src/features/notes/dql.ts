@@ -32,7 +32,7 @@ const dateOf = (y: number, m: number, d: number, h = 0, min = 0): DateVal | null
   const date = new Date(y, m - 1, d, h, min);
   return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d ? { t: "date", ms: date.getTime() } : null;
 };
-const dur = (d: Dur): DurVal => ({ t: "dur", months: d.months, days: d.days, ms: d.ms });
+const dur = (d: Dur): DurVal => ({ t: "dur", years: d.years, months: d.months, days: d.days, ms: d.ms });
 
 /** The value a field's text stands for: `true` or `false`, a number, a `YYYY-MM-DD` date (with an optional `THH:mm`), a `[[link]]`, or the text. */
 export function parseValue(text: string): Val {
@@ -57,6 +57,7 @@ export function show(v: Val): string {
   if (Array.isArray(v)) return v.map(show).join(", ");
   if (isDate(v)) {
     const d = new Date(v.ms);
+    if (Number.isNaN(d.getTime())) return "";
     const day = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
     return d.getHours() || d.getMinutes() ? `${day} ${two(d.getHours())}:${two(d.getMinutes())}` : day;
   }
@@ -214,7 +215,7 @@ const ARITY: Record<string, [number, number]> = {
   link: [1, 2], date: [1, 1], dur: [1, 1], number: [1, 1], string: [1, 1], typeof: [1, 1], dateformat: [2, 2], striptime: [1, 1],
   round: [1, 2], trunc: [1, 1], floor: [1, 1], ceil: [1, 1], abs: [1, 1], min: [1, 8], max: [1, 8],
   sum: [1, 1], product: [1, 1], average: [1, 1], list: [0, 30], array: [0, 30], reverse: [1, 1], sort: [1, 1], unique: [1, 1],
-  flat: [1, 2], slice: [2, 3], join: [1, 2], nonnull: [1, 1], all: [1, 1], any: [1, 1], none: [1, 1], firstvalue: [1, 8],
+  flat: [1, 2], slice: [1, 3], join: [1, 2], nonnull: [1, 1], all: [1, 8], any: [1, 8], none: [1, 8], firstvalue: [1, 8],
 };
 
 class Parser {
@@ -406,14 +407,20 @@ class Parser {
       if (w === "null") { this.p++; return { t: "null" }; }
       this.p++;
       if (this.eatOp("(")) {
-        // A duration written without quotes, `dur(3 days)`, is the text between the brackets.
+        // A duration written without quotes, `dur(3 days)`, is the text between the brackets when it starts like one (a number and
+        // a unit); `dur(estimate)` and `dur(string(x))` are expressions whose text is read as a duration when the query runs.
         if (w === "dur" && this.cur.k !== "str" && !(this.cur.k === "op" && this.cur.v === ")")) {
+          const first = this.p, at = this.toks[first].v === "-" ? first + 1 : first;
+          const intent = this.toks[at].k === "num" && this.toks[at + 1]?.k === "id";
           const start = this.cur.at;
           while (this.cur.k !== "end" && !(this.cur.k === "op" && this.cur.v === ")")) this.p++;
           const text = this.src.slice(start, this.cur.at).trim();
-          this.expectOp(")");
-          if (!parseDur(text)) throw new DqlError(`"${text}" is not a duration. Write it like dur(3 days) or dur(1 week, 2 hours)`);
-          return { t: "call", fn: "dur", args: [{ t: "str", v: text }] };
+          if (intent || parseDur(text)) {
+            this.expectOp(")");
+            if (!parseDur(text)) throw new DqlError(`"${text}" is not a duration. Write it like dur(3 days) or dur(1 week, 2 hours)`);
+            return { t: "call", fn: "dur", args: [{ t: "str", v: text }] };
+          }
+          this.p = first;
         }
         const args: Expr[] = [];
         if (!this.eatOp(")")) {
@@ -579,8 +586,8 @@ const str = (v: Val): string | null => (typeof v === "string" ? v : isLink(v) ? 
 const list = (v: Val): Val[] | null => (Array.isArray(v) ? v : null);
 
 /** A pattern from a query, with the length limit every regular expression of a query has. */
-function pattern(source: string | null, flags = ""): RegExp | null {
-  if (source === null || source.length > 200) return null;
+function pattern(source: string | null, flags = "", max = 200): RegExp | null {
+  if (source === null || source.length > max) return null;
   try { return new RegExp(source, flags); } catch { return null; }
 }
 
@@ -591,13 +598,14 @@ function call(fn: string, a: Val[], now: Date): Val {
       const [x, y] = a;
       if (typeof x === "string") {
         const needle = show(y);
-        // `econtains` is the exact match: a whole item of a list, or the whole text.
-        return fn === "econtains" ? x === needle : lower ? x.toLowerCase().includes(needle.toLowerCase()) : x.includes(needle);
+        // `econtains` is case-sensitive, as `contains` is: a piece of the text, or (for a list) a whole item.
+        return lower ? x.toLowerCase().includes(needle.toLowerCase()) : x.includes(needle);
       }
       if (Array.isArray(x)) return x.some((i) => (lower && typeof i === "string" && typeof y === "string" ? i.toLowerCase() === y.toLowerCase() : eq(i, y)));
       return false;
     }
     case "containsword": {
+      if (Array.isArray(a[0])) return a[0].map((item) => call("containsword", [item, a[1]], now));
       const [x, y] = [str(a[0]), str(a[1])];
       if (x === null || y === null || !y.trim()) return null;
       const word = pattern(`(^|[^\\p{L}\\p{N}_])${y.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}_])`, "iu");
@@ -614,8 +622,9 @@ function call(fn: string, a: Val[], now: Date): Val {
     case "choice": return truthy(a[0]) ? a[1] : a[2];
     case "regextest": case "regexmatch": {
       const [source, text] = [str(a[0]), str(a[1])];
-      const re = text === null ? null : pattern(fn === "regexmatch" ? `^(?:${source})$` : source);
-      return re && text !== null ? re.test(text) : null;
+      if (source === null || text === null || source.length > 200) return null;
+      const re = pattern(fn === "regexmatch" ? `^(?:${source})$` : source, "", 300);
+      return re ? re.test(text) : null;
     }
     case "regexreplace": {
       const [text, source, to] = [str(a[0]), str(a[1]), str(a[2])];
@@ -707,14 +716,14 @@ function call(fn: string, a: Val[], now: Date): Val {
       return l && depth !== null ? flatten(l, depth) : null;
     }
     case "slice": {
-      const l = list(a[0]), from = num(a[1]), to = a[2] === undefined ? undefined : num(a[2]);
+      const l = list(a[0]), from = a[1] === undefined ? 0 : num(a[1]), to = a[2] === undefined ? undefined : num(a[2]);
       return l && from !== null && to !== null ? l.slice(from, to) : null;
     }
     case "join": { const l = list(a[0]); return l ? l.map(show).join(a[1] === undefined ? ", " : show(a[1])) : null; }
     case "nonnull": { const l = list(a[0]); return l ? l.filter((x) => x !== null) : null; }
     case "all": case "any": case "none": {
-      const l = list(a[0]);
-      if (!l) return null;
+      // A list, or the values themselves: `all([1, 2])` and `all(1, 2)`.
+      const l = a.length === 1 ? list(a[0]) ?? [a[0]] : a;
       return fn === "all" ? l.every(truthy) : fn === "any" ? l.some(truthy) : !l.some(truthy);
     }
     default: throw new DqlError(`Unknown function ${fn}`);
@@ -735,12 +744,15 @@ function memberOf(o: Val, name: string): Val {
   return null;
 }
 
+/** A date for `ms`, or null when it is past the range a date has. */
+const moment = (ms: number): DateVal | null => (Number.isFinite(ms) && !Number.isNaN(new Date(ms).getTime()) ? { t: "date", ms } : null);
+
 /** `+ - * /` over dates, durations, numbers, text and lists. A pair it has no meaning for is null. */
 function arithmetic(op: string, l: Val, r: Val): Val {
   if (op === "+") {
     if (typeof l === "number" && typeof r === "number") return l + r;
-    if (isDate(l) && isDur(r)) return { t: "date", ms: addDur(l.ms, r) };
-    if (isDur(l) && isDate(r)) return { t: "date", ms: addDur(r.ms, l) };
+    if (isDate(l) && isDur(r)) return moment(addDur(l.ms, r));
+    if (isDur(l) && isDate(r)) return moment(addDur(r.ms, l));
     if (isDur(l) && isDur(r)) return dur(addDurs(l, r));
     if (typeof l === "string" || typeof r === "string") return l === null || r === null ? null : show(l) + show(r);
     if (Array.isArray(l) && Array.isArray(r)) return [...l, ...r];
@@ -748,13 +760,13 @@ function arithmetic(op: string, l: Val, r: Val): Val {
   }
   if (op === "-") {
     if (typeof l === "number" && typeof r === "number") return l - r;
-    if (isDate(l) && isDur(r)) return { t: "date", ms: addDur(l.ms, r, -1) };
+    if (isDate(l) && isDur(r)) return moment(addDur(l.ms, r, -1));
     if (isDur(l) && isDur(r)) return dur(addDurs(l, scaleDur(r, -1)));
     if (isDate(l) && isDate(r)) {
       // Two days with no time in them are a whole number of days apart, whatever the clocks did between them.
       const midnight = (ms: number) => { const d = new Date(ms); return d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0 && d.getMilliseconds() === 0; };
       const whole = midnight(l.ms) && midnight(r.ms);
-      return dur({ months: 0, days: whole ? Math.round((l.ms - r.ms) / DAY) : 0, ms: whole ? 0 : l.ms - r.ms });
+      return dur({ years: 0, months: 0, days: whole ? Math.round((l.ms - r.ms) / DAY) : 0, ms: whole ? 0 : l.ms - r.ms });
     }
     return null;
   }
@@ -853,6 +865,9 @@ function shownTaskText(raw: string): string {
   return text.replace(/\s{2,}/g, " ").trim() || shown;
 }
 
+/** The most rows a query holds between its clauses (the task cap of the index). */
+const MAX_ROWS = 20_000;
+
 type TaskRec = DqlPage["tasks"][number];
 /** A row on its way through the clauses: a page, a task of a page, or a group of such rows. */
 interface Row {
@@ -899,10 +914,15 @@ function group(rows: Row[], step: Extract<Step, { k: "group" }>, now: Date): Row
  *  in it leaves no row. */
 function flatten(rows: Row[], step: Extract<Step, { k: "flatten" }>, now: Date): Row[] {
   const name = fieldName(step.name);
-  return rows.flatMap((r) => {
+  const out: Row[] = [];
+  for (const r of rows) {
     const v = evalExpr(step.e, r.scope, now);
-    return (Array.isArray(v) ? v : [v]).map((item) => ({ ...r, scope: scopeOf(new Map([[name, item]]), r.scope) }));
-  });
+    const items = Array.isArray(v) ? v : [v];
+    // Chained FLATTENs multiply rows, so the rows a query holds are bounded.
+    if (out.length + items.length > MAX_ROWS) throw new DqlError(`FLATTEN would make more than ${MAX_ROWS.toLocaleString("en-US")} rows. Narrow the query with FROM or WHERE first`);
+    for (const item of items) out.push({ ...r, scope: scopeOf(new Map([[name, item]]), r.scope) });
+  }
+  return out;
 }
 
 /** The rows of the clauses, run in the order written. `cut` is set to the limit that dropped rows. */

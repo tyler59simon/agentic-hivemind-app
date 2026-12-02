@@ -127,6 +127,7 @@ function Board({ spec, rows, write }: { spec: QuerySpec; rows: QueryRow[]; write
     setOver(null);
     const row = rows.find((r) => keyOfRow(r) === id);
     if (!row || columnOf(row) === column) return;
+    if (row.inline?.includes(group)) { toast(`${group} of ${pageTitle(row.path)} is an inline field in the page, so Hivemind does not move it. Edit it in the page.`, "warn"); return; }
     const held = row.props[group];
     if (Array.isArray(held) && held.length > 1) { toast(`${pageTitle(row.path)} has several values for ${group}, so Hivemind does not move it.`, "warn"); return; }
     setMoved((m) => ({ ...m, [id]: column }));

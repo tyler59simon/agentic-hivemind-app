@@ -305,11 +305,11 @@ describe("dates and durations", () => {
 
 describe("the date and duration helpers", () => {
   it("parses the forms a person writes", () => {
-    expect(parseDur("3 days")).toEqual({ months: 0, days: 3, ms: 0 });
-    expect(parseDur("1 year and 2 months")).toEqual({ months: 14, days: 0, ms: 0 });
-    expect(parseDur("1.5 hours")).toEqual({ months: 0, days: 0, ms: 5_400_000 });
-    expect(parseDur("2w")).toEqual({ months: 0, days: 14, ms: 0 });
-    expect(parseDur("-2 days")).toEqual({ months: 0, days: -2, ms: 0 });
+    expect(parseDur("3 days")).toEqual({ years: 0, months: 0, days: 3, ms: 0 });
+    expect(parseDur("1 year and 2 months")).toEqual({ years: 1, months: 2, days: 0, ms: 0 });
+    expect(parseDur("1.5 hours")).toEqual({ years: 0, months: 0, days: 0, ms: 5_400_000 });
+    expect(parseDur("2w")).toEqual({ years: 0, months: 0, days: 14, ms: 0 });
+    expect(parseDur("-2 days")).toEqual({ years: 0, months: 0, days: -2, ms: 0 });
     expect(parseDur("")).toBeNull();
     expect(parseDur("soon")).toBeNull();
     expect(parseDur("3 days later")).toBeNull();
@@ -317,14 +317,14 @@ describe("the date and duration helpers", () => {
   });
 
   it("shows durations, and adds across month ends", () => {
-    expect(formatDur({ months: 0, days: 0, ms: 0 })).toBe("0 seconds");
-    expect(formatDur({ months: 1, days: -40, ms: 0 })).toBe("-1 week, -3 days");
-    expect(formatDur({ months: 0, days: 400, ms: 0 })).toBe("1 year, 1 month, 5 days");
-    expect(formatDur({ months: 0, days: 0, ms: 1500 })).toBe("1 second, 500 milliseconds");
+    expect(formatDur({ years: 0, months: 0, days: 0, ms: 0 })).toBe("0 seconds");
+    expect(formatDur({ years: 0, months: 1, days: -40, ms: 0 })).toBe("-1 week, -3 days");
+    expect(formatDur({ years: 0, months: 0, days: 400, ms: 0 })).toBe("1 year, 1 month, 5 days");
+    expect(formatDur({ years: 0, months: 0, days: 0, ms: 1500 })).toBe("1 second, 500 milliseconds");
     const jan31 = new Date(2026, 0, 31).getTime();
-    expect(new Date(addDur(jan31, { months: 1, days: 0, ms: 0 })).getDate()).toBe(28);
-    expect(new Date(addDur(jan31, { months: 13, days: 0, ms: 0 })).getMonth()).toBe(1);
-    expect(new Date(addDur(jan31, { months: 1, days: 0, ms: 0 }, -1)).getMonth()).toBe(11);
+    expect(new Date(addDur(jan31, { years: 0, months: 1, days: 0, ms: 0 })).getDate()).toBe(28);
+    expect(new Date(addDur(jan31, { years: 0, months: 13, days: 0, ms: 0 })).getMonth()).toBe(1);
+    expect(new Date(addDur(jan31, { years: 0, months: 1, days: 0, ms: 0 }, -1)).getMonth()).toBe(11);
   });
 });
 
@@ -347,7 +347,8 @@ describe("the other functions", () => {
     expect(one('containsword("The quicker fox", "quick")')).toBe(false);
     expect(one('containsword("The (quick) fox", "(quick)")')).toBe(true);
     expect(one('econtains("abc", "abc")')).toBe(true);
-    expect(one('econtains("abc", "b")')).toBe(false);
+    expect(one('econtains("Hello", "lo")')).toBe(true);
+    expect(one('econtains("Hello", "LO")')).toBe(false);
     expect(one('econtains(["a", "bc"], "b")')).toBe(false);
     expect(one('replace("abc", "", "x")')).toBeNull();
     expect(one('regexreplace("abc", "(", "x")')).toBeNull();
@@ -420,6 +421,72 @@ describe("what is shown", () => {
     expect(display({ t: "date", ms: new Date(2026, 11, 2).getTime() })).toBe("December 02, 2026");
     expect(display([1, "a", { t: "date", ms: new Date(2026, 0, 5, 14, 30).getTime() }])).toBe("1, a, 2:30 PM - January 05, 2026");
     expect(display(null)).toBe("");
-    expect(show({ t: "dur", months: 0, days: 2, ms: 0 })).toBe("2 days");
+    expect(show({ t: "dur", years: 0, months: 0, days: 2, ms: 0 })).toBe("2 days");
+  });
+});
+
+describe("fixes from the review of 7e1bca4", () => {
+  const one = (src: string, d = data(page("A.md"))): Val => table(`TABLE WITHOUT ID ${src}`, d).rows[0].cells[0];
+  const listOf = (src: string): Val => one(src);
+
+  it("stops chained FLATTENs that would make too many rows", () => {
+    const tags = Array.from({ length: 100 }, (_, i) => `t${i}`);
+    const d = data(page("A.md", { props: { xs: tags, ys: tags, zs: tags } }));
+    expect(() => run("TABLE WITHOUT ID x FLATTEN xs AS x FLATTEN ys AS y FLATTEN zs AS z", d)).toThrow(/FLATTEN would make more than 20,000 rows/);
+    expect(table("TABLE WITHOUT ID x FLATTEN xs AS x FLATTEN ys AS y", d).rows).toHaveLength(10_000);
+  });
+
+  it("returns null, not a broken date, past the range of dates", () => {
+    expect(one("date(2026-12-01) + dur(300000000 years)")).toBeNull();
+    expect(one("date(2026-12-01) - dur(300000000 years)")).toBeNull();
+    expect(one("date(2026-12-01) + dur(999999999999999999999999 days)")).toBeNull();
+    expect(formatDate(NaN, "yyyy-MM-dd")).toBe("");
+    expect(display({ t: "date", ms: NaN })).toBe("");
+    expect(show({ t: "date", ms: NaN })).toBe("");
+  });
+
+  it("matches a whole regexmatch pattern and a missing pattern", () => {
+    expect(one("regexmatch(null, \"a\")")).toBeNull();
+    expect(one("regexmatch(\"a\", null)")).toBeNull();
+    expect(one(`regexmatch("${"a".repeat(200)}", "${"a".repeat(200)}")`)).toBe(true);
+    expect(one(`regexmatch("${"a".repeat(201)}", "x")`)).toBeNull();
+    expect(one("regextest(null, \"a\")")).toBeNull();
+  });
+
+  it("reads dur of a field or an expression, and keeps the literal form", () => {
+    const d = data(page("A.md", { fields: [field("estimate", "3 days")] }));
+    expect(display(one("dur(estimate)", d))).toBe("3 days");
+    expect(display(one('dur(string(dur(2 hours)))', d))).toBe("2 hours");
+    expect(display(one("dur(-3 days)", d))).toBe("-3 days");
+    expect(one("dur(estimate + 1)", d)).toBeNull();
+    expect(err("TABLE dur(3 fortnights)")).toContain("not a duration");
+  });
+
+  it("keeps a year as 365 days when measured and as 12 months on a date", () => {
+    expect(one("dur(1 year).years")).toBe(1);
+    expect(one("dur(1 year) = dur(365 days)")).toBe(true);
+    expect(display(one("date(2024-02-29) + dur(1 year)"))).toBe("February 28, 2025");
+    expect(display(one("date(2026-12-01) + dur(1 year)"))).toBe("December 01, 2027");
+    expect(display(one("dur(1 year, 2 months)"))).toBe("1 year, 2 months");
+    expect(display(one("dur(2 years) - dur(1 year)"))).toBe("1 year");
+  });
+
+  it("does case-sensitive substring matching in econtains, and an exact item in a list", () => {
+    expect(one('econtains("Hello", "lo")')).toBe(true);
+    expect(one('econtains(["Hello"], "lo")')).toBe(false);
+    expect(one('econtains(["Hello"], "Hello")')).toBe(true);
+  });
+
+  it("answers containsword for each item of a list, and takes scalars in all, any and none", () => {
+    expect(listOf('containsword(["a quick fox", "slow"], "quick")')).toEqual([true, false]);
+    expect(one("all(1, 2)")).toBe(true);
+    expect(one("all(1, 0)")).toBe(false);
+    expect(one("any(0, null, 3)")).toBe(true);
+    expect(one("none(0, null)")).toBe(true);
+    expect(one("all(0)")).toBe(false);
+  });
+
+  it("slices from the start by default", () => {
+    expect(one("slice([1, 2, 3])")).toEqual([1, 2, 3]);
   });
 });

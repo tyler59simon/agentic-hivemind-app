@@ -83,7 +83,7 @@ export function DataviewBlock({ source }: { source: string }) {
       {out?.kind === "list" && (out.rows.length ? (
         <ul className="dv-list">
           {out.rows.map((r, i) => (
-            <li key={r.page ? `${r.page.notebook}:${r.page.path}` : i}>
+            <li key={`${r.page ? `${r.page.notebook}:${r.page.path}` : "group"}:${i}`}>
               {!out.withoutId && <Head page={r.page} keyed={r.key} resolve={out.resolve} />}
               {r.value !== undefined && display(r.value) !== "" && <span className="dv-val">{out.withoutId ? "" : ": "}<Value v={r.value} resolve={out.resolve} /></span>}
             </li>

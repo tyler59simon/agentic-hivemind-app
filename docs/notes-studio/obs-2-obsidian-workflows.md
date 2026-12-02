@@ -227,3 +227,15 @@ Built whole, in Live and Reading, with the index change it needed, as one stage.
 ### Needs the running app
 
 The first index of an existing vault after the version 10 bump (a re-index with `file.ctime` read from each file), the look of a wide TABLE in light and dark themes and in a narrow pane, a vault of real Dataview TABLE pages (their `GROUP BY` and `FLATTEN` forms and date formats), keyboard focus entering a Live table, a JSON `query` block and a Base over inline fields of real pages, and the creation time on a file system that does not keep one.
+
+### Stage B: fixes from the review of 7e1bca4
+
+- **FLATTEN is bounded:** a query holds at most 20,000 rows between clauses; a `FLATTEN` that would pass it stops with "FLATTEN would make more than 20,000 rows. Narrow the query with FROM or WHERE first".
+- **Dates out of range:** `date + dur` and `date - dur` past the range of a date give null, and `formatDate`, `display` and `show` give an empty text for an invalid date instead of throwing.
+- **Board moves:** a card whose group property is an inline field is not moved (the same read-only rule as a table cell); a message says to edit it in the page.
+- **Hidden inline fields:** when front matter hides an inline field of the same Dataview name (`Status:` over `status::`), the front matter value is also a property under the Dataview name (`status`) so a query finds it. That name is in `inline` (read-only); the YAML key stays the one an edit writes.
+- **`regexmatch`:** a missing pattern or text is null, and the 200 character limit applies to the pattern as written.
+- **`dur(x)`:** an unquoted argument is a duration literal only when it starts with a number and a unit (`dur(3 days)`, `dur(-3 days)`, `dur(1d3h)`); otherwise it is an expression (`dur(estimate)`), and a text value is read as a duration when the query runs.
+- **Years:** a duration keeps `years` apart from months: 365 days when compared or measured (`dur(1 year).years` is 1), 12 calendar months when added to a date.
+- **`econtains`:** a case-sensitive piece of a text; a whole item of a list.
+- **Smaller:** the rows of a flattened LIST have their own React keys; `containsword` on a list answers each item; `all`, `any` and `none` take scalar arguments (no predicates); `slice(list)` starts at 0.

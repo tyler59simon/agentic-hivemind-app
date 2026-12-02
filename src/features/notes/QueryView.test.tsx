@@ -248,4 +248,13 @@ describe("dragging a card on a board", () => {
     expect(calls.some((c) => c.cmd === "file_save")).toBe(false);
     expect(useToasts.getState().items.map((t) => t.text)).toEqual([expect.stringMatching(/several values for status/)]);
   });
+
+  it("does not move a card whose group property is an inline field of its page", async () => {
+    (indexed[2] as { inline?: string[] }).inline = ["status"];
+    await render(<QueryBlock source={BOARD} />);
+    await drag(column("todo").querySelector("[aria-label='Card C']")!, column("doing"));
+    expect(calls.some((c) => c.cmd === "file_save")).toBe(false);
+    expect(useToasts.getState().items.map((t) => t.text)).toEqual([expect.stringMatching(/status of C is an inline field/)]);
+    expect(cards("todo")).toContain("C");
+  });
 });

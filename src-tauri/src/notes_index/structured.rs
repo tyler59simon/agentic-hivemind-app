@@ -312,6 +312,16 @@ pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
         let front: std::collections::HashSet<String> = own.keys().map(|k| field_name(k)).collect();
         for (name, value) in inline.remove(&id).unwrap_or_default() {
             if front.contains(&name) {
+                // The front matter value is also the one a query finds under the Dataview name (`Status` as `status`); that name is
+                // read-only, the key the YAML has stays the one an edit writes.
+                if !own.contains_key(&name) {
+                    let mut won: Vec<(String, Vec<String>)> = own.iter().filter(|(k, _)| field_name(k) == name).map(|(k, v)| (k.clone(), v.clone())).collect();
+                    won.sort();
+                    if let Some((_, values)) = won.into_iter().next() {
+                        own.insert(name.clone(), values);
+                        row.inline.push(name);
+                    }
+                }
                 continue;
             }
             if !row.inline.contains(&name) {

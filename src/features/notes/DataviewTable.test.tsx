@@ -142,6 +142,14 @@ describe("a grouped LIST and TASK block", () => {
     expect([...document.querySelectorAll(".dv-list li")].map((li) => li.textContent)).toEqual(["read: 2", "reading: 1", "-: 1"]);
   });
 
+  it("gives each row of a flattened LIST a key of its own", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await render(<DataviewBlock source={"LIST WITHOUT ID tag FLATTEN file.tags AS tag"} />);
+    expect([...document.querySelectorAll(".dv-list li")]).toHaveLength(3);
+    expect(spy.mock.calls.flat().join(" ")).not.toContain("same key");
+    spy.mockRestore();
+  });
+
   it("lists only the value with WITHOUT ID", async () => {
     await render(<DataviewBlock source={'LIST WITHOUT ID author + " (" + file.name + ")" FROM "Books" SORT file.name'} />);
     expect([...document.querySelectorAll(".dv-list li")].map((li) => li.textContent)).toEqual(["Herbert (Dune)", "Austen (Emma)"]);
