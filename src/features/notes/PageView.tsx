@@ -14,7 +14,7 @@ import { useWorkspace } from "../../workspace/store";
 import type { EmbedPage } from "../editor/rich/context";
 import { block, relativePath, section, splitSize } from "../editor/rich/parse";
 import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, remarkTables, WIKI_PICTURE } from "../editor/rich/reading";
-import { readViews, viewRows, type PageViews } from "../tables/views";
+import { readViews, viewRows, viewsOf, type PageViews } from "../tables/views";
 import type { Shown } from "../tables/sheet";
 import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
@@ -128,7 +128,7 @@ function hastCells(table: HastNode): Shown[][] {
  *  and filtered copy of its rows: the formulas were worked out over the stored rows, and the rows themselves are not moved.
  *  A copy drawn to print or export (`eager`) has no picker and shows every row. */
 function ReadTable({ node, id, eager, children, ...rest }: { node?: HastNode; id?: string; eager?: boolean; children?: ReactNode }) {
-  const views = useContext(TableViews)[id ?? ""] ?? [];
+  const views = viewsOf(useContext(TableViews), id ?? "");
   const [chosen, setChosen] = useState("");
   const view = eager ? undefined : views.find((v) => v.name === chosen);
   let body = children;

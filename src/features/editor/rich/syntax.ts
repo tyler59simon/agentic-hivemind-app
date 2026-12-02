@@ -82,8 +82,30 @@ function blockMath(cx: BlockContext, line: Line): boolean {
   return true;
 }
 
+/** A page's front matter: a `---` line at the very start, the YAML after it, and a closing `---` or `...` line (the boundary
+ *  `frontBlock` in `notes/frontmatter.ts` uses). It is one node with no children, so nothing in it is Markdown: no heading,
+ *  link or emphasis. A `---` with no closing line is not front matter. */
+function frontMatter(cx: BlockContext, line: Line): boolean {
+  if (cx.lineStart !== 0 || !/^---[ \t]*$/.test(line.text)) return false;
+  // The block context keeps its input, which the types do not show: it is read to see whether a closing line exists.
+  const input = (cx as unknown as { input: { length: number; read(from: number, to: number): string } }).input;
+  const rest = input.read(line.text.length, input.length).split("\n").slice(1);
+  if (!rest.some((l) => { const t = l.replace(/\r$/, "").trimEnd(); return t === "---" || t === "..."; })) return false;
+  while (cx.nextLine()) {
+    const t = line.text.replace(/\r$/, "").trimEnd();
+    if (t === "---" || t === "...") {
+      const end = cx.lineStart + line.text.length;
+      cx.nextLine();
+      cx.addElement(cx.elt("FrontMatter", 0, end));
+      return true;
+    }
+  }
+  return false;
+}
+
 export const richSyntax: MarkdownConfig = {
   defineNodes: [
+    { name: "FrontMatter", block: true },
     { name: "Highlight", style: t.special(t.content) },
     { name: "HighlightMark", style: t.processingInstruction },
     { name: "Comment", style: t.comment },
@@ -98,5 +120,8 @@ export const richSyntax: MarkdownConfig = {
     { name: "Comment", parse: comment, after: "Emphasis" },
     { name: "InlineMath", parse: inlineMath, before: "Escape" },
   ],
-  parseBlock: [{ name: "BlockMath", parse: blockMath, endLeaf: (_cx, line) => opensMath(line), before: "FencedCode" }],
+  parseBlock: [
+    { name: "FrontMatter", parse: frontMatter, before: "HorizontalRule" },
+    { name: "BlockMath", parse: blockMath, endLeaf: (_cx, line) => opensMath(line), before: "FencedCode" },
+  ],
 };

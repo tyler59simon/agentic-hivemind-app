@@ -495,11 +495,14 @@ export class TableWidget extends WidgetType {
     if (meta.id && meta.views.length) {
       const pick = el("select", "cm-rich-table-views");
       pick.setAttribute("aria-label", "Table view");
-      pick.append(el("option", undefined, "All rows"));
+      // Its value is empty, which no view's name is, so a view named "All rows" is a different option.
+      const all = el("option", undefined, "All rows");
+      all.value = "";
+      pick.append(all);
       for (const v of meta.views) { const o = el("option", undefined, v.name); o.value = v.name; pick.append(o); }
-      pick.value = active?.name ?? "All rows";
+      pick.value = active?.name ?? "";
       pick.addEventListener("change", () => {
-        choose(view, meta.id!, pick.selectedIndex > 0 ? pick.value : undefined);
+        choose(view, meta.id!, pick.value || undefined);
         this.fill(box, view);
       });
       bar.append(pick);
@@ -511,7 +514,7 @@ export class TableWidget extends WidgetType {
       open.addEventListener("click", () => {
         const form = bar.querySelector(".cm-rich-table-form");
         if (form) form.remove();
-        else bar.append(this.viewForm(box, view, model, active));
+        else bar.append(this.viewForm(box, view, this.model(box) ?? model, active));
       });
       bar.append(open);
     }

@@ -15,7 +15,7 @@ import { Decoration, EditorView, type DecorationSet, type WidgetType } from "@co
 import type { SyntaxNode } from "@lezer/common";
 import { galleryPictures, type MdSpec } from "../../embeds/markdown";
 import { continuation, fenceKind, GALLERY_TITLE, parseFence } from "../../embeds/syntax";
-import { idAfter, readViews, type PageViews } from "../../tables/views";
+import { idAfter, readViews, viewsOf, type PageViews } from "../../tables/views";
 import { richContext, richDark, richLook, richRefresh, type RichContext } from "./context";
 import { ColumnsWidget } from "./columnsWidget";
 import { MdEmbedWidget, type EmbedMarks } from "./embedWidget";
@@ -26,7 +26,7 @@ import { CalloutTitleWidget, EmbedWidget, MathWidget, MermaidWidget, NestedWidge
 /** A paragraph longer than this is never a lone picture or embed, so it is not sliced to check. */
 const LONE_MAX = 4096;
 /** The top-level blocks that can draw something. */
-const KINDS = new Set(["Table", "FencedCode", "BlockMath", "Blockquote", "Paragraph", "BulletList", "OrderedList"]);
+const KINDS = new Set(["FrontMatter", "Table", "FencedCode", "BlockMath", "Blockquote", "Paragraph", "BulletList", "OrderedList"]);
 /** The containers whose blocks draw too. */
 const CONTAINERS = new Set(["Blockquote", "BulletList", "OrderedList"]);
 
@@ -316,8 +316,8 @@ function tableMeta(d: Draw, to: number): TableMeta {
   const id = idAfter(after);
   if (!id) return { id: null, views: [] };
   const end = frontEnd(doc);
-  d.views ??= end < 0 ? {} : readViews(doc.sliceString(0, end));
-  return { id, views: d.views[id] ?? [] };
+  d.views ??= end < 0 ? readViews("") : readViews(doc.sliceString(0, end));
+  return { id, views: viewsOf(d.views, id) };
 }
 
 /** The decorations of one top-level block. */
@@ -325,6 +325,10 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
   const { state, ctx } = d;
   const active = state.selection.ranges.some((r) => r.from <= to && r.to >= from);
   switch (node.name) {
+    case "FrontMatter":
+      // YAML, drawn as plain source: nothing in it is Markdown.
+      for (let n = state.doc.lineAt(from).number; n <= state.doc.lineAt(to).number; n++) out.push(Decoration.line({ class: "cm-rich-front" }).range(state.doc.line(n).from));
+      return;
     case "Table":
       if (!active) out.push(replaceBlock(new TableWidget(state.sliceDoc(from, to), state.readOnly, undefined, tableMeta(d, to))).range(from, to));
       return;
@@ -400,8 +404,12 @@ function redraw(d: Draw, blocks: readonly Block[], deco: DecorationSet, dirty: [
   // range and the list is walked, and decorated, once.
   dirty = dirty.map(([lo, hi]): [number, number] => {
     // A paragraph right after a table may be its block id (`^costs`): the table is drawn again with it.
+    // An edit on the line after the id can join it to a longer paragraph, so the paragraph before the edit counts too.
     const next = firstEnding(blocks, lo);
-    if (next > 0 && blocks[next]?.name === "Paragraph" && blocks[next - 1].name === "Table" && blocks[next].from <= hi) lo = Math.min(lo, blocks[next - 1].from);
+    for (const p of [next, next - 1]) {
+      const b = blocks[p];
+      if (p > 0 && b?.name === "Paragraph" && blocks[p - 1].name === "Table" && (p === next ? b.from <= hi : lo - b.to <= 3)) lo = Math.min(lo, blocks[p - 1].from);
+    }
     for (let i = firstEnding(blocks, lo); i < blocks.length && blocks[i].from <= hi; i++) {
       lo = Math.min(lo, blocks[i].from);
       hi = Math.max(hi, blocks[i].to);

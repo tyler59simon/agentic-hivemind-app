@@ -4,8 +4,8 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import { describe, expect, it } from "vitest";
 import { parseTable } from "../editor/rich/tables";
-import { cellsOfMdast, cellsOfModel, showCells, type MdTableLike } from "./sheet";
-import { idAfter, idsOf, newId, parseViews, readViews, viewRows, writeViews, type View } from "./views";
+import { cellsOfMdast, cellsOfModel, plainText, showCells, type MdTableLike } from "./sheet";
+import { idAfter, idsOf, newId, parseViews, readViews, viewRows, viewsOf, writeViews, type View } from "./views";
 
 const grid = (md: string) => cellsOfModel(parseTable(md)!);
 const shownText = (md: string) => showCells(grid(md)).map((r) => r.map((c) => c.text));
@@ -131,5 +131,39 @@ describe("a view over a table", () => {
   });
   it("skips a sort or filter that names a column the table does not have", () => {
     expect(names(viewRows(shown, { name: "v", sort: [{ column: "Nope", dir: "asc" }], filter: [{ column: "Nope", op: "empty", value: "" }] }))).toEqual(["a", "b", "c", "d"]);
+  });
+});
+
+describe("review of d94ec97", () => {
+  it("R2: an id that is an inherited property name has no views", () => {
+    for (const text of ["no front matter", "---\ntable-views:\n  a:\n    - name: x\n---\n"]) {
+      expect(viewsOf(readViews(text), "constructor")).toEqual([]);
+      expect(viewsOf(readViews(text), "toString")).toEqual([]);
+    }
+    expect(viewsOf(readViews("---\ntable-views:\n  a:\n    - name: x\n---\n"), "a")).toHaveLength(1);
+  });
+  it("R4: the Reading grid is as wide as the header row", () => {
+    const md = "| A |\n| - |\n| =B2 | 42 |\n";
+    const table = fromMarkdown(md, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }).children[0] as unknown as MdTableLike;
+    const cells = cellsOfMdast(table, md)!;
+    expect(cells).toEqual([["A"], ["=B2"]]);
+    expect(showCells(cells)[1][0].text).toBe("#REF!");
+  });
+  it("R5: a sum over a range skips a cell that is not a formula but starts with =", () => {
+    expect(showCells([["A"], ["=hello"], ["4"], ["=SUM(A2:A3)"]])[3][0].text).toBe("4");
+  });
+  it("R8: a view compares the plain text, without inline Markdown", () => {
+    const shown = showCells([["Item", "Status"], ["a", "**open**"], ["b", "[open](x.md)"], ["c", "done"]]);
+    expect(viewRows(shown, { name: "v", sort: [], filter: [{ column: "Status", op: "equals", value: "open" }] })).toEqual([1, 2]);
+    expect(plainText("*a* `b` ~~c~~ ==d== [[p|e]] a*b")).toBe("a b c d e a*b");
+  });
+  it("R9: a new id differs from an inline block id elsewhere on the page, without case", () => {
+    const ids = idsOf("Budget summary ^Costs\n\n| Costs |\n");
+    expect(newId("Costs", ids)).toBe("costs-2");
+    expect(newId("costs", ["COSTS"])).toBe("costs-2");
+  });
+  it("R10: an id may be followed directly by a heading, a fence, a list or a quote", () => {
+    for (const next of ["# H", "```", "- a", "1. a", "> q", "---", "| a |"]) expect(idAfter(["", "^costs", next])).toBe("costs");
+    expect(idAfter(["", "^costs", "text"])).toBeNull();
   });
 });

@@ -4,6 +4,23 @@
 import type { TableModel } from "../editor/rich/tables";
 import { isFormula, parseFormula, Sheet, showResult, type Grid } from "./formulas";
 
+/** `text` without its inline Markdown (links, emphasis, code, highlights, line breaks, escapes): the value a view's sort and
+ *  filter compare, the same in Live (which holds Markdown) and Reading (which holds what is drawn). Only paired marks go. */
+export function plainText(text: string): string {
+  return text
+    .replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/?[a-z][^>]*>/gi, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+    .replace(/\*(?=\S)(.+?)(?<=\S)\*/g, "$1")
+    .replace(/(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/g, "$1")
+    .replace(/~~(.+?)~~/g, "$1")
+    .replace(/==(.+?)==/g, "$1")
+    .replace(/\\([\\`*_{}[\]()#+\-.!|=~>])/g, "$1");
+}
+
 /** The cell texts of a table, header row first. A pipe is as written in the cell (`|`, not `\|`). */
 export type Cells = string[][];
 
@@ -37,14 +54,20 @@ export function cellsOfMdast(table: MdTableLike, source: string): Cells | null {
     }
     out.push(cells);
   }
-  return out;
+  // The grid is as wide as its header row, as the Live grid is: a longer row loses its extra cells, a shorter one is padded.
+  const width = out[0]?.length ?? 0;
+  return out.map((r) => Array.from({ length: width }, (_, c) => r[c] ?? ""));
 }
 
 /** What every cell of the grid shows. A cell that starts with `=` but does not parse as a formula shows its text; `\=` at
  *  the start of a cell shows a literal `=`. */
 export function showCells(cells: Cells): Shown[][] {
   const cols = Math.max(0, ...cells.map((r) => r.length));
-  const text = (r: number, c: number) => cells[r]?.[c] ?? "";
+  // A cell that starts with `=` but is not a formula is text, and the functions skip it as they skip any text.
+  const text = (r: number, c: number) => {
+    const t = cells[r]?.[c] ?? "";
+    return isFormula(t) && !parseFormula(t) ? `\\${t}` : t;
+  };
   const grid: Grid = { rows: cells.length, cols, text, origin: (r, c) => [r, c] };
   const sheet = new Sheet(grid);
   return cells.map((row, r) => row.map((cell, c): Shown => {

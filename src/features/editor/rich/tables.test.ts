@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
 
 import type { RichContext } from "./context";
+import { livePreview } from "../livePreview";
 import { richEditing, richLanguage, richPreview } from "./index";
 
 Range.prototype.getClientRects = function () { return [] as unknown as DOMRectList; };
@@ -22,7 +23,7 @@ afterEach(() => { views.forEach((v) => v.destroy()); views = []; document.body.i
 function editor(doc: string) {
   const parent = document.createElement("div");
   document.body.append(parent);
-  const view = new EditorView({ parent, state: EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [richLanguage(), ...richEditing(ctx()), richPreview] }) });
+  const view = new EditorView({ parent, state: EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [richLanguage(), ...richEditing(ctx()), livePreview, richPreview] }) });
   ensureSyntaxTree(view.state, view.state.doc.length, 5000);
   view.dispatch({ effects: [] });
   views.push(view);
@@ -187,5 +188,57 @@ describe("saved views in the Live table", () => {
     save(view, "Open", "Amount", "desc", "", "contains", "");
     expect(view.state.doc.toString()).toBe(before);
     expect(fail).toHaveBeenCalled();
+  });
+});
+
+describe("front matter in Live (review of d94ec97)", () => {
+  const front = "---\ntable-views:\n  costs:\n    - name: Open\n      sort: [{ column: Amount, dir: desc }]\n---\n";
+  it("is not drawn as Markdown: no heading, no link, and the heading after it still draws", () => {
+    const view = editor(`${front}\n# Title\n\n${TABLE}\n\nend`);
+    const lines = [...view.dom.querySelectorAll(".cm-line")].slice(0, 6);
+    expect(lines.every((l) => !l.className.includes("cm-h") && l.classList.contains("cm-rich-front"))).toBe(true);
+    expect(lines.some((l) => l.querySelector("a, .cm-link, .cm-rich-link"))).toBe(false);
+    expect(lines.map((l) => l.textContent).join("\n")).toContain("[{ column: Amount, dir: desc }]");
+    expect(view.dom.querySelector(".cm-h1")?.textContent).toBe("Title");
+  });
+  it("needs a closing line", () => {
+    const view = editor("---\nnot front matter\n\n# Title\n\nend");
+    expect(view.dom.querySelector(".cm-rich-front")).toBeNull();
+  });
+});
+
+describe("saved views, review of d94ec97", () => {
+  const page = (id: string) => `---\ntable-views:\n  costs:\n    - name: Open\n      filter: [{ column: Status, op: equals, value: open }]\n---\n\n${TABLE}\n\n^${id}\n\nend`;
+  it("treats an id such as constructor as having no views", () => {
+    expect(() => editor(page("constructor"))).not.toThrow();
+    expect(() => editor(`${TABLE}\n\n^constructor\n\nend`)).not.toThrow();
+    expect(editor(page("constructor")).dom.querySelector("select.cm-rich-table-views")).toBeNull();
+  });
+  it("accepts an id that is followed directly by a heading", () => {
+    const view = editor(page("costs").replace("^costs\n\nend", "^costs\n# Next\n\nend"));
+    expect(view.dom.querySelector("select.cm-rich-table-views")).not.toBeNull();
+  });
+  it("redraws the table when a line typed after the id joins it to a longer paragraph", () => {
+    const view = editor(page("costs"));
+    expect(view.dom.querySelector("select.cm-rich-table-views")).not.toBeNull();
+    const at = view.state.doc.toString().indexOf("\n\nend") + 1;
+    view.dispatch({ changes: { from: at, insert: "x" } });
+    expect(view.state.doc.toString()).toContain("^costs\nx\nend");
+    expect(view.dom.querySelector("select.cm-rich-table-views")).toBeNull();
+  });
+  it("gives All rows a value no view name matches, so a view named All rows is its own option", () => {
+    const view = editor(page("costs").replace("name: Open", "name: All rows"));
+    const options = [...view.dom.querySelectorAll<HTMLOptionElement>("select.cm-rich-table-views option")];
+    expect(options.map((o) => o.value)).toEqual(["", "All rows"]);
+  });
+  it("offers the header names the grid has now, not the ones it was drawn with", () => {
+    const view = editor(TABLE + tail);
+    const header = input(view, -1, 1);
+    header.value = "Cost";
+    header.dispatchEvent(new Event("input"));
+    view.dom.querySelector<HTMLButtonElement>(".cm-rich-table-viewbtn")!.click();
+    const sort = view.dom.querySelector<HTMLSelectElement>(".cm-rich-table-form select")!;
+    expect([...sort.options].map((o) => o.value)).toContain("Cost");
+    expect([...sort.options].map((o) => o.value)).not.toContain("Amount");
   });
 });
