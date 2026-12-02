@@ -100,6 +100,47 @@ export function parseCallout(firstLine: string): Callout | null {
   return { type, label, fold: m[2] as Callout["fold"], title: m[3].trim() || label.charAt(0).toUpperCase() + label.slice(1) };
 }
 
+/** The most columns a layout has in one row; more child callouts wrap onto the next row of the same grid. */
+export const COLUMNS_PER_ROW = 4;
+/** A `[!multi-column]` layout holds at least this many child callouts; fewer is an ordinary callout. */
+export const COLUMNS_MIN = 2;
+
+/** The grid's column count for `n` child callouts. */
+export const columnCount = (n: number) => Math.min(n, COLUMNS_PER_ROW);
+
+export interface ColumnLayout {
+  /** The text after `[!multi-column]`, shown as a small caption; empty when there is none. */
+  caption: string;
+  /** Each column's lines (a child callout, `> [!type] Title` first) with the outer callout's quote mark removed, and the
+   *  index of its first line among the `lines` given. */
+  columns: { lines: string[]; at: number }[];
+}
+
+/** The multi-column layout of a callout's lines with the quote mark of the outer callout already removed (`[!multi-column]
+ *  Caption` first), or null when it is not one: the child callouts are the columns, blank lines between them are layout,
+ *  and anything else directly inside (text, a list, a table, a plain quote) or fewer than two columns makes it an
+ *  ordinary callout. */
+export function parseColumns(lines: readonly string[]): ColumnLayout | null {
+  const head = /^\s*\[!multi-column\][+-]?[ \t]*(.*)$/i.exec(lines[0] ?? "");
+  if (!head) return null;
+  const columns: ColumnLayout["columns"] = [];
+  let group: string[] | null = null;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim() === "") { group = null; continue; }
+    if (!/^ {0,3}>/.test(line)) return null;
+    if (!group) {
+      // A column opens with its own callout line; a plain quote is other content.
+      if (!parseCallout(line)) return null;
+      group = [];
+      columns.push({ lines: group, at: i });
+    }
+    group.push(line);
+  }
+  if (columns.length < COLUMNS_MIN) return null;
+  return { caption: head[1].trim(), columns };
+}
+
 export interface FootnoteRef { id: string; from: number; to: number }
 
 /** `[^id]` references in a line of text (not definitions). */

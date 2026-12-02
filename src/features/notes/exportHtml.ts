@@ -146,6 +146,11 @@ function matchingRules(root: Element, rules: CSSRuleList, out: string[], faces: 
       const head = rule.type === 4 ? `@media ${(rule as CSSMediaRule).media.mediaText}` : `@supports ${(rule as CSSSupportsRule).conditionText}`;
       if (/^@media (print|screen|all|)$/.test(head.trim())) out.push(...inner);
       else out.push(`${head} {\n${inner.join("\n")}\n}`);
+    } else if (rule.cssText.startsWith("@container") && "cssRules" in rule) {
+      // A container query (the columns of a multi-column callout stack in a narrow box) keeps its condition.
+      const inner: string[] = [];
+      matchingRules(root, (rule as CSSGroupingRule).cssRules, inner, faces);
+      if (inner.length) out.push(`${rule.cssText.slice(0, rule.cssText.indexOf("{")).trim()} {\n${inner.join("\n")}\n}`);
     }
   }
 }

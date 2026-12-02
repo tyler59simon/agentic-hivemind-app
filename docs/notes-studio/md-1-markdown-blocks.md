@@ -1,6 +1,6 @@
 # MD-1: Markdown as the only page format
 
-Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) and [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. MD-1 moves what `.hmdoc` pages can do into Markdown pages, then deletes `.hmdoc`. It has six stages, A to F. Stages A, B and C are built; D to F are planned.
+Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) and [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. MD-1 moves what `.hmdoc` pages can do into Markdown pages, then deletes `.hmdoc`. It has six stages, A to F. Stages A to D are built; E and F are planned.
 
 ## Decision
 
@@ -162,9 +162,49 @@ Files are named as other embeds name them: a file name found anywhere in the not
 
 **Tests:** `src/features/embeds/syntax.test.ts` (each syntax, the PDF region, bad input, fence writing), `pdf.test.ts` (a region of a page), `src/features/editor/rich/embeds.test.ts` (each embed drawn at top level, in a list item and in a quote, the source under the cursor, errors, write-back with container marks, Update, the drawing redraw, the slash entries), `src/features/notes/PageView.embeds.test.tsx` (each embed in Reading and the export marker), `exportHtml.embeds.test.tsx`, a case each in `printPage.test.ts` and `exportDocx.test.ts`. The `.hmdoc` and canvas tests pass with the moved files.
 
-### D. Columns (planned)
+### D. Columns (built)
 
-Side-by-side columns in a Markdown page, drawn in Live and Reading and written one column after another in Word export. The syntax is decided with the user in this stage.
+Side-by-side columns in a Markdown page, drawn in Live and Reading, kept by the exports and written one column after another in Word. The user decided the syntax on 2026-12-02: the Obsidian community multi-column callout. Outside Hivemind it shows as nested callouts, which is intended.
+
+**Syntax**
+
+```
+> [!multi-column] Optional caption
+>
+> > [!note] Left
+> > Text in the left column.
+>
+> > [!tip] Right
+> > Text in the right column.
+```
+
+**Rules as built**
+
+- **Columns:** the direct child callouts of the `[!multi-column]` callout, in order. Blank `>` lines between them are layout. Two to four child callouts make a grid of that many columns.
+- **More than four:** the grid is four wide and the rest wrap onto a new row of the same grid (five child callouts: four columns and the fifth alone in the first cell of the second row).
+- **Not a layout:** anything else directly inside the outer callout (text, a list, a table, a plain quote), or fewer than two child callouts, makes it an ordinary callout (a note-coloured box titled "Multi-column") in Live, Reading and Word. Child callouts that touch with no blank line between them are one column, as Markdown reads them.
+- **A column** draws as the callout it is: type colour, icon, title, `-` and `+` folds, and a body that holds anything a callout body holds, including Stage B nested blocks and Stage C embeds.
+- **The outer callout** has no title bar or colour. A title after `[!multi-column]` is a small caption above the grid. A fold mark on the outer callout is ignored.
+- **Narrow panes:** the layout is a CSS container; below a container width of 560 px the columns stack into one. A container query is used, not a measured width, so the same rule works in Live, Reading, the exports and print.
+
+**Where the code is**
+
+- `src/features/editor/rich/parse.ts`: `parseColumns(lines)` (the layout of a callout's lines with the outer quote mark removed, or null), `columnCount(n)`, `COLUMNS_PER_ROW`, `COLUMNS_MIN`.
+- Live: `columns` in `src/features/editor/rich/blocks.ts`, called from `quote` beside `gallery`, draws one block widget over the whole outer callout while the selection is outside it: `NestedWidget(ColumnsWidget)`, so a layout in a list item or quote works as other nested blocks do. `ColumnsWidget` (`src/features/editor/rich/columnsWidget.ts`) draws a grid; each column is a small read-only `EditorView` over the column's own callout text, built from the extensions of the Live preview (`richColumns` facet in `context.ts`, set by `richPreview` in `index.ts`). A column is therefore drawn by the same code as any callout in Live, and its fold button, tables, pictures and embeds work as elsewhere. With the cursor on any line of the outer callout the widget is not drawn and the source shows as ordinary nested callouts (Stage B).
+- Reading and exports: `walkCallouts` in `src/features/editor/rich/reading.ts` turns a layout into `div.callout-columns` holding an optional `div.callout-columns-caption` and `div.callout-columns-grid[data-columns]` of the child callouts. The grid is in `src/App.css` (`.callout-columns-grid`, `.cm-columns-grid`, with `@container (max-width: 559px)` to stack). PDF and Print copy Reading and keep columns side by side when the page is 560 px or wider, else stack them. `matchingRules` in `src/features/notes/exportHtml.ts` now keeps `@container` rules so the HTML file stacks too. `stillDrawing` needed no change: an embed drawing inside a column is found like any other.
+- Word: `quote` in `src/features/notes/exportDocx.ts` writes the caption (bold, when there is one) and then each child callout as the titled, shaded quote callouts are written as. The report gains "Columns (n) are written stacked, one after another as titled quotes".
+- Slash menu: "Columns" (`insertColumns` in `commands.ts`) inserts a two-column template with the cursor in the first column's body.
+
+**Not done**
+
+- A column is not edited in its drawn form. Clicking a column (anywhere but its fold button, a link or a control) puts the cursor in that column's first line, which shows the layout's source. A table, a drawing or an embed inside a column is read-only there, and an embed's Edit and Source bar is hidden.
+- A column's fold state is not kept when the layout is drawn again (the cursor left and entered it, or the page text changed).
+- There is no setting for column widths or for the stacking width; a column cannot be dragged.
+- The slash entry has no column-count choice; add or remove a child callout by hand.
+- Live draws the caption and the columns only while the cursor is outside the layout; a heading or text cannot sit between columns.
+- The look of the grid, the height of a column that holds a picture or diagram that loads late (the widget watches its size and asks the editor to measure again), the click into source, and the stacking at 560 px need the running app to check.
+
+**Tests:** `src/features/editor/rich/columns.test.ts` (parsing of 2 to 5 columns, blank lines, caption and fallbacks; Live draws the widget when inactive and the source when the cursor is in the layout; the grid with titles and colours; a table and a PDF embed in a column; a click and the fold button; the slash entry), `src/features/notes/PageView.columns.test.tsx` (Reading grid and column count, caption, folds, fallbacks, the export copy and the HTML file), and two cases in `src/features/notes/exportDocx.test.ts`.
 
 ### E. Table formulas and saved views (planned)
 

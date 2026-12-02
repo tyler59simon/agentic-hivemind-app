@@ -4,7 +4,7 @@
 // callouts are remark plugins over the parsed tree.
 import { GFM, parser as baseParser } from "@lezer/markdown";
 import { frontBlock } from "../../notes/frontmatter";
-import { blockMarker, parseCallout, parseEmbed } from "./parse";
+import { blockMarker, columnCount, COLUMNS_MIN, parseCallout, parseEmbed } from "./parse";
 import { richSyntax } from "./syntax";
 
 /** Inline code that starts with this character is math. It is a private-use character, so no page has it by accident. */
@@ -160,6 +160,9 @@ function pictureOnly(body: MdNode[]): boolean {
   return pictures > 0;
 }
 
+/** Whether a converted node is a callout box (a child callout that `walkCallouts` already rewrote). */
+const isCallout = (node: MdNode) => node.type === "blockquote" && ((node.data?.hProperties as { className?: string[] } | undefined)?.className ?? []).includes("callout");
+
 /** A blockquote whose first line is `[!type] Title` becomes a callout box; a foldable one (`-` or `+`) a `<details>`. */
 function walkCallouts(node: MdNode) {
   for (const child of node.children ?? []) {
@@ -207,6 +210,21 @@ function walkCallouts(node: MdNode) {
     const shown = titled.some((n) => n.type !== "text" || n.value) ? titled : [{ type: "text", value: callout.title }];
     para.children = rest;
     const body = rest.length ? child.children! : child.children!.slice(1);
+    // `[!multi-column]` whose body is only child callouts (at least two): a grid of them, the title a small caption
+    // (MD-1 stage D). The child callouts were converted before this one, so they are told apart by their class.
+    if (callout.label === "multi-column" && !rest.length && body.length >= COLUMNS_MIN && body.every(isCallout)) {
+      const grid: MdNode = {
+        type: "columnsGrid",
+        data: { hName: "div", hProperties: { className: ["callout-columns-grid"], "data-columns": String(columnCount(body.length)) } },
+        children: body,
+      };
+      const caption: MdNode[] = titled.some((n) => n.type !== "text" || n.value)
+        ? [{ type: "columnsCaption", data: { hName: "div", hProperties: { className: ["callout-columns-caption"] } }, children: titled }]
+        : [];
+      child.data = { hName: "div", hProperties: { className: ["callout-columns"] } };
+      child.children = [...caption, grid];
+      continue;
+    }
     const fold = callout.fold;
     child.data = {
       hName: fold ? "details" : "div",

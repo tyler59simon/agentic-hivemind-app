@@ -8,7 +8,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import { toolbarKeys } from "../toolbar";
 import { attaching, pastePictures } from "./attach";
 import { richBlocks } from "./blocks";
-import { richContext, type RichContext } from "./context";
+import { richColumns, richContext, type RichContext } from "./context";
 import { richInline, richLinks } from "./inline";
 import { pasteHtml, plainPasteKey, preloadPasteLibs } from "./pasteHtml";
 import { richSyntax } from "./syntax";
@@ -39,5 +39,8 @@ export function richEditing(ctx: RichContext): Extension[] {
   ];
 }
 
+/** What one column of a multi-column layout is made of: the same preview over its own text (MD-1 stage D). */
+const columnExtensions = (): Extension[] => [richLanguage(), richBlocks, richInline, richColumns.of(columnExtensions)];
+
 /** What Live adds: rendered blocks and inline marks. */
-export const richPreview: Extension = [richBlocks, richInline];
+export const richPreview: Extension = [richBlocks, richInline, richColumns.of(columnExtensions)];

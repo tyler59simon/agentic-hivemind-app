@@ -40,6 +40,14 @@ const MONO = "Consolas";
 const LINK = "0563C1";
 const CALLOUT = /^\[!([A-Za-z][\w-]*)\][+-]?[ \t]*/;
 
+/** A blockquote whose first line opens a callout (`> [!type]`). */
+const isCalloutQuote = (n: Node) => {
+  if (n.type !== "blockquote") return false;
+  const first = n.children[0];
+  const lead = first?.type === "paragraph" ? first.children[0] : undefined;
+  return lead?.type === "text" && CALLOUT.test(lead.value);
+};
+
 // `Nodes` includes the nodes the rich parser adds (math, wiki links, embeds, comments, highlights).
 type Node = Nodes;
 
@@ -47,7 +55,7 @@ interface Style { bold?: boolean; italics?: boolean; strike?: boolean; highlight
 /** Where a paragraph sits: indented by a quote or a list item, and shaded with a bar by a quote or callout. */
 interface Frame { indent: number; shade?: string; bar?: string }
 
-interface Counts { math: number; sources: number; queries: number; pages: number; plain: number; html: number; embeds: number }
+interface Counts { math: number; sources: number; queries: number; pages: number; plain: number; html: number; embeds: number; columns: number }
 
 /** The line Word gets in place of a live embed (MD-1 stage C). */
 function placeholderOf(spec: FenceSpec): string {
@@ -76,7 +84,7 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
   const d = await loadDocx();
   const tree: Root = parse(input.text);
   const report: string[] = [];
-  const counts: Counts = { math: 0, sources: 0, queries: 0, pages: 0, plain: 0, html: 0, embeds: 0 };
+  const counts: Counts = { math: 0, sources: 0, queries: 0, pages: 0, plain: 0, html: 0, embeds: 0, columns: 0 };
 
   // Pictures and diagrams are read first, so the mapping below is a plain walk.
   const pictures = new Map<Node, Pic | null>();
@@ -279,6 +287,14 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
     }
     const last = titled[titled.length - 1];
     if (last?.type === "text") titled[titled.length - 1] = { ...last, value: last.value.replace(/\s+$/, "") };
+    // `[!multi-column]` over two or more child callouts (MD-1 stage D): Word has no columns here, so each child callout is
+    // written after the other as the titled quote it is, under the layout's caption when it has one.
+    const columns = node.children.slice(1);
+    if (marker[1].toLowerCase() === "multi-column" && !rest.length && columns.length >= 2 && columns.every(isCalloutQuote)) {
+      counts.columns++;
+      const caption = titled.some((t) => t.type !== "text" || t.value);
+      return [...(caption ? [para(inline(titled, { bold: true }), f)] : []), ...blocks(columns, f, level)];
+    }
     const callout: Frame = { indent: f.indent + 360, shade: "EAF1FB", bar: "4A7FC1" };
     const kind = marker[1].charAt(0).toUpperCase() + marker[1].slice(1).toLowerCase();
     return [
@@ -347,6 +363,7 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
   if (counts.queries) report.push(`Queries (${counts.queries}) are written as their source`);
   if (counts.pages) report.push(`Embedded pages (${counts.pages}) are written as their name`);
   if (counts.embeds) report.push(`Embeds (${counts.embeds}: PDF pages, drawings, note cards, code ranges, diagrams) are written as a placeholder line`);
+  if (counts.columns) report.push(`Columns (${counts.columns}) are written stacked, one after another as titled quotes`);
   if (counts.plain) report.push(`Links to other pages (${counts.plain}) are plain text`);
   if (counts.html) report.push(`HTML written in the page (${counts.html}) is left out`);
 

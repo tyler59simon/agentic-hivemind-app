@@ -112,5 +112,10 @@ export function insertMath(state: EditorState): TransactionSpec {
 
 export const insertTable = (state: EditorState) => insertBlock(state, NEW_TABLE, 2);
 export const insertCallout = (state: EditorState, type = "note") => insertBlock(state, `> [!${type}] Title\n> `);
+/** A two-column layout (MD-1 stage D), the cursor in the first column's body. */
+export function insertColumns(state: EditorState): TransactionSpec {
+  const text = ["> [!multi-column]", ">", "> > [!note] Left", "> > ", ">", "> > [!tip] Right", "> > "].join("\n");
+  return insertBlock(state, text, text.indexOf("Left\n> > ") + "Left\n> > ".length);
+}
 export const insertMermaid = (state: EditorState) => insertBlock(state, "```mermaid\nflowchart LR\n  A --> B\n```", 25);
 export const insertRule = (state: EditorState) => insertBlock(state, "---");

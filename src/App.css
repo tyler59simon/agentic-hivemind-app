@@ -749,6 +749,20 @@ input[type="checkbox"] { accent-color: var(--success); }
 .markdown .callout-title { font-weight: 700; color: var(--callout); margin-bottom: .3rem; }
 .markdown details.callout > summary { cursor: pointer; }
 .markdown details.callout:not([open]) > summary { margin-bottom: 0; }
+/* Multi-column callouts (MD-1 stage D), in Reading, the exports and Live: a grid of the child callouts. The box is a
+   container, so the columns stack when it is narrower than 560px, in a narrow pane and on a narrow page alike. */
+.markdown .callout-columns, .md-editor .cm-columns { container-type: inline-size; margin: .8rem 0; }
+.callout-columns-caption, .cm-columns-caption { font-size: .85rem; color: var(--muted); margin-bottom: .3rem; }
+.callout-columns-grid, .cm-columns-grid { display: grid; gap: .8rem; align-items: start; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.callout-columns-grid[data-columns="3"], .cm-columns-grid[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.callout-columns-grid[data-columns="4"], .cm-columns-grid[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.markdown .callout-columns-grid > .callout { margin: 0; }
+@container (max-width: 559px) {
+  .callout-columns-grid[data-columns], .cm-columns-grid[data-columns] { grid-template-columns: minmax(0, 1fr); }
+}
+.md-editor .cm-columns-col .cm-editor { background: transparent; }
+.md-editor .cm-columns-col .cm-scroller { overflow: visible; font: inherit; line-height: inherit; }
+.md-editor .cm-columns-col .md-embed-bar { display: none; }
 .markdown details { margin: .5rem 0; }
 .markdown details > summary { cursor: pointer; }
 .markdown details[open] > summary { margin-bottom: .3rem; }

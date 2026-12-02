@@ -33,6 +33,7 @@ export const SLASH_ITEMS: SlashItem[] = [
   { label: "Task", detail: "- [ ]", run: (s) => C.toggleLinePrefix(s, "task") },
   { label: "Quote", detail: ">", run: (s) => C.toggleLinePrefix(s, "quote") },
   { label: "Callout", detail: "> [!note]", run: (s) => C.insertCallout(s) },
+  { label: "Columns", detail: "> [!multi-column]", run: C.insertColumns },
   { label: "Table", detail: "| |", run: C.insertTable },
   { label: "Code block", detail: "```", run: (s) => C.insertBlock(s, "```\n\n```", 4) },
   { label: "Math block", detail: "$$", run: (s) => C.insertBlock(s, "$$\n\n$$", 3) },

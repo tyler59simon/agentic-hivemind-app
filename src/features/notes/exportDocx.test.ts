@@ -75,6 +75,24 @@ describe("the mdast to Word mapping", () => {
     expect(report.join()).not.toContain("Embeds");
   });
 
+  it("writes the columns of a multi-column callout one after another as titled quotes, and says so", async () => {
+    const text = ["> [!multi-column] Compare", ">", "> > [!note] Left", "> > Left text", ">", "> > [!tip] Right", "> > Right text", ">", "> > [!warning] Third", "> > Third text"].join("\n");
+    const { doc, report } = await make(text);
+    const order = ["Compare", "Left", "Left text", "Right", "Right text", "Third", "Third text"].map((w) => doc.indexOf(`>${w}<`));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(doc).toContain('w:fill="EAF1FB"');
+    // The layout has no title bar of its own.
+    expect(doc).not.toContain("Multi-column");
+    expect(report).toContain("Columns (1) are written stacked, one after another as titled quotes");
+  });
+
+  it("writes a multi-column callout that is not a layout as an ordinary callout, with no columns line", async () => {
+    const { doc, report } = await make(["> [!multi-column]", "> plain text", ">", "> > [!note] A", "> > x"].join("\n"));
+    expect(doc).toContain(">Multi-column<");
+    expect(report.join()).not.toContain("Columns");
+  });
+
   it("writes a link as a relationship to its address", async () => {
     const { rels } = await make("[site](https://example.com/a)");
     expect(rels).toContain('Target="https://example.com/a"');

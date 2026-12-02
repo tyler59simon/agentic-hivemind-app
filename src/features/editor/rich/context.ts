@@ -1,6 +1,6 @@
 // What the rich page editor (NS-3A) asks of the page it edits. `FileTab` supplies it; memory notes never do, so their
 // editor stays as it was.
-import { Facet, StateEffect } from "@codemirror/state";
+import { Facet, StateEffect, type Extension } from "@codemirror/state";
 import type { FileFormat, Loaded, SaveOutcome, Stamp } from "../../../lib/notebooks";
 import { documentIsDark } from "../../../lib/paper";
 
@@ -60,6 +60,10 @@ export interface RichContext {
   /** Tell the user something failed. */
   fail(message: string): void;
 }
+
+/** What the editor of one column of a multi-column layout is made of (MD-1 stage D): set by the Live preview, which cannot
+ *  be imported by the widget that draws the columns. */
+export const richColumns = Facet.define<() => Extension[], (() => Extension[]) | null>({ combine: (values) => values[0] ?? null });
 
 export const richContext = Facet.define<RichContext, RichContext | null>({ combine: (values) => values[0] ?? null });
 

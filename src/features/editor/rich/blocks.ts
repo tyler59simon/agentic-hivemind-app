@@ -16,9 +16,10 @@ import type { SyntaxNode } from "@lezer/common";
 import { galleryPictures, type MdSpec } from "../../embeds/markdown";
 import { continuation, fenceKind, GALLERY_TITLE, parseFence } from "../../embeds/syntax";
 import { richContext, richDark, richLook, richRefresh, type RichContext } from "./context";
+import { ColumnsWidget } from "./columnsWidget";
 import { MdEmbedWidget, type EmbedMarks } from "./embedWidget";
 import { chainWidths, headOf, marksOf, nestedBlock, outerMarksOf, levelsOf } from "./nested";
-import { parseCallout, parseEmbed, type Embed } from "./parse";
+import { parseCallout, parseColumns, parseEmbed, type Embed } from "./parse";
 import { CalloutTitleWidget, EmbedWidget, MathWidget, MermaidWidget, NestedWidget, NestMarkWidget, PictureWidget, TableWidget, toggleCallout } from "./widgets";
 
 /** A paragraph longer than this is never a lone picture or embed, so it is not sliced to check. */
@@ -177,6 +178,8 @@ function quote(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer: {
   if (!head) { walk(d, node, [...chain, node], outer, out); return; }
   // A gallery of pictures is a widget; with the cursor in it, or when it is not only pictures, it is an ordinary callout.
   if (head.label === "gallery" && gallery(d, node, chain, head.title, out)) return;
+  // A `[!multi-column]` callout of child callouts is a grid widget; with the cursor in it, or when it is not a layout, an ordinary callout.
+  if (head.label === "multi-column" && columns(d, node, chain, out)) return;
   callout(d, node, chain, outer, out);
 }
 
@@ -209,6 +212,27 @@ function gallery(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], title:
   if (!pictures.length || pictures.length !== body.length) return false;
   const spec: MdSpec = { kind: "gallery", pictures, title: title === GALLERY_TITLE ? "" : title };
   out.push(replaceBlock(new NestedWidget(new MdEmbedWidget(spec, source, lines, [], ctx, d.stamp, marksFor(source, lens)), levels)).range(from, to));
+  return true;
+}
+
+/** A `> [!multi-column]` callout whose child callouts are its columns (MD-1 stage D), as a grid widget; false when it is
+ *  not drawn as one. */
+function columns(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Range<Decoration>[]): boolean {
+  const { state, ctx } = d;
+  if (!ctx) return false;
+  const at = nestedBlock(state, chain, node);
+  if (!at) return false;
+  const { from, to, lens, levels } = at;
+  if (state.selection.ranges.some((r) => r.from <= to && r.to >= from)) return false;
+  const source = state.sliceDoc(from, to);
+  const own = source.split("\n");
+  // Each line without the marks of its containers and of the outer callout.
+  const layout = parseColumns(own.map((l, i) => l.slice(lens[i]).replace(/^ {0,3}> ?/, "")));
+  if (!layout) return false;
+  const starts: number[] = [];
+  own.reduce((n, l) => { starts.push(n); return n + l.length + 1; }, 0);
+  const cols = layout.columns.map((c) => ({ text: c.lines.join("\n"), cursor: starts[c.at] + own[c.at].length }));
+  out.push(replaceBlock(new NestedWidget(new ColumnsWidget(layout.caption, cols, source, ctx, d.dark, d.stamp), levels)).range(from, to));
   return true;
 }
 
