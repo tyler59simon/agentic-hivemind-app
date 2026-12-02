@@ -67,7 +67,7 @@ export function useRichPage(page: RichPage): RichContext {
       renderEmbed: (el, embedded) => {
         const root = createRoot(el);
         root.render(<PageView text={embedded.text} tabId={`embed-${++embeds}`} onLink={(target, split) => follow(target, split, embedded.path)}
-          pictures={{ base, folder: folderOf(embedded.path), files }} nested />);
+          pictures={{ base, folder: folderOf(embedded.path), files, notebook: loose ? undefined : ref.notebook }} nested />);
         // Unmounted after the editor's own update, never in the middle of a render.
         return () => queueMicrotask(() => root.unmount());
       },
@@ -95,6 +95,7 @@ export function useRichPage(page: RichPage): RichContext {
         checked();
         return attachDropped(token, index, ref.notebook, ref.path);
       },
+      folder,
       // The page's own notebook, for the embeds of a rich page (NS-3D).
       notebook: loose ? undefined : {
         files,

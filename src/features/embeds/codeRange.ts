@@ -1,7 +1,7 @@
 // A code range (NS-3D): lines `from` to `to` of a file of the page's notebook. The page keeps a copy of those lines and
 // the SHA-256 of them joined with LF. The block shows the file's current lines and says when their hash is no longer the
 // stored one; Update stores the current lines. Everything here is pure; the view and the picker call it.
-import { MAX_RANGE_CHARS, MAX_RANGE_LINES } from "../rules";
+import { MAX_RANGE_CHARS, MAX_RANGE_LINES } from "./limits";
 import { sha256 } from "./hash";
 
 /** The lines of file text (LF line breaks, as the file service reads it). A final line break ends the last line; it does
@@ -50,7 +50,8 @@ export function rangeState(attrs: RangeAttrs, fileText: string | null): RangeSta
   const chosen = lines.slice(attrs.from - 1, attrs.to);
   const hash = hashLines(chosen);
   const shown = chosen.join("\n");
-  return hash === attrs.sha256 ? { kind: "same", shown } : { kind: "changed", shown, current: { text: shown, sha256: hash } };
+  // A range written without a hash (a Markdown page) has nothing to compare with, so it shows the file as it is.
+  return !attrs.sha256 || hash === attrs.sha256 ? { kind: "same", shown } : { kind: "changed", shown, current: { text: shown, sha256: hash } };
 }
 
 /** `Update`: the attributes with the current lines and their hash. The range, file and title stay. */

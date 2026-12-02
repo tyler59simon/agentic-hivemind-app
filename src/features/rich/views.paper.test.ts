@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("../../lib/lm", () => ({ read: vi.fn() }));
 vi.mock("../../lib/architecture", () => ({ systemDiagram: vi.fn() }));
 vi.mock("../../workspace/store", () => ({ useWorkspace: { getState: () => ({ openNote: vi.fn() }) } }));
-vi.mock("../hmdoc/blocks/pdf", () => ({ drawPage: vi.fn() }));
+vi.mock("../embeds/pdf", () => ({ drawPage: vi.fn() }));
 vi.mock("../review/language", () => ({ loadLanguage: vi.fn(async () => null) }));
 
 Range.prototype.getClientRects = function () { return [] as unknown as DOMRectList; };
@@ -22,7 +22,7 @@ Range.prototype.getBoundingClientRect = function () { return new DOMRect(); };
 const { withViews } = await import("./views");
 const { withEmbedViews } = await import("../hmdoc/blocks/embedViews");
 const { hmdocExtensions } = await import("../hmdoc/schema");
-const { captureRange, fileLines } = await import("../hmdoc/blocks/codeRange");
+const { captureRange, fileLines } = await import("../embeds/codeRange");
 const { announceDocumentLook } = await import("../../lib/paper");
 const { applyTheme } = await import("../../lib/theme");
 

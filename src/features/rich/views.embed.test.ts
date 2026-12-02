@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("../../lib/lm", () => ({ read: vi.fn() }));
 vi.mock("../../lib/architecture", () => ({ systemDiagram: vi.fn() }));
 vi.mock("../../workspace/store", () => ({ useWorkspace: { getState: () => ({ openNote: vi.fn() }) } }));
-vi.mock("../hmdoc/blocks/pdf", () => ({ drawPage: vi.fn() }));
+vi.mock("../embeds/pdf", () => ({ drawPage: vi.fn() }));
 vi.mock("../review/language", () => ({ loadLanguage: vi.fn(async () => null) }));
 
 Range.prototype.getClientRects = function () { return [] as unknown as DOMRectList; };

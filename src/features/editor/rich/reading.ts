@@ -196,7 +196,10 @@ function walkCallouts(node: MdNode) {
     const fold = callout.fold;
     child.data = {
       hName: fold ? "details" : "div",
-      hProperties: { className: ["callout", `callout-${callout.type}`], "data-callout": callout.type, ...(fold === "+" ? { open: true } : {}) },
+      hProperties: {
+        className: ["callout", `callout-${callout.type}`, ...(callout.label === "gallery" ? ["callout-gallery"] : [])],
+        "data-callout": callout.type, ...(fold === "+" ? { open: true } : {}),
+      },
     };
     const title: MdNode = {
       type: "calloutTitle",
@@ -223,6 +226,20 @@ function walkEmbeds(node: MdNode) {
       const embed = parseEmbed(child.children[0].value ?? "");
       if (embed?.kind === "page") {
         return [{ type: "pageEmbed", data: { hName: "div", hProperties: { className: ["page-embed"], "data-embed": embed.target, "data-heading": embed.heading ?? "", "data-block": embed.block ?? "" } } }];
+      }
+      // A PDF page or a drawing (MD-1 stage C): a box the reading view fills with the embed's drawing.
+      if (embed?.kind === "pdf" || embed?.kind === "drawing") {
+        const rect = embed.kind === "pdf" && embed.rect ? [embed.rect.x, embed.rect.y, embed.rect.w, embed.rect.h].join(",") : "";
+        return [{
+          type: "mdEmbed",
+          data: {
+            hName: "div",
+            hProperties: {
+              className: ["md-embed"], "data-md-embed": embed.kind, "data-file": embed.file,
+              ...(embed.kind === "pdf" ? { "data-page": String(embed.page), "data-rect": rect, "data-problem": embed.problem ?? "" } : {}),
+            },
+          },
+        }];
       }
     }
     if (child.type === "text" && child.value?.includes("![[")) {

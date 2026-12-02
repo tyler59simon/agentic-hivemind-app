@@ -1,7 +1,7 @@
 // NS-3D: a code range's hash, badge and Update logic.
 import { describe, expect, it } from "vitest";
 import { captureRange, fileLines, hashLines, rangeLabel, rangeState, updated } from "./codeRange";
-import { MAX_RANGE_CHARS, MAX_RANGE_LINES } from "../rules";
+import { MAX_RANGE_CHARS, MAX_RANGE_LINES } from "./limits";
 
 const file = ["one", "two", "three", "four", "five"].join("\n");
 

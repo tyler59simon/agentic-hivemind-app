@@ -1,6 +1,6 @@
 # MD-1: Markdown as the only page format
 
-Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) and [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. MD-1 moves what `.hmdoc` pages can do into Markdown pages, then deletes `.hmdoc`. It has six stages, A to F. Stages A and B are built; C to F are planned.
+Read [phase-3c-hmdoc.md](phase-3c-hmdoc.md) and [phase-3d-embeds-drawing.md](phase-3d-embeds-drawing.md) first. MD-1 moves what `.hmdoc` pages can do into Markdown pages, then deletes `.hmdoc`. It has six stages, A to F. Stages A, B and C are built; D to F are planned.
 
 ## Decision
 
@@ -96,9 +96,64 @@ Live drew only top-level blocks. This stage draws five kinds of block when they 
 
 **Tests:** `src/features/editor/rich/nested.test.ts` (each kind in a list item and in a quote, nested callouts, a table in a callout, cursor shows source, a lazy line is left as source, incremental redraw equals a full redraw), two cases in `editor.test.ts` (a table edit in a quote writes `> ` on every row, a table in a list item keeps its indent, a picture's width keeps the list marker), and extra pieces in the random-edit test of `blocks.test.ts`.
 
-### C. One embed system (planned)
+### C. One embed system (built)
 
-One syntax and one set of widgets for live embeds in Markdown: PDF pages, Excalidraw drawings, galleries, code ranges, Living Memory note cards and Architecture Suite diagrams. It builds on `![[...]]` embeds (`phase-3d-embeds-drawing.md`). The syntax is decided in this stage.
+One syntax and one set of drawings for live embeds in Markdown pages: PDF pages, Excalidraw drawings, galleries, Living Memory note cards, code ranges and Architecture Suite diagrams. The user decided the syntax on 2026-12-02. Outside Hivemind each form shows as a plain link, callout or labelled code block, which is intended.
+
+**Syntax**
+
+| Embed | Markdown | Keys |
+| --- | --- | --- |
+| PDF page | `![[x.pdf#page=3]]`, or with a region `![[x.pdf#page=3&rect=x,y,w,h]]` | `page` (whole number from 1, default 1), `rect` (four numbers: left, bottom, width, height in PDF user space of that page; only that crop is drawn). Another key after `#` is ignored. |
+| Drawing | `![[x.excalidraw]]` | none |
+| Gallery | `> [!gallery] Title`, then one picture embed per line (`> ![[a.png]]` or `> ![](a.png)`) | The title is optional. No other keys. |
+| Note card | a ` ```note ` fence | `ref` (a note title or `domain:id`, required), `title` (shown until the note is read) |
+| Code range | a ` ```code ` fence | `file` (required), `lines` (`10-40`, or `12`; required; at most 200 lines), `sha256` (the hash of those lines joined with LF, the same hash `.hmdoc` stores; written by the dialog and by Update), `title` |
+| Diagram | a ` ```diagram ` fence | `system` (the system slug, required), `view` (the diagram's path in the system's Architecture Suite manifest, required), `title` |
+
+Fence lines are `key: value`; keys are not case sensitive; the first of a repeated key wins. A key that is not listed is kept when the dialog writes the fence again and is otherwise ignored, and so is any other line. A missing or unreadable required key shows a short message in the block (for example "A note block needs a line `ref: <note title or domain:id>`"); it never throws. A bad `page` or `rect` shows its message in the PDF block.
+
+Files are named as other embeds name them: a file name found anywhere in the notebook, or a path from the notebook's root (`findFile`, `src/features/notes/pictures.ts`). A new embed written by a dialog uses the file name when no other file has it, else the path. `.hmdoc` stored a code range's copy of its lines; a `code` fence does not, so a file that is missing or has fewer lines shows only the message.
+
+**Where the code is**
+
+- `src/features/embeds/`: the format-independent part, moved out of `src/features/hmdoc/blocks/` so `.hmdoc` keeps using it until stage F.
+  - `views.ts`: each embed drawn as `(box, attrs, env) => cleanup` (`drawNoteCard`, `drawDiagram`, `drawCodeRange`, `drawPdfPage`, `drawGallery`, `drawDrawing`), plus `cardLines`, `openLightbox` and `lightboxKey`. `env` carries the notebook's files, whether the page is editable, and the page's own controls (`edit` for a drawing, `update` for a code range, `pictureUrl` for a gallery, `eager` for an export copy). It is the code of `.hmdoc`'s `embedViews.ts`, which is now a thin wrapper that gives each draw the Tiptap node's attributes.
+  - `syntax.ts`: the pure parsing and writing of the syntax above (`parsePdfFragment`, `pdfTarget`, `parseFence`, `parseKeys`, `setKeys`, `fenceFor`, `galleryLines`, `wikiName`).
+  - `markdown.ts`: `drawMarkdownEmbed(box, spec, resolver, env)`, which looks the names up in the notebook and calls the draws in `views.ts`; used by Live, Reading and the exports. `EmbedBox.tsx` hosts it in React.
+  - Moved unchanged apart from imports: `codeRange.ts`, `hash.ts`, `pdf.ts`, `drawing.ts`, `excalidrawLoader.ts`, `DrawingDialog.tsx`, `EmbedDialogs.tsx` and their tests. `limits.ts` holds the constants `hmdoc/rules.ts` shares (`MAX_RANGE_LINES`, `MAX_GALLERY`, `PICTURE_PATH`, `SLUG`). The canvas imports `cardLines` and `NoteCardDialog` from here.
+  - `pdf.ts` `drawPage` takes an optional region and draws only that crop at the width (`PageViewport.convertToViewportPoint` turns the region into pixels, `render` gets a translating `transform`).
+  - `codeRange.ts` `rangeState`: a range with no `sha256` has nothing to compare and shows the file as it is.
+- `src/features/editor/rich/parse.ts`: `parseEmbed` returns `{ kind: "pdf", file, page, rect?, problem? }` and `{ kind: "drawing", file }`. Before, `![[x.pdf#page=3]]` was a page embed and said "No page is named x.pdf".
+
+**Live**
+
+- `blocks.ts` draws each embed as a block widget (`MdEmbedWidget`, `embedWidget.ts`) at top level and inside lists, quotes and callouts, through Stage B's `nestedBlock` and `NestedWidget`. A lone `![[x.pdf...]]` or `![[x.excalidraw]]` paragraph, a `note`, `code` or `diagram` fence, and a `[!gallery]` callout are drawn. A gallery callout whose body holds anything but picture embeds, and one with the cursor in it, stays an ordinary callout. With the cursor in a block's lines the source shows, as for other blocks.
+- The widget has two buttons, shown on hover or focus: Edit (opens the dialog of that embed: `EmbedDialogs.tsx`, mounted by `embedDialogs.tsx`) and Source (puts the cursor in the block). A drawing has no Edit button of its own in the bar: its image and its "Edit drawing" button open `DrawingDialog`.
+- A dialog's pick is written back over the block's lines with the container marks of the first and the second line (`marks`, as Stage B tables do): a fence in `> ` keeps `> ` on every line, a fence in a list item keeps the indent. A fence keeps its unknown keys and their order (`setKeys`). A PDF embed keeps its `rect` when the file is the same. A gallery is rewritten as `> [!gallery] Title` and one `> ![[name]]` per picture.
+- Update on a code range whose lines changed writes the new `sha256` line.
+- A drawing shows the PNG preview that stands for the scene, found as the picture beside the scene that has its name (`previewOf`, `isOwnPreview`), or the one made this session. Saving in the drawing editor writes a new preview and scene as `.hmdoc` does (`commitDrawing`), then redraws the block; the page text does not change, since the embed names only the scene.
+- Slash menu (`slash.ts`): PDF page, Drawing, Gallery, Note card, Code range and Diagram open their dialog and insert the syntax. A new drawing writes the `.excalidraw` scene and its PNG preview in the attachments folder (the page's attach path chooses it) and inserts `![[Drawing <time>.excalidraw]]`. A page that is not in a folder notebook has no files to embed: the dialogs say so.
+
+**Reading and exports**
+
+- `PageView.tsx`: `remarkEmbeds` (`reading.ts`) turns a lone PDF or drawing embed into a `div[data-md-embed]`; `pre` turns a `note`, `code` or `diagram` fence into `EmbedBox`; `remarkCallouts` marks a `[!gallery]` callout with `callout-gallery`, drawn as a three-column grid whose pictures open the lightbox. `Pictures` has a new `notebook` field (the notebook's id) so Reading can read the files an embed names; `FileTab.tsx` and `richPage.tsx` set it.
+- Print, PDF and HTML: an embed that is still drawing carries `data-embed-state="drawing"`, and `stillDrawing` in `printPage.tsx` reports "an embed" until none is left. An export copy (`eager`) draws a PDF page at once, without waiting to scroll into view, and replaces its canvas with a PNG picture so a copy of the DOM keeps it. The HTML export keeps a PDF page as that picture, a drawing as its preview inlined as a data URL, a diagram as a data URL, and a note card and a code range as text.
+- Word export (`exportDocx.ts`): one placeholder line per embed (`[PDF page: x.pdf, page 3]`, `[Drawing: x.excalidraw]`, `[Memory note: ...]`, `[Code range: file, lines a-b]`, `[Architecture diagram: system, view]`) and the report line "Embeds (n: ...) are written as a placeholder line". A gallery is a callout of pictures, so Word gets the pictures.
+
+**Attachments:** nothing in Rust changed. The scene file is read and saved as text through the existing file commands, its preview is a PNG, and PDFs and pictures are already served (`assets.rs` `content_type`). No audio or video.
+
+**Not done**
+
+- A gallery has no column setting (Reading and Live draw three columns); `.hmdoc` had two to four. The dialog's column choice is dropped.
+- A gallery edited through its dialog is rewritten from the pictures it chose; text lines in the callout that are not pictures are not kept (such a callout is not drawn as a gallery at all, so they are never lost without the user opening the dialog).
+- A `code` fence stores no copy of the lines, so a missing file shows no code.
+- `rect` is written and read by hand; there is no way to pick a region in a dialog or on the drawn page.
+- A note card, PDF page or drawing inside a task item (`- [ ] ![[x.pdf]]`) or on a line with other text is not a block, as for other embeds.
+- Reading shows a drawing's saved preview only; it has no edit control.
+- The look of the new boxes (the hover bar, the gallery grid in Reading, a PDF crop), the drawing editor opened from Live and the dialogs mounted on the page need the running app to check.
+
+**Tests:** `src/features/embeds/syntax.test.ts` (each syntax, the PDF region, bad input, fence writing), `pdf.test.ts` (a region of a page), `src/features/editor/rich/embeds.test.ts` (each embed drawn at top level, in a list item and in a quote, the source under the cursor, errors, write-back with container marks, Update, the drawing redraw, the slash entries), `src/features/notes/PageView.embeds.test.tsx` (each embed in Reading and the export marker), `exportHtml.embeds.test.tsx`, a case each in `printPage.test.ts` and `exportDocx.test.ts`. The `.hmdoc` and canvas tests pass with the moved files.
 
 ### D. Columns (planned)
 

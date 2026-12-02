@@ -63,9 +63,10 @@ describe("slash menu", () => {
   it("offers each block once, and every item makes a change", () => {
     const labels = SLASH_ITEMS.map((i) => i.label);
     expect(new Set(labels).size).toBe(labels.length);
-    for (const item of SLASH_ITEMS) {
+    // The embeds open a dialog first (`open`), and are tested with it.
+    for (const item of SLASH_ITEMS.filter((i) => i.run)) {
       const state = EditorState.create({ doc: "line" });
-      expect(state.update(item.run(state)).state.doc.toString(), item.label).not.toBe("line");
+      expect(state.update(item.run!(state)).state.doc.toString(), item.label).not.toBe("line");
     }
   });
 });

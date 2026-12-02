@@ -2,8 +2,8 @@
 // and then creates the scene beside it; an edited one attaches a new preview, saves the scene against the hash it was read
 // with, points the page at the new preview and only then moves the old one to the trash.
 import { describe, expect, it, vi } from "vitest";
-import type { Loaded, SaveOutcome, Stamp } from "../../../lib/notebooks";
-import type { NotebookFiles } from "../../editor/rich/context";
+import type { Loaded, SaveOutcome, Stamp } from "../../lib/notebooks";
+import type { NotebookFiles } from "../editor/rich/context";
 import { commitDrawing, DrawingChanged, isOwnPreview, loadScene, timestamp } from "./drawing";
 
 const FORMAT = { encoding: "utf-8", bom: false, eol: "lf" as const };

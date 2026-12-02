@@ -15,14 +15,14 @@ const drawPage = vi.fn();
 vi.mock("../../../lib/lm", () => ({ read: (...a: unknown[]) => readNote(...a) }));
 vi.mock("../../../lib/architecture", () => ({ systemDiagram: (...a: unknown[]) => systemDiagram(...a) }));
 vi.mock("../../../workspace/store", () => ({ useWorkspace: { getState: () => ({ openNote }) } }));
-vi.mock("./pdf", () => ({ drawPage: (...a: unknown[]) => drawPage(...a) }));
+vi.mock("../../embeds/pdf", () => ({ drawPage: (...a: unknown[]) => drawPage(...a) }));
 vi.mock("../../review/language", () => ({ loadLanguage: vi.fn(async () => null) }));
 
 Range.prototype.getClientRects = function () { return [] as unknown as DOMRectList; };
 Range.prototype.getBoundingClientRect = function () { return new DOMRect(); };
 
 const { cardLines, lightboxKey, openLightbox, withEmbedViews } = await import("./embedViews");
-const { hashLines, captureRange, fileLines } = await import("./codeRange");
+const { hashLines, captureRange, fileLines } = await import("../../embeds/codeRange");
 
 const editors: Editor[] = [];
 const edit = vi.fn();

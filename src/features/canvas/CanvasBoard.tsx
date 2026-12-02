@@ -6,7 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import type { RichContext } from "../editor/rich/context";
 import { isPicture } from "../editor/rich/parse";
-import { NoteCardDialog } from "../hmdoc/blocks/EmbedDialogs";
+import { NoteCardDialog } from "../embeds/EmbedDialogs";
 import type { Pictures } from "../notes/PageView";
 import { nudgeOf } from "../../lib/nudge";
 import { useWorkspace } from "../../workspace/store";

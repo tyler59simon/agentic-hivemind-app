@@ -5,6 +5,7 @@
 import type { Blockquote, Code, FootnoteDefinition, List, ListItem, Nodes, PhrasingContent, Root, Table as MdTable } from "mdast";
 import type * as Docx from "docx";
 import { findFile, linkedFile } from "./pictures";
+import { fenceKind, parseFence, type FenceSpec } from "../embeds/syntax";
 import { parseEmbed, splitSize } from "../editor/rich/parse";
 import { parse } from "../rich/markdown";
 import { isWebUrl } from "../../lib/webImage";
@@ -46,7 +47,17 @@ interface Style { bold?: boolean; italics?: boolean; strike?: boolean; highlight
 /** Where a paragraph sits: indented by a quote or a list item, and shaded with a bar by a quote or callout. */
 interface Frame { indent: number; shade?: string; bar?: string }
 
-interface Counts { math: number; sources: number; queries: number; pages: number; plain: number; html: number }
+interface Counts { math: number; sources: number; queries: number; pages: number; plain: number; html: number; embeds: number }
+
+/** The line Word gets in place of a live embed (MD-1 stage C). */
+function placeholderOf(spec: FenceSpec): string {
+  switch (spec.kind) {
+    case "note": return `[Memory note: ${spec.title || spec.ref}]`;
+    case "code": return `[Code range: ${spec.file}, lines ${spec.from}${spec.to === spec.from ? "" : `-${spec.to}`}]`;
+    case "diagram": return `[Architecture diagram: ${spec.system}, ${spec.view}]`;
+    case "error": return `[${spec.fence} block: ${spec.message}]`;
+  }
+}
 
 /** The mdast nodes below `node` in document order. */
 function* walk(node: Node): Generator<Node> {
@@ -65,7 +76,7 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
   const d = await loadDocx();
   const tree: Root = parse(input.text);
   const report: string[] = [];
-  const counts: Counts = { math: 0, sources: 0, queries: 0, pages: 0, plain: 0, html: 0 };
+  const counts: Counts = { math: 0, sources: 0, queries: 0, pages: 0, plain: 0, html: 0, embeds: 0 };
 
   // Pictures and diagrams are read first, so the mapping below is a plain walk.
   const pictures = new Map<Node, Pic | null>();
@@ -181,6 +192,11 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
       case "embed": {
         const embed = parseEmbed(`![[${n.value}]]`);
         if (embed?.kind === "picture") return [picture(n, embed.alt, embed)];
+        if (embed?.kind === "pdf" || embed?.kind === "drawing") {
+          counts.embeds++;
+          const label = embed.kind === "pdf" ? `[PDF page: ${embed.file}, page ${embed.page}]` : `[Drawing: ${embed.file}]`;
+          return [text(label, { ...style, italics: true })];
+        }
         counts.pages++;
         return [text(embed?.kind === "page" ? embed.label || embed.target : n.value, { ...style, italics: true })];
       }
@@ -300,6 +316,11 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
       case "table": return [table(n), new d.Paragraph({})];
       case "code": {
         const lang = n.lang?.toLowerCase();
+        const embed = fenceKind(n.lang ?? "");
+        if (embed) {
+          counts.embeds++;
+          return [para([text(placeholderOf(parseFence(embed, n.value.split("\n"))), { italics: true })], f)];
+        }
         const pic = snapshots.get(n);
         if (pic) return [para([new d.ImageRun({ type: pic.type, data: pic.data, transformation: fit(pic), altText: { name: "diagram", description: "Diagram", title: "Diagram" } })], f)];
         if (lang === "mermaid") counts.sources++;
@@ -324,6 +345,7 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
   if (counts.sources) report.push(`Diagrams (${counts.sources}) are written as their source, because the picture could not be taken`);
   if (counts.queries) report.push(`Queries (${counts.queries}) are written as their source`);
   if (counts.pages) report.push(`Embedded pages (${counts.pages}) are written as their name`);
+  if (counts.embeds) report.push(`Embeds (${counts.embeds}: PDF pages, drawings, note cards, code ranges, diagrams) are written as a placeholder line`);
   if (counts.plain) report.push(`Links to other pages (${counts.plain}) are plain text`);
   if (counts.html) report.push(`HTML written in the page (${counts.html}) is left out`);
 

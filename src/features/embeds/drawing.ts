@@ -7,8 +7,8 @@
 // Edited drawing: a new preview is attached, then the scene is saved against the hash it was read with; the preview it
 // replaces goes to the notebook's trash once the page points at the new one. A scene that changed on disk meanwhile is
 // never overwritten: the new preview is trashed again and the caller offers a new drawing instead.
-import type { Stamp, FileFormat } from "../../../lib/notebooks";
-import type { NotebookFiles } from "../../editor/rich/context";
+import type { Stamp, FileFormat } from "../../lib/notebooks";
+import type { NotebookFiles } from "../editor/rich/context";
 
 export interface Drawing { scene: string; preview: string }
 

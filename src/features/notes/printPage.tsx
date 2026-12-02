@@ -94,6 +94,8 @@ export function stillDrawing(root: ParentNode): string | null {
   for (const code of root.querySelectorAll("pre > code.language-mermaid")) {
     if (!code.parentElement!.nextElementSibling?.classList.contains("muted")) return "a diagram";
   }
+  // A PDF page, a drawing, a note card, a code range or a diagram is drawn by script after the page (MD-1 stage C).
+  if (root.querySelector("[data-embed-state='drawing']")) return "an embed";
   // A fenced block is plain text until its language has loaded.
   if (root.querySelector('pre[data-highlight="pending"]')) return "code";
   // KaTeX draws TeX it cannot read as `.katex-error`, which Reading view shows too (Codex review of f38e4c3, P2).

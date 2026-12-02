@@ -13,9 +13,12 @@ import { syntaxTree } from "@codemirror/language";
 import { MapMode, StateField, type ChangeDesc, type EditorState, type Range, type Transaction } from "@codemirror/state";
 import { Decoration, EditorView, type DecorationSet, type WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
+import { galleryPictures, type MdSpec } from "../../embeds/markdown";
+import { continuation, fenceKind, GALLERY_TITLE, parseFence } from "../../embeds/syntax";
 import { richContext, richDark, richLook, richRefresh, type RichContext } from "./context";
+import { MdEmbedWidget, type EmbedMarks } from "./embedWidget";
 import { chainWidths, headOf, marksOf, nestedBlock, outerMarksOf, levelsOf } from "./nested";
-import { parseCallout, parseEmbed } from "./parse";
+import { parseCallout, parseEmbed, type Embed } from "./parse";
 import { CalloutTitleWidget, EmbedWidget, MathWidget, MermaidWidget, NestedWidget, NestMarkWidget, PictureWidget, TableWidget, toggleCallout } from "./widgets";
 
 /** A paragraph longer than this is never a lone picture or embed, so it is not sliced to check. */
@@ -170,8 +173,41 @@ function walk(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer: { 
 
 /** A quote: a callout when it opens like one, else only the blocks inside it. */
 function quote(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer: { active: boolean } | null, out: Range<Decoration>[]) {
-  if (parseCallout(headOf(d.state, node))) callout(d, node, chain, outer, out);
-  else walk(d, node, [...chain, node], outer, out);
+  const head = parseCallout(headOf(d.state, node));
+  if (!head) { walk(d, node, [...chain, node], outer, out); return; }
+  // A gallery of pictures is a widget; with the cursor in it, or when it is not only pictures, it is an ordinary callout.
+  if (head.label === "gallery" && gallery(d, node, chain, head.title, out)) return;
+  callout(d, node, chain, outer, out);
+}
+
+/** The marks the lines of a block carry from the containers around it. */
+function marksFor(source: string, lens: readonly number[]): EmbedMarks {
+  const lines = source.split("\n");
+  const first = lines[0].slice(0, lens[0]);
+  return { first, rest: lines.length > 1 ? lines[1].slice(0, lens[1]) : continuation(first) };
+}
+
+/** What a lone `![[x.pdf#page=3]]` or `![[x.excalidraw]]` asks to have drawn, or null for another embed. */
+const embedSpec = (embed: Embed | null): MdSpec | null => (embed?.kind === "pdf" || embed?.kind === "drawing" ? embed : null);
+
+/** A `> [!gallery]` callout whose lines are all pictures, as a gallery widget; false when it is not drawn as one. */
+function gallery(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], title: string, out: Range<Decoration>[]): boolean {
+  const { state, ctx } = d;
+  if (!ctx) return false;
+  const at = nestedBlock(state, chain, node);
+  if (!at) return false;
+  const { from, to, lens, levels } = at;
+  if (state.selection.ranges.some((r) => r.from <= to && r.to >= from)) return false;
+  const source = state.sliceDoc(from, to);
+  const lines = source.split("\n").map((l, i) => l.slice(lens[i]));
+  // Each line without its own quote mark; the first is the callout's title line.
+  const inner = lines.map((l) => l.replace(/^ {0,3}> ?/, ""));
+  const body = inner.slice(1).filter((l) => l.trim());
+  const pictures = galleryPictures(body, parseEmbed);
+  if (!pictures.length || pictures.length !== body.length) return false;
+  const spec: MdSpec = { kind: "gallery", pictures, title: title === GALLERY_TITLE ? "" : title };
+  out.push(replaceBlock(new NestedWidget(new MdEmbedWidget(spec, source, lines, [], ctx, d.stamp, marksFor(source, lens)), levels)).range(from, to));
+  return true;
 }
 
 /** A table, `$$` block, Mermaid fence, or lone picture or embed inside a list item or quote: a widget over the block's
@@ -182,7 +218,8 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
   if (name === "Paragraph" && (!ctx || state.sliceDoc(node.from, node.from + 2) !== "![" || node.to - node.from > LONE_MAX)) return;
   if (name === "FencedCode") {
     const info = node.getChild("CodeInfo");
-    if (!info || state.sliceDoc(info.from, info.to).trim().toLowerCase() !== "mermaid") return;
+    const word = info ? state.sliceDoc(info.from, info.to).trim().toLowerCase() : "";
+    if (word !== "mermaid" && !(ctx && fenceKind(word))) return;
   }
   const at = nestedBlock(state, chain, node);
   if (!at) return;
@@ -200,7 +237,14 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
     }
     case "FencedCode": {
       const closed = node.getChildren("CodeMark").length >= 2;
-      draw(new MermaidWidget(lines.slice(1, closed ? -1 : undefined).join("\n"), d.dark));
+      const body = lines.slice(1, closed ? -1 : undefined);
+      const info = node.getChild("CodeInfo");
+      const kind = ctx && info ? fenceKind(state.sliceDoc(info.from, info.to)) : null;
+      if (kind && ctx) {
+        draw(new MdEmbedWidget(parseFence(kind, body), source, lines, body, ctx, d.stamp, marksFor(source, lens)));
+        return;
+      }
+      draw(new MermaidWidget(body.join("\n"), d.dark));
       return;
     }
     case "BlockMath": {
@@ -212,6 +256,9 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
       if (lines.length !== 1) return;
       const embed = parseEmbed(lines[0]);
       if (!embed || !ctx) return;
+      const spec = embedSpec(embed);
+      if (spec) { draw(new MdEmbedWidget(spec, source, lines, [], ctx, d.stamp, marksFor(source, lens))); return; }
+      if (embed.kind === "pdf" || embed.kind === "drawing") return;
       draw(embed.kind === "picture"
         ? new PictureWidget(source, ctx.pictureUrl(embed.src, embed.wiki), embed.alt, embed.width, true, embed.src, lead)
         : new EmbedWidget(embed.target, embed.heading, ctx, d.stamp, embed.block));
@@ -232,6 +279,14 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
     case "FencedCode": {
       const info = node.getChild("CodeInfo");
       const lang = info ? state.sliceDoc(info.from, info.to).trim().toLowerCase() : "";
+      const kind = ctx && info ? fenceKind(lang) : null;
+      if (kind && ctx && !active) {
+        const text = node.getChild("CodeText");
+        const body = text ? state.sliceDoc(text.from, text.to).split("\n") : [];
+        const source = state.sliceDoc(from, to);
+        out.push(replaceBlock(new MdEmbedWidget(parseFence(kind, body), source, source.split("\n"), body, ctx, d.stamp, { first: "", rest: "" })).range(from, to));
+        return;
+      }
       if (lang === "mermaid" && !active) {
         const text = node.getChild("CodeText");
         out.push(replaceBlock(new MermaidWidget(text ? state.sliceDoc(text.from, text.to) : "", d.dark)).range(from, to));
@@ -262,6 +317,9 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
       const source = state.sliceDoc(from, to);
       const embed = parseEmbed(source);
       if (!embed) return;
+      const spec = embedSpec(embed);
+      if (spec) { out.push(replaceBlock(new MdEmbedWidget(spec, source, [source], [], ctx, d.stamp, { first: "", rest: "" })).range(from, to)); return; }
+      if (embed.kind === "pdf" || embed.kind === "drawing") return;
       out.push(replaceBlock(embed.kind === "picture"
         ? new PictureWidget(source, ctx.pictureUrl(embed.src, embed.wiki), embed.alt, embed.width, true, embed.src)
         : new EmbedWidget(embed.target, embed.heading, ctx, d.stamp, embed.block)).range(from, to));

@@ -2,10 +2,10 @@
 // (`excalidrawLoader.ts`); this file holds no import of it but types. Collaboration, library browsing, AI and links to
 // excalidraw.com are off, so nothing here reaches the network: its fonts come from Hivemind's own folder.
 import { useEffect, useRef, useState } from "react";
-import { currentTheme } from "../../../lib/theme";
-import { useLayer } from "../../../ui/layers";
-import { Confirm } from "../../../ui/Modal";
-import type { RichContext } from "../../editor/rich/context";
+import { currentTheme } from "../../lib/theme";
+import { useLayer } from "../../ui/layers";
+import { Confirm } from "../../ui/Modal";
+import type { RichContext } from "../editor/rich/context";
 import { commitDrawing, DrawingChanged, loadScene, type Drawing, type LoadedScene } from "./drawing";
 import { loadExcalidraw } from "./excalidrawLoader";
 

@@ -2,14 +2,14 @@
 // an embed) and hands back the attributes to store. They only read: Living Memory's notes and systems, and the files of
 // the page's own notebook. Nothing is written until the page takes what they hand back.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { systemArchitecture, type Diagram } from "../../../lib/architecture";
-import { domains, list, search, systems, type System } from "../../../lib/lm";
-import { classify } from "../../../lib/errors";
-import { Modal } from "../../../ui/Modal";
-import type { NotebookFiles } from "../../editor/rich/context";
-import { fromNoteRow, fromSearchHit, type MemoryItem } from "../../search/memory";
+import { systemArchitecture, type Diagram } from "../../lib/architecture";
+import { domains, list, search, systems, type System } from "../../lib/lm";
+import { classify } from "../../lib/errors";
+import { Modal } from "../../ui/Modal";
+import type { NotebookFiles } from "../editor/rich/context";
+import { fromNoteRow, fromSearchHit, type MemoryItem } from "../search/memory";
 import { captureRange, fileLines, rangeLabel } from "./codeRange";
-import { PICTURE_PATH, MAX_GALLERY, MAX_RANGE_LINES } from "../rules";
+import { PICTURE_PATH, MAX_GALLERY, MAX_RANGE_LINES } from "./limits";
 
 type Attrs = Record<string, unknown>;
 interface DialogProps<T = Attrs> { initial: T | null; onPick(attrs: T): void; onClose(): void }

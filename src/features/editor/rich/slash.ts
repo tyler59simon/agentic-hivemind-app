@@ -3,9 +3,26 @@
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { EditorState, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { rememberDrawing } from "../../embeds/markdown";
+import { fenceFor, galleryLines, pdfTarget, wikiName, type FenceKind } from "../../embeds/syntax";
 import * as C from "./commands";
+import { richContext } from "./context";
+import { openDrawingDialog, openEmbedDialog, type DialogKind } from "./embedDialogs";
 
-export interface SlashItem { label: string; detail: string; run: (state: EditorState) => TransactionSpec }
+/** A slash menu entry: it changes the page itself (`run`), or opens a dialog first and inserts what it hands back (`open`). */
+export interface SlashItem { label: string; detail: string; run?: (state: EditorState) => TransactionSpec; open?: (view: EditorView) => void }
+
+/** An embed's entry: the dialog `kind` picks what to show, `text` is the Markdown that stands for the pick. */
+const embedItem = (label: string, detail: string, kind: DialogKind, text: (pick: Record<string, unknown>, files: readonly string[]) => string): SlashItem => ({
+  label, detail,
+  open: (view) => {
+    const ctx = view.state.facet(richContext);
+    if (!ctx) return;
+    openEmbedDialog(view, ctx, kind, null, (pick) => view.dispatch(C.insertBlock(view.state, text(pick, ctx.notebook?.files ?? []))));
+  },
+});
+const fenceItem = (label: string, kind: FenceKind): SlashItem =>
+  embedItem(label, `\`\`\`${kind}`, kind, (pick) => fenceFor(kind, pick).join("\n"));
 
 export const SLASH_ITEMS: SlashItem[] = [
   { label: "Heading 1", detail: "#", run: (s) => C.setHeading(s, 1) },
@@ -21,6 +38,24 @@ export const SLASH_ITEMS: SlashItem[] = [
   { label: "Math block", detail: "$$", run: (s) => C.insertBlock(s, "$$\n\n$$", 3) },
   { label: "Mermaid diagram", detail: "```mermaid", run: C.insertMermaid },
   { label: "Divider", detail: "---", run: C.insertRule },
+  // The embeds of MD-1 stage C: each opens its dialog, then inserts the syntax.
+  embedItem("PDF page", "![[x.pdf#page=3]]", "pdf", (p, files) => `![[${pdfTarget(wikiName(String(p.file), files), Number(p.page))}]]`),
+  {
+    label: "Drawing", detail: "![[x.excalidraw]]",
+    open: (view) => {
+      const ctx = view.state.facet(richContext);
+      if (!ctx) return;
+      openDrawingDialog(view, ctx, null, (next) => {
+        rememberDrawing(next.scene, next.preview);
+        view.dispatch(C.insertBlock(view.state, `![[${wikiName(next.scene, ctx.notebook?.files ?? [])}]]`));
+        return true;
+      });
+    },
+  },
+  embedItem("Gallery", "> [!gallery]", "gallery", (p, files) => galleryLines(String(p.title ?? ""), (p.images as string[]).map((f) => wikiName(f, files))).join("\n")),
+  fenceItem("Note card", "note"),
+  fenceItem("Code range", "code"),
+  fenceItem("Diagram", "diagram"),
 ];
 
 /** The menu opens on a `/` that is the first thing on its line. */
@@ -36,7 +71,8 @@ export function slashSource(ctx: CompletionContext): CompletionResult | null {
     type: "keyword",
     apply: (view: EditorView, _c: Completion, _from: number, to: number) => {
       view.dispatch({ changes: { from: slash, to }, selection: { anchor: slash } });
-      view.dispatch(item.run(view.state));
+      if (item.open) item.open(view);
+      else if (item.run) view.dispatch(item.run(view.state));
     },
   }));
   return { from: slash + 1, options, validFor: /^[\w ]*$/ };

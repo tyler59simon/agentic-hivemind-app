@@ -412,7 +412,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
       notes = exported.report.map((r) => `${r.label}: ${r.count}`);
     }
     const started = startPrint({ kind: wantPrint, notebook: ref.notebook, text, notes, tabId: tab.id, path: ref.path, onLink: follow,
-      pictures: { base: pictures.data, folder: loose ? "" : folderOf(ref.path), files }, embed: loose ? undefined : rich.readEmbed });
+      pictures: { base: pictures.data, folder: loose ? "" : folderOf(ref.path), files, notebook: loose ? undefined : ref.notebook }, embed: loose ? undefined : rich.readEmbed });
     if (!started) toast(`Another page is still being ${runningJob()}`, "warn");
   }, [wantPrint, printReady]); // eslint-disable-line react-hooks/exhaustive-deps
   const remove = () => setDialog(
@@ -602,7 +602,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
         : mode === "reading"
         ? <PageView text={doc.text} tabId={tab.id} onLink={follow}
           onToggleTask={doc.status === "readOnly" || arriving ? undefined : (line, done) => { const next = tickTextLine(doc.text, line, done); if (next !== null) edit(key, next); }}
-          pictures={{ base: pictures.data, folder: loose ? "" : folderOf(ref.path), files }} embed={loose ? undefined : rich.readEmbed} watch={loose ? undefined : rich.watchEmbed} />
+          pictures={{ base: pictures.data, folder: loose ? "" : folderOf(ref.path), files, notebook: loose ? undefined : ref.notebook }} embed={loose ? undefined : rich.readEmbed} watch={loose ? undefined : rich.watchEmbed} />
         : (
           <div className={`note file-editor${markdown ? " doc-column" : ""}`}>
             <CodeEditor key={key} doc={doc.text} docVersion={doc.version} follow language={markdown ? "markdown" : "text"} live={mode === "live"}

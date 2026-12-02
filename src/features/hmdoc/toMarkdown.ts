@@ -11,7 +11,7 @@ import { DEFAULT_HIGHLIGHT } from "./palette";
 import { attrsOf } from "./schema";
 import { inspect } from "./validate";
 import { tableSheet } from "./blocks/table/grid";
-import { rangeLabel } from "./blocks/codeRange";
+import { rangeLabel } from "../embeds/codeRange";
 import { isEmbed } from "./blocks/embeds";
 import { frameOrder } from "./blocks/layout";
 

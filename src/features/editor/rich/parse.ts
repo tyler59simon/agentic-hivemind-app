@@ -2,6 +2,8 @@
 // footnotes. Everything here works on plain text, so Live and Reading agree.
 import type { SyntaxNode } from "@lezer/common";
 import { GFM, parser } from "@lezer/markdown";
+import { isDrawing, isPdf, parsePdfFragment } from "../../embeds/syntax";
+import type { PdfRect } from "../../embeds/pdf";
 
 const headingParser = parser.configure([GFM]);
 
@@ -19,7 +21,11 @@ export function splitSize(text: string): { text: string } & Size {
 
 export type Embed =
   | ({ kind: "picture"; src: string; alt: string; wiki: boolean } & Size)
-  | { kind: "page"; target: string; heading?: string; block?: string; label?: string };
+  | { kind: "page"; target: string; heading?: string; block?: string; label?: string }
+  /** `![[x.pdf#page=3&rect=x,y,w,h]]` (MD-1 stage C); `problem` says what of the fragment could not be read. */
+  | { kind: "pdf"; file: string; page: number; rect?: PdfRect; problem?: string }
+  /** `![[x.excalidraw]]`. */
+  | { kind: "drawing"; file: string };
 
 const MD_PICTURE = /^!\[((?:[^\]\\]|\\.)*)\]\(\s*(<[^>\n]*>|[^\s)]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)$/;
 const WIKI_EMBED = /^!\[\[([^\]\n]+)\]\]$/;
@@ -45,6 +51,9 @@ export function parseEmbed(source: string): Embed | null {
   }
   const hash = target.indexOf("#");
   const fragment = hash >= 0 ? target.slice(hash + 1).trim() : "";
+  const file = (hash >= 0 ? target.slice(0, hash) : target).trim();
+  if (isPdf(file)) return { kind: "pdf", file, ...parsePdfFragment(fragment) };
+  if (isDrawing(file) && hash < 0) return { kind: "drawing", file };
   return {
     kind: "page",
     target: (hash >= 0 ? target.slice(0, hash) : target).trim(),

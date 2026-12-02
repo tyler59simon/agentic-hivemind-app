@@ -4,6 +4,10 @@ import Markdown, { defaultUrlTransform, type Components, type Options } from "re
 import remarkGfm from "remark-gfm";
 
 import { highlightCode, worthHighlighting, type CodePart } from "../editor/highlight";
+import { EmbedBox } from "../embeds/EmbedBox";
+import { readFilesOf, type MdSpec, type Resolver } from "../embeds/markdown";
+import { fenceKind, parseFence } from "../embeds/syntax";
+import { openLightbox } from "../embeds/views";
 import { MathView } from "../../ui/Math";
 import { Mermaid, mermaidSource } from "../../ui/Mermaid";
 import { useWorkspace } from "../../workspace/store";
@@ -14,7 +18,7 @@ import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
 import { QueryBlock } from "./QueryView";
 import { remarkSafeHtml } from "./safeHtml";
-import { folderOf, isMarkdown } from "../../lib/notebooks";
+import { folderOf, isMarkdown, readFile } from "../../lib/notebooks";
 import { tickAnyLine } from "./tasks";
 import { scrollBehavior } from "../../lib/motion";
 import { webImageNote } from "../../lib/webImage";
@@ -29,7 +33,11 @@ export type Follow = (target: string, split: boolean, from?: string) => void;
 
 /** Where a page's pictures load from: the grant's prefix, the page's folder under it, and the notebook's files (for
  *  `![[picture.png]]`). */
-export interface Pictures { base?: string; folder: string; files?: string[] }
+export interface Pictures {
+  base?: string; folder: string; files?: string[];
+  /** The notebook the page is in, for the embeds that read its files (PDF pages, drawings, code ranges); none for a loose file. */
+  notebook?: string;
+}
 
 /** Calls `onChange` when the page an embed names changes; returns the function that stops it. */
 export type Watch = (target: string, onChange: () => void) => () => void;
@@ -146,7 +154,19 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
   const lines = useRef<string[]>([]);
   lines.current = useMemo(() => (onToggleTask ? text.split("\n").map((l) => l.replace(/\r$/, "")) : []), [text, !!onToggleTask]); // eslint-disable-line react-hooks/exhaustive-deps
   const hooks = useMemo<TaskHooks>(() => ({ sourceLine, toggle, lines }), []);
-  const { base, folder = "", files } = pictures ?? {};
+  const { base, folder = "", files, notebook } = pictures ?? {};
+  // How the page's embeds find its files (MD-1 stage C).
+  const resolver = useMemo<Resolver>(() => ({
+    notebook: notebook ? readFilesOf(base, files ?? [], (path) => readFile(notebook, path)) : undefined,
+    folder,
+    pictureUrl: (src, wiki) => {
+      if (wiki) {
+        const found = findFile(src, files ?? [], folder);
+        return found ? pictureUrl(found, base, "") : null;
+      }
+      return pictureUrl(src, base, folder, files);
+    },
+  }), [notebook, base, files, folder]);
   const components = useMemo<Components>(() => {
     const pictures: Pictures = { base, folder, files };
     const heading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6"): Components["h1"] =>
@@ -202,6 +222,14 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-query")) {
           return <QueryBlock source={String(children.props.children ?? "").replace(/\n$/, "")} />;
         }
+        // A ```note, ```code or ```diagram fence is a live embed (MD-1 stage C).
+        if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+          const kind = fenceKind(/^language-(\S+)/.exec(children.props.className ?? "")?.[1] ?? "");
+          if (kind) {
+            const spec: MdSpec = parseFence(kind, String(children.props.children ?? "").replace(/\n$/, "").split("\n"));
+            return <EmbedBox spec={spec} res={resolver} eager={eager} />;
+          }
+        }
         const diagram = mermaidSource(children);
         if (diagram !== null) return <Mermaid source={diagram} />;
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.startsWith("language-")
@@ -213,6 +241,25 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
       },
       div: ({ node: _node, children, ...rest }) => {
         const props = rest as Record<string, unknown>;
+        const mdEmbed = typeof props["data-md-embed"] === "string" ? props["data-md-embed"] : null;
+        if (mdEmbed === "pdf" || mdEmbed === "drawing") {
+          const file = String(props["data-file"] ?? "");
+          const rect = String(props["data-rect"] ?? "").split(",").map(Number);
+          const spec: MdSpec = mdEmbed === "drawing" ? { kind: "drawing", file } : {
+            kind: "pdf", file, page: Number(props["data-page"]) || 1,
+            ...(rect.length === 4 ? { rect: { x: rect[0], y: rect[1], w: rect[2], h: rect[3] } } : {}),
+            ...(props["data-problem"] ? { problem: String(props["data-problem"]) } : {}),
+          };
+          return <EmbedBox spec={spec} res={resolver} eager={eager} />;
+        }
+        // A `[!gallery]` callout: its pictures in a grid, each opening the lightbox.
+        if (String(props.className ?? "").split(" ").includes("callout-gallery")) {
+          return <div {...rest} onClick={(e) => {
+            const shown = [...e.currentTarget.querySelectorAll("img")];
+            const at = shown.indexOf(e.target as HTMLImageElement);
+            if (at >= 0) openLightbox(shown.map((i) => ({ url: i.src, name: i.alt || "Picture" })), at);
+          }}>{children}</div>;
+        }
         const target = typeof props["data-embed"] === "string" ? props["data-embed"] : null;
         if (target === null) return <div {...rest}>{children}</div>;
         const heading = (props["data-heading"] as string) || undefined;
@@ -226,7 +273,7 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
       details: ({ node: _node, open, children, ...rest }) => <details {...rest} open={open || eager || undefined}>{children}</details>,
       h1: heading("h1"), h2: heading("h2"), h3: heading("h3"), h4: heading("h4"), h5: heading("h5"), h6: heading("h6"),
     };
-  }, [tabId, onLink, base, folder, files, embed, watch, nested, eager, hooks]);
+  }, [tabId, onLink, base, folder, files, embed, watch, nested, eager, hooks, resolver]);
   const body = text.trim()
     ? <Markdown remarkPlugins={PLUGINS} components={components} urlTransform={keepUrl}>{prepared.text}</Markdown>
     : nested ? null : <p className="muted">This page is empty. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> to write.</p>;

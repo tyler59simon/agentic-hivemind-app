@@ -4,8 +4,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Loaded, SaveOutcome } from "../../../lib/notebooks";
-import type { RichContext } from "../../editor/rich/context";
+import type { Loaded, SaveOutcome } from "../../lib/notebooks";
+import type { RichContext } from "../editor/rich/context";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));

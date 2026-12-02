@@ -50,6 +50,8 @@ export interface RichContext {
   attachDroppedPath?: (token: string, index: number, name: string) => Promise<string>;
   /** The page's notebook's files, for embeds (NS-3D). */
   notebook?: NotebookFiles;
+  /** The page's folder, from the notebook's root: where a `.` or `..` in an embed's file name starts. */
+  folder?: string;
   /** Tell the user something failed. */
   fail(message: string): void;
 }

@@ -10,7 +10,7 @@ import { sanitiseSlice } from "../sanitise";
 import { hmdocSchema } from "../schema";
 import { exportMarkdown, exportText } from "../toMarkdown";
 import { inspect, readContent } from "../validate";
-import { hashLines } from "./codeRange";
+import { hashLines } from "../../embeds/codeRange";
 import { EMBED_TYPES } from "./embeds";
 
 const t = (text: string) => ({ type: "text", text });

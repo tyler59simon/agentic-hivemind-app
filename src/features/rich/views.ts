@@ -89,6 +89,8 @@ const embed = atomView((box, node, env) => {
   const e = parseEmbed(`![[${node.attrs.value}]]`);
   if (!e) { box.append(el("span", "rich-missing", `![[${node.attrs.value}]]`)); return; }
   if (e.kind === "picture") { picture(box, e.src, e.alt, true, e.width, env); return; }
+  // PDF pages and drawings are Markdown embeds (MD-1 stage C); a `.hmdoc` page keeps its own blocks for them.
+  if (e.kind === "pdf" || e.kind === "drawing") { box.append(el("span", "rich-missing", `![[${node.attrs.value}]]`)); return; }
   const ctx = env.ctx();
   box.classList.add("rich-embed-page");
   const head = el("div", "rich-embed-head");

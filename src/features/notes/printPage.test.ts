@@ -24,6 +24,11 @@ describe("stillDrawing", () => {
     expect(stillDrawing(box('<pre><code class="language-ts"><span>let</span> a</code></pre>'))).toBeNull();
   });
 
+  it("waits for an embed that is still drawing (MD-1 stage C) and not for one that is done", () => {
+    expect(stillDrawing(box('<div class="hm-embed md-embed" data-embed-state="drawing"><canvas></canvas></div>'))).toBe("an embed");
+    expect(stillDrawing(box('<div class="hm-embed md-embed"><img alt="page"></div>'))).toBeNull();
+  });
+
   it("does not wait for TeX that KaTeX draws as an error (Codex review of f38e4c3, P2)", () => {
     expect(stillDrawing(box('<span class="math-inline"><span class="katex-error">x^</span></span>'))).toBeNull();
   });

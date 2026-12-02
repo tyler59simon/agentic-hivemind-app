@@ -23,10 +23,10 @@ vi.mock("../../lib/lm", () => ({
 }));
 vi.mock("../../lib/architecture", () => ({ systemDiagram: lm.systemDiagram, systemArchitecture: lm.systemArchitecture }));
 vi.mock("../../workspace/store", () => ({ useWorkspace: { getState: () => ({ openNote: lm.openNote }) } }));
-vi.mock("./blocks/pdf", () => ({ drawPage: lm.drawPage }));
+vi.mock("../embeds/pdf", () => ({ drawPage: lm.drawPage }));
 vi.mock("../review/language", () => ({ loadLanguage: vi.fn(async () => null) }));
 // The drawing editor has its own tests; here it is a stub that reports what it was given and finishes on a click.
-vi.mock("./blocks/DrawingDialog", () => ({
+vi.mock("../embeds/DrawingDialog", () => ({
   DrawingDialog: (p: { existing: { scene: string; preview: string } | null; apply(n: { scene: string; preview: string }, r: string | null): boolean; stillUsed(path: string): boolean; onClose(): void }) => (
     <div role="dialog" aria-label="Drawing stub" data-existing={p.existing?.scene ?? ""}>
       <button onClick={() => { const ok = p.apply({ scene: "attachments/New.excalidraw", preview: "attachments/New.png" }, p.existing?.scene ?? null); (window as unknown as { applied: unknown }).applied = { ok, old: p.existing ? p.stillUsed(p.existing.preview) : null }; p.onClose(); }}>Finish drawing</button>
@@ -38,7 +38,7 @@ vi.mock("./blocks/DrawingDialog", () => ({
 const { default: HmdocEditor } = await import("./HmdocEditor");
 const { stringifyEnvelope } = await import("./envelope");
 const { inspect } = await import("./validate");
-const { hashLines } = await import("./blocks/codeRange");
+const { hashLines } = await import("../embeds/codeRange");
 const { FREEFORM_REFUSED } = await import("./blocks/items");
 
 let root: Root | null = null;

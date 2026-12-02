@@ -3,7 +3,7 @@
 // selected and whether it is being edited. A card never writes the board by itself: it asks `env.api`.
 import { createContext, memo, useContext, useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { read as readNote } from "../../../lib/lm";
-import { cardLines } from "../../hmdoc/blocks/embedViews";
+import { cardLines } from "../../embeds/views";
 import { isPicture } from "../../editor/rich/parse";
 import type { RichContext } from "../../editor/rich/context";
 import { PageView, type Pictures } from "../../notes/PageView";

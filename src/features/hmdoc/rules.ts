@@ -4,6 +4,7 @@
 import { isNotebookPath } from "../../lib/notebooks";
 import { isIcon } from "./blocks/callout";
 import { isColour } from "./palette";
+import { MAX_GALLERY, MAX_RANGE_CHARS, MAX_RANGE_LINES, PICTURE_PATH, SLUG } from "../embeds/limits";
 
 const int = (min: number, max: number) => (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 const nullOr = (ok: (v: unknown) => boolean) => (v: unknown) => v === null || ok(v);
@@ -19,17 +20,12 @@ const line = (max: number) => (v: unknown) => typeof v === "string" && v.length 
 const title = line(300);
 
 const pathWith = (ext: RegExp) => (v: unknown) => isNotebookPath(v) && ext.test(v);
-export const PICTURE_PATH = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 
 /** A diagram's path in its system's manifest: relative, with no `..`. The manifest decides which paths exist. */
 const manifestPath = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 300 && !CONTROL.test(v) && !v.includes("\\") &&
   !v.startsWith("/") && !/^[A-Za-z]:/.test(v) && v.split("/").every((p) => p.length > 0 && p !== "." && p !== "..");
 
-export const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
-/** The most lines and characters a code range keeps a copy of. */
-export const MAX_RANGE_LINES = 200;
-export const MAX_RANGE_CHARS = 20_000;
-export const MAX_GALLERY = 60;
+export { MAX_GALLERY, MAX_RANGE_CHARS, MAX_RANGE_LINES, PICTURE_PATH, SLUG };
 
 /** By `type.attribute`. An attribute with no rule takes any value. */
 export const RULES: Record<string, (v: unknown) => boolean> = {

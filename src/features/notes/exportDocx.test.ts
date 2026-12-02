@@ -51,6 +51,28 @@ describe("the mdast to Word mapping", () => {
     }
   });
 
+  it("writes a placeholder line for each embed of MD-1 stage C and lists them in the report", async () => {
+    const text = [
+      "![[x.pdf#page=3&rect=1,2,3,4]]", "![[Drawing 1.excalidraw]]",
+      "```note\nref: sandbox:ab12cd34\ntitle: The plan\n```",
+      "```code\nfile: src/app.ts\nlines: 10-40\n```",
+      "```diagram\nsystem: my-app\nview: d/context.png\n```",
+      "```note\n```",
+    ].join("\n\n");
+    const { doc, report } = await make(text);
+    for (const line of ["[PDF page: x.pdf, page 3]", "[Drawing: Drawing 1.excalidraw]", "[Memory note: The plan]", "[Code range: src/app.ts, lines 10-40]", "[Architecture diagram: my-app, d/context.png]"]) {
+      expect(doc).toContain(line);
+    }
+    expect(doc).toContain("[note block: A note block needs a line");
+    expect(report).toContain("Embeds (6: PDF pages, drawings, note cards, code ranges, diagrams) are written as a placeholder line");
+  });
+
+  it("writes the pictures of a gallery callout as they are", async () => {
+    const { doc, report } = await make("> [!gallery]\n> ![[a.png]]\n> ![[b.png]]", {}, { files: ["a.png", "b.png"] });
+    expect(doc.match(/<w:drawing>/g)).toHaveLength(2);
+    expect(report.join()).not.toContain("Embeds");
+  });
+
   it("writes a link as a relationship to its address", async () => {
     const { rels } = await make("[site](https://example.com/a)");
     expect(rels).toContain('Target="https://example.com/a"');

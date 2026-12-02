@@ -4,7 +4,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
 import { nodeProblem } from "../rules";
-import type { Drawing } from "./drawing";
+import type { Drawing } from "../../embeds/drawing";
 import type { EmbedType } from "./embeds";
 
 /** Attributes of `type` with the defaults filled in, as the node would hold them. */
