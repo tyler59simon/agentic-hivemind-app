@@ -8,6 +8,8 @@ export interface PdfMeta extends Stamp {
   tooLarge: boolean;
   /** The file has a digital signature: only an incremental append may change it. */
   signed: boolean;
+  /** DocMDP permission of a certifying signature: 1 and 2 forbid new annotations. */
+  certified: 1 | 2 | 3 | null;
 }
 
 export const pdfMeta = (notebook: string, path: string) =>
@@ -27,8 +29,20 @@ export const pdfRange = async (notebook: string, path: string, offset: number, l
   return new Uint8Array(res);
 };
 
-export const savePdfBytes = (notebook: string, path: string, bytes: Uint8Array, pre: Stamp, source = "you") =>
-  invoke<SaveOutcome>("pdf_save", bytes, {
+/** The body Rust splits: the markup as JSON, then the PDF (the PDF alone when there is no markup). */
+function withMarkup(bytes: Uint8Array, annotations: NewPdfAnnotation[]): { body: Uint8Array; markuplen: string } {
+  if (!annotations.length) return { body: bytes, markuplen: "0" };
+  const json = new TextEncoder().encode(JSON.stringify(annotations));
+  const body = new Uint8Array(json.length + bytes.length);
+  body.set(json, 0);
+  body.set(bytes, json.length);
+  return { body, markuplen: String(json.length) };
+}
+
+/** Save `bytes` over the file; with `annotations`, Rust appends them to `bytes` first, so a rewrite and its markup replace the file once. */
+export const savePdfBytes = (notebook: string, path: string, bytes: Uint8Array, pre: Stamp, source = "you", annotations: NewPdfAnnotation[] = []) => {
+  const { body, markuplen } = withMarkup(bytes, annotations);
+  return invoke<SaveOutcome>("pdf_save", body, {
     headers: {
       notebook: encodeURIComponent(notebook),
       path: encodeURIComponent(path),
@@ -36,8 +50,17 @@ export const savePdfBytes = (notebook: string, path: string, bytes: Uint8Array, 
       size: String(pre.size),
       mtimeMs: String(pre.mtimeMs),
       source: encodeURIComponent(source),
+      markuplen,
     },
   });
+};
+
+/** The bytes `bytes` would have with the annotations appended, nothing saved. */
+export const appendPdfMarkup = async (bytes: Uint8Array, annotations: NewPdfAnnotation[]): Promise<Uint8Array> => {
+  const { body, markuplen } = withMarkup(bytes, annotations);
+  const res = await invoke<ArrayBuffer | Uint8Array | number[]>("pdf_append_markup", body, { headers: { markuplen } });
+  return res instanceof Uint8Array ? new Uint8Array(res) : new Uint8Array(res as ArrayBuffer);
+};
 
 /** A text-markup annotation for `pdfAnnotate`; `quadPoints` are in the page's default user space, 8 numbers per quad
  *  (top-left, top-right, bottom-left, bottom-right). */

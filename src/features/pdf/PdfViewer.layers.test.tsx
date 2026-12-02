@@ -18,6 +18,8 @@ let userUnit = 1;
 let annotationCalls = 0;
 let annotationsHang = false;
 let signedFile = false;
+let certifiedFile: 1 | 2 | 3 | null = null;
+let saveFails = false;
 const invokeLog: { cmd: string; args: unknown[] }[] = [];
 const renderArgs: { annotationMode?: number }[] = [];
 const textLayers: { container: HTMLElement; rotation: number; text: unknown }[] = [];
@@ -83,8 +85,9 @@ vi.mock("@tauri-apps/api/core", () => ({
     invokeLog.push({ cmd, args: rest });
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\nb", title: "Notebook", added: "" }];
-      case "pdf_meta": return { sha256: "sha-pdf-1", size: pdfBytes.byteLength, mtimeMs: 1, readOnly: null, tooLarge: false, signed: signedFile };
-      case "pdf_save": return { status: "saved", sha256: "sha-after-rewrite", size: 100, mtimeMs: 2 };
+      case "pdf_meta": return { sha256: "sha-pdf-1", size: pdfBytes.byteLength, mtimeMs: 1, readOnly: null, tooLarge: false, signed: signedFile, certified: certifiedFile };
+      case "pdf_save": if (saveFails) throw new Error("disk full"); return { status: "saved", sha256: "sha-after-rewrite", size: 100, mtimeMs: 2 };
+      case "pdf_append_markup": return new Uint8Array([37, 80, 68, 70]);
       case "pdf_annotate": return { status: "saved", sha256: "sha-after-append", size: 200, mtimeMs: 3 };
       case "pdf_bytes": return pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength);
       default: return null;
@@ -132,6 +135,8 @@ beforeEach(async () => {
   annotationCalls = 0;
   annotationsHang = false;
   signedFile = false;
+  certifiedFile = null;
+  saveFails = false;
   invokeLog.length = 0;
   renderArgs.length = 0;
   textLayers.length = 0;
@@ -319,23 +324,104 @@ describe("text markup", () => {
     expect(el.querySelector('ul[aria-label="Unsaved markup"]')).toBeNull();
   });
 
-  it("is appended after a flattening save, on the stamp that save returned", async () => {
-    await mount("edit");
+  const addNote = async () => {
     const key = Object.keys(usePdfStore.getState().sessions)[0];
     const { addPdfAnnotation } = await import("./store");
     act(() => addPdfAnnotation(key, { id: "n1", pageId: "base-0", kind: "note", x: 10, y: 10, text: "Note", color: "#fef08a" }));
+    return key;
+  };
+  const save = () => act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.title === "Save PDF (Ctrl+S)")!.click());
+
+  it("is saved with a flattening save in one pdf_save call, which carries the markup and appends it in Rust", async () => {
+    await mount("edit");
+    await addNote();
     await act(async () => button("Underline").click());
     select("Hello");
     await releaseMouse();
-    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.title === "Save PDF (Ctrl+S)")!.click());
-    await until(() => calls("pdf_annotate").length === 1);
-    const order = invokeLog.map((c) => c.cmd).filter((c) => c === "pdf_save" || c === "pdf_annotate");
-    expect(order).toEqual(["pdf_save", "pdf_annotate"]);
-    expect((calls("pdf_annotate")[0].args[0] as { pre: unknown }).pre).toEqual({ sha256: "sha-after-rewrite", size: 100, mtimeMs: 2 });
+    await save();
+    await until(() => calls("pdf_save").length === 1);
+    expect(calls("pdf_annotate")).toHaveLength(0);
+    const headers = (calls("pdf_save")[0].args[1] as { headers: Record<string, string> }).headers;
+    expect(Number(headers.markuplen)).toBeGreaterThan(0);
+    const body = calls("pdf_save")[0].args[0] as Uint8Array;
+    const json = JSON.parse(new TextDecoder().decode(body.subarray(0, Number(headers.markuplen))));
     // Underline defaults away from the pale highlighter colour.
-    expect((calls("pdf_annotate")[0].args[0] as { annotations: { color: string }[] }).annotations[0].color).toBe("#dc2626");
+    expect(json).toEqual([expect.objectContaining({ page: 0, subtype: "Underline", color: "#dc2626" })]);
+    expect(new TextDecoder().decode(body.subarray(Number(headers.markuplen), Number(headers.markuplen) + 5))).toBe("%PDF-");
+  });
+
+  it("leaves the session and its stamp alone when that one save fails", async () => {
+    await mount("edit");
+    const key = await addNote();
+    await act(async () => button("Underline").click());
+    select("Hello");
+    await releaseMouse();
+    saveFails = true;
+    await save();
+    await until(() => usePdfStore.getState().sessions[key].error === "disk full");
+    expect(usePdfStore.getState().sessions[key]).toMatchObject({ status: "dirty", stamp: { sha256: "sha-pdf-1" } });
+    expect(calls("pdf_annotate")).toHaveLength(0);
+  });
+
+  it("made and then undone saves nothing, and the session is clean", async () => {
+    await mount("edit");
+    const key = Object.keys(usePdfStore.getState().sessions)[0];
+    await act(async () => button("Highlight").click());
+    select("Hello");
+    await releaseMouse();
+    await act(async () => el.querySelector<HTMLButtonElement>('.pdf-edit-bar button[title^="Undo"]')!.click());
+    expect(usePdfStore.getState().sessions[key].status).toBe("dirty");
+    const { savePdfSession } = await import("./store");
+    expect(await savePdfSession(key)).toBe(true);
+    expect(invokeLog.filter((c) => c.cmd === "pdf_save" || c.cmd === "pdf_annotate")).toHaveLength(0);
+    expect(usePdfStore.getState().sessions[key]).toMatchObject({ status: "clean", error: null });
+  });
+
+  it("is left out of extracted pages with a request to save first, not dropped without a word", async () => {
+    await mount("edit");
+    await act(async () => button("Highlight").click());
+    select("Hello");
+    await releaseMouse();
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith("Extract"))!.click());
+    await settle(50);
+    expect(calls("pdf_create")).toHaveLength(0);
+  });
+
+  it("is added to a copy by appending to the original bytes, not by rewriting them", async () => {
+    await mount("edit");
+    const key = Object.keys(usePdfStore.getState().sessions)[0];
+    await act(async () => button("Highlight").click());
+    select("Hello");
+    await releaseMouse();
+    const { pdfBytesWithEdits } = await import("./store");
+    const copy = await pdfBytesWithEdits(usePdfStore.getState().sessions[key]);
+    expect(Array.from(copy)).toEqual([37, 80, 68, 70]);
+    expect(calls("pdf_append_markup")).toHaveLength(1);
+    const body = calls("pdf_append_markup")[0].args[0] as Uint8Array;
+    const n = Number((calls("pdf_append_markup")[0].args[1] as { headers: Record<string, string> }).headers.markuplen);
+    expect(Array.from(body.subarray(n))).toEqual(Array.from(pdfBytes));
+  });
+
+  it("is refused by a certified file that allows no changes, with the reason, and allowed when the permission is 3", async () => {
+    certifiedFile = 2;
+    await mount("edit");
+    expect([...el.querySelectorAll<HTMLButtonElement>(`.pdf-edit-bar button[title="${CERTIFIED}"]`)].filter((b) => b.disabled)).toHaveLength(3);
+    const { savePdfSession, addPdfMarkup } = await import("./store");
+    const key = Object.keys(usePdfStore.getState().sessions)[0];
+    act(() => addPdfMarkup(key, { id: "m1", pageId: "base-0", subtype: "Highlight", quads: [0, 0, 0, 0, 0, 0, 0, 0], color: "#fef08a", opacity: 1, text: "", created: "" }));
+    expect(await savePdfSession(key)).toBe(false);
+    expect(usePdfStore.getState().sessions[key].error).toBe(CERTIFIED);
+    expect(invokeLog.filter((c) => c.cmd === "pdf_save" || c.cmd === "pdf_annotate")).toHaveLength(0);
+  });
+
+  it("is allowed by a certified file whose permission is 3", async () => {
+    certifiedFile = 3;
+    await mount("edit");
+    expect(button("Highlight").disabled).toBe(false);
   });
 });
+
+const CERTIFIED = "This PDF is certified: its author allows no changes, so annotations cannot be added.";
 
 describe("a PDF with a digital signature", () => {
   const button = (title: string) => el.querySelector<HTMLButtonElement>(`.pdf-toolbar button[title="${title}"]`)!;

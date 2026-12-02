@@ -2288,3 +2288,4 @@ button.owner-chip { cursor: pointer; }
 .pdf-unsaved { padding: .25rem .75rem; border-bottom: 1px solid var(--border, rgba(127,127,127,.3)); }
 .pdf-unsaved ul { margin: .25rem 0 0; padding-left: 1.25rem; }
 .pdf-markup-pending { pointer-events: none; }
+.pdf-unsaved ul { max-height: 6rem; overflow-y: auto; }

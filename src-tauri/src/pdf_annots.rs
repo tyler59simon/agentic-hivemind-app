@@ -35,7 +35,88 @@ pub struct NewAnnot {
     pub id: Option<String>,
 }
 
-/// A signature dictionary: `/ByteRange` with four integers. Signature dictionaries cannot sit in object streams, so a byte scan finds them.
+/// What a PDF's signatures allow. `signed`: a dictionary with a `/ByteRange` array exists. `certified`: the DocMDP permission `/P` of a
+/// certifying signature (1 no changes, 2 form filling and signing, 3 also annotations); 1 and 2 forbid new annotations.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Security {
+    pub signed: bool,
+    pub certified: Option<u8>,
+}
+
+/// Find signatures by parsing, so name escapes and comments inside a `/ByteRange` do not hide one. The byte scan is a second opinion
+/// that also covers a file `lopdf` cannot parse: a scan hit on a file that does not parse still counts as signed.
+pub fn security(bytes: &[u8]) -> Security {
+    let scan = is_signed(bytes);
+    let Ok(doc) = Document::load_mem(bytes) else { return Security { signed: scan, certified: None } };
+    let (signed, certified) = security_of(&doc);
+    Security { signed: signed || scan, certified }
+}
+
+fn security_of(doc: &Document) -> (bool, Option<u8>) {
+    // A signature's `/Reference` array holds its transform dictionary directly, so direct dictionaries and arrays are searched too.
+    fn visit(doc: &Document, obj: &Object, found: &mut (bool, Option<u8>), depth: usize) {
+        if depth > 16 {
+            return;
+        }
+        let dict = match obj {
+            Object::Dictionary(d) => d,
+            Object::Stream(s) => &s.dict,
+            Object::Array(items) => {
+                items.iter().for_each(|o| visit(doc, o, found, depth + 1));
+                return;
+            }
+            _ => return,
+        };
+        if matches!(dict.get(b"ByteRange"), Ok(Object::Array(a)) if a.len() >= 4) {
+            found.0 = true;
+        }
+        if dict.get(b"TransformMethod").ok().and_then(|o| o.as_name().ok()).is_some_and(|n| n == b"DocMDP") {
+            let p = dict
+                .get(b"TransformParams")
+                .ok()
+                .and_then(|o| doc.dereference(o).ok())
+                .and_then(|(_, o)| o.as_dict().ok())
+                .and_then(|d| d.get(b"P").ok())
+                .and_then(|o| doc.dereference(o).ok())
+                .and_then(|(_, o)| o.as_i64().ok())
+                .unwrap_or(2)
+                .clamp(1, 3) as u8;
+            found.1 = Some(found.1.map_or(p, |c| c.min(p)));
+        }
+        dict.iter().for_each(|(_, o)| visit(doc, o, found, depth + 1));
+    }
+    let mut found = (false, None);
+    doc.objects.values().for_each(|o| visit(doc, o, &mut found, 0));
+    found
+}
+
+/// The pages in order, with an indirect `/Kids` array followed (`lopdf`'s `get_pages` skips such a branch, which shifts every page index).
+fn page_ids(doc: &Document) -> Vec<ObjectId> {
+    fn walk(doc: &Document, id: ObjectId, out: &mut Vec<ObjectId>, depth: usize) {
+        let Ok(dict) = doc.get_dictionary(id) else { return };
+        let kids = dict.get(b"Kids").ok().and_then(|k| doc.dereference(k).ok()).and_then(|(_, o)| o.as_array().ok());
+        match kids {
+            Some(kids) if depth < 64 => {
+                for kid in kids {
+                    if let Object::Reference(k) = kid {
+                        walk(doc, *k, out, depth + 1);
+                    }
+                }
+            }
+            Some(_) => {}
+            None => out.push(id),
+        }
+    }
+    let mut out = Vec::new();
+    let root = doc.trailer.get(b"Root").ok().and_then(|o| o.as_reference().ok());
+    let pages = root.and_then(|r| doc.get_dictionary(r).ok()).and_then(|c| c.get(b"Pages").ok()).and_then(|o| o.as_reference().ok());
+    if let Some(p) = pages {
+        walk(doc, p, &mut out, 0);
+    }
+    out
+}
+
+/// Signature dictionaries cannot sit in object streams, so a byte scan finds the usual ones: `/ByteRange` with four integers.
 pub fn is_signed(bytes: &[u8]) -> bool {
     static RE: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| regex::bytes::Regex::new(r"(?-u)/ByteRange\s*\[\s*\d+\s+\d+\s+\d+\s+\d+\s*\]").unwrap()).is_match(bytes)
@@ -210,10 +291,15 @@ struct Revision {
 
 /// Append the annotations to `original` and return the whole new file. Fails, writing nothing, for an encrypted or unreadable file.
 pub fn append_annotations(original: &[u8], annots: &[NewAnnot]) -> Result<Vec<u8>, String> {
-    append_with(original, annots, *uuid::Uuid::new_v4().as_bytes())
+    append_limited(original, annots, *uuid::Uuid::new_v4().as_bytes(), files::MAX_READ)
 }
 
 fn append_with(original: &[u8], annots: &[NewAnnot], id_tail: [u8; 16]) -> Result<Vec<u8>, String> {
+    append_limited(original, annots, id_tail, files::MAX_READ)
+}
+
+/// `limit`: the size the result may not pass, the 64 MB `pdf_save` enforces.
+fn append_limited(original: &[u8], annots: &[NewAnnot], id_tail: [u8; 16], limit: u64) -> Result<Vec<u8>, String> {
     if annots.is_empty() {
         return Err("There are no annotations to add".into());
     }
@@ -227,8 +313,11 @@ fn append_with(original: &[u8], annots: &[NewAnnot], id_tail: [u8; 16]) -> Resul
     if doc.trailer.has(b"Encrypt") || doc.is_encrypted() {
         return Err("This PDF is encrypted, so annotations cannot be added to it".into());
     }
+    if matches!(security_of(&doc).1, Some(1 | 2)) {
+        return Err("This PDF is certified and does not allow changes, so annotations cannot be added to it".into());
+    }
     let prev = last_startxref(original).ok_or("This PDF has no startxref, so annotations were not added")?;
-    let pages = doc.get_pages();
+    let pages = page_ids(&doc);
     let prev_size = doc.trailer.get(b"Size").ok().and_then(|o| o.as_i64().ok()).unwrap_or(0).max(0) as u32;
     let mut next_id = doc.max_id.max(prev_size.saturating_sub(1)) + 1;
     let mut alloc = || {
@@ -243,7 +332,7 @@ fn append_with(original: &[u8], annots: &[NewAnnot], id_tail: [u8; 16]) -> Resul
         by_page.entry(a.page).or_default().push(a);
     }
     for (page_index, list) in by_page {
-        let &page_id = pages.get(&(page_index as u32 + 1)).ok_or_else(|| format!("The PDF has no page {}", page_index + 1))?;
+        let &page_id = pages.get(page_index).ok_or_else(|| format!("The PDF has no page {}", page_index + 1))?;
         let mut page = doc.get_dictionary(page_id).map_err(|e| format!("Page {} could not be read: {e}", page_index + 1))?.clone();
         let mut new_refs = Vec::new();
         for a in list {
@@ -397,6 +486,9 @@ fn append_with(original: &[u8], annots: &[NewAnnot], id_tail: [u8; 16]) -> Resul
         }
     }
     out.extend(format!("\nstartxref\n{xref_at}\n%%EOF\n").bytes());
+    if out.len() as u64 > limit {
+        return Err("Adding the annotations would take the PDF past the 64 MB save limit, so nothing was written".into());
+    }
     Ok(out)
 }
 
@@ -610,6 +702,91 @@ mod tests {
         off_page.page = 5;
         assert!(append_with(&original, &[off_page], TAIL).unwrap_err().contains("no page 6"));
         assert!(append_with(b"not a pdf", &[highlight()], TAIL).is_err());
+    }
+
+    /// A classic-xref PDF written by hand from page-tree object bodies (object 1 is the catalog), so its text is exactly as given.
+    fn hand_pdf(bodies: &[&str]) -> Vec<u8> {
+        let mut out = b"%PDF-1.5
+".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in bodies.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj
+{body}
+endobj
+", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref
+0 {}
+0000000000 65535 f 
+", bodies.len() + 1).bytes());
+        for o in offsets {
+            out.extend(format!("{o:010} 00000 n 
+").bytes());
+        }
+        out.extend(format!("trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+", bodies.len() + 1).bytes());
+        out
+    }
+
+    const PAGE: &str = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>";
+
+    fn signed_by_hand(range_key: &str, reference: &str) -> Vec<u8> {
+        let sig = format!("<< /Type /Sig /Filter /Adobe.PPKLite /{range_key} [0 10 20 30] /Contents <00> {reference} >>");
+        hand_pdf(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", PAGE, &sig])
+    }
+
+    #[test]
+    fn a_signature_is_found_by_parsing_even_when_the_byte_scan_misses_it() {
+        let escaped = signed_by_hand("#42yteRange", "");
+        assert!(!is_signed(&escaped), "the byte scan alone misses a name written with an escape");
+        assert_eq!(security(&escaped), Security { signed: true, certified: None });
+        assert_eq!(security(&signed_by_hand("ByteRange", "")).signed, true);
+        assert_eq!(security(&hand_pdf(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", PAGE])).signed, false);
+        // A file that does not parse but has the usual signature text still counts as signed.
+        assert!(security(b"%PDF-1.4
+1 0 obj<< /ByteRange [0 1 2 3] >>endobj
+").signed);
+    }
+
+    #[test]
+    fn a_certified_file_forbids_annotations_unless_it_allows_them() {
+        let with_p = |p: &str| signed_by_hand("ByteRange", &format!("/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P {p} /V /1.2 >> >>]"));
+        for (p, certified) in [("1", 1), ("2", 2), ("3", 3)] {
+            let original = with_p(p);
+            assert_eq!(security(&original).certified, Some(certified));
+            let result = append_with(&original, &[highlight()], TAIL);
+            if certified == 3 {
+                assert!(result.unwrap().starts_with(&original));
+            } else {
+                assert!(result.unwrap_err().contains("certified"));
+            }
+        }
+        let missing_p = signed_by_hand("ByteRange", "/Reference [<< /TransformMethod /DocMDP /TransformParams << /V /1.2 >> >>]");
+        assert_eq!(security(&missing_p).certified, Some(2));
+    }
+
+    #[test]
+    fn pages_under_an_indirect_kids_array_are_counted() {
+        let original = hand_pdf(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids 4 0 R /Count 1 >>", PAGE, "[3 0 R]"]);
+        let out = append_with(&original, &[highlight()], TAIL).unwrap();
+        assert!(out.starts_with(&original));
+        // `lopdf` itself does not list this page, so the page is read by its object number.
+        let doc = Document::load_mem(&out).unwrap();
+        assert_eq!(doc.get_dictionary((3, 0)).unwrap().get(b"Annots").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_result_over_the_save_limit_is_refused() {
+        let original = fixture(false, None, |_, _| {});
+        let err = append_limited(&original, &[highlight()], TAIL, original.len() as u64 + 10).unwrap_err();
+        assert!(err.contains("64 MB"), "{err}");
+        assert!(append_limited(&original, &[highlight()], TAIL, original.len() as u64 + 100_000).is_ok());
     }
 
     /// The committed fixtures the pdf.js test reads. `HM_WRITE_PDF_FIXTURES=1 cargo test pdf_annots` rewrites them.

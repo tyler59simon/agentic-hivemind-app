@@ -20,6 +20,8 @@ pub struct PdfMeta {
     pub too_large: bool,
     /// The file has a digital signature (`/ByteRange`): only an incremental append may change it.
     pub signed: bool,
+    /// DocMDP permission of a certifying signature (1, 2 or 3); 1 and 2 forbid new annotations.
+    pub certified: Option<u8>,
 }
 
 fn header_decoded(req: &Request<'_>, name: &str) -> Result<String, String> {
@@ -81,12 +83,13 @@ pub async fn pdf_meta(state: State<'_, AppState>, notebook: String, path: String
                 read_only: Some("This PDF is larger than 64 MB, so editing is disabled".into()),
                 too_large: true,
                 signed: false,
+                certified: None,
             });
         }
         let (bytes, stamp, ro_attr) = files::read_bytes(&full)?;
         let read_only = locked.or_else(|| ro_attr.then(|| "This file is read-only on disk".into()));
-        let signed = crate::pdf_annots::is_signed(&bytes);
-        Ok(PdfMeta { stamp, read_only, too_large: false, signed })
+        let sec = crate::pdf_annots::security(&bytes);
+        Ok(PdfMeta { stamp, read_only, too_large: false, signed: sec.signed, certified: sec.certified })
     })
     .await
 }
@@ -131,7 +134,8 @@ pub async fn pdf_save(state: State<'_, AppState>, req: Request<'_>) -> Result<Sa
     let size: u64 = header_decoded(&req, "size")?.parse().map_err(|_| "Invalid size header")?;
     let mtime_ms: i64 = header_decoded(&req, "mtimems").or_else(|_| header_decoded(&req, "mtimeMs"))?.parse().map_err(|_| "Invalid mtime header")?;
     let source = header_decoded(&req, "source").unwrap_or_else(|_| "you".into());
-    let bytes = body_bytes(req)?;
+    let markup_len: usize = header_decoded(&req, "markuplen").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let bytes = with_markup(body_bytes(req)?, markup_len)?;
     let pre = Stamp { sha256, size, mtime_ms };
 
     let (full, locked) = studio::resolve_file(&state, &notebook, &path, true)?;
@@ -146,10 +150,31 @@ pub async fn pdf_save(state: State<'_, AppState>, req: Request<'_>) -> Result<Sa
     .await
 }
 
+/// A body of `markup_len` bytes of JSON (a list of `NewAnnot`) followed by a PDF: the PDF with those annotations appended, built in memory so a
+/// rewrite and its markup reach the disk in one replacement. With `markup_len` 0 the body is the PDF.
+fn with_markup(body: Vec<u8>, markup_len: usize) -> Result<Vec<u8>, String> {
+    if markup_len == 0 {
+        return Ok(body);
+    }
+    if markup_len > body.len() {
+        return Err("The markup list is longer than the request".into());
+    }
+    let annots: Vec<crate::pdf_annots::NewAnnot> = serde_json::from_slice(&body[..markup_len]).map_err(|e| format!("The markup list is not valid: {e}"))?;
+    crate::pdf_annots::append_annotations(&body[markup_len..], &annots)
+}
+
+/// The bytes a PDF would have with the markup appended (a body as for `with_markup`), without saving: "Save a copy as" uses it.
+#[tauri::command]
+pub async fn pdf_append_markup(req: Request<'_>) -> Result<Response, String> {
+    let markup_len: usize = header_decoded(&req, "markuplen")?.parse().map_err(|_| "Invalid markup length header")?;
+    let body = body_bytes(req)?;
+    Ok(Response::new(blocking(move || with_markup(body, markup_len)).await?))
+}
+
 /// A full rewrite of a signed PDF breaks the signature's byte range: only bytes that start with the current file (an append) pass.
 fn refuse_rewrite_of_signed(full: &std::path::Path, new_bytes: &[u8]) -> Result<(), String> {
     let Ok((current, _, _)) = files::read_bytes(full) else { return Ok(()) };
-    if crate::pdf_annots::is_signed(&current) && !new_bytes.starts_with(&current) {
+    if crate::pdf_annots::security(&current).signed && !new_bytes.starts_with(&current) {
         return Err("This PDF has a digital signature. Changing pages or adding flattened content would invalidate it. Annotations can still be added.".into());
     }
     Ok(())
@@ -266,5 +291,22 @@ rewritten
 ").unwrap();
         assert!(refuse_rewrite_of_signed(&plain, b"anything").is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_rewrite_and_its_markup_become_one_set_of_bytes_or_an_error() {
+        let pdf = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/features/pdf/fixtures/highlight-classic.pdf")).unwrap();
+        let json = br##"[{"page":0,"subtype":"Underline","quadPoints":[0,20,100,20,0,0,100,0],"color":"#dc2626","opacity":1}]"##;
+        let mut body = json.to_vec();
+        body.extend(&pdf);
+        let out = with_markup(body, json.len()).unwrap();
+        assert!(out.starts_with(&pdf) && out.len() > pdf.len());
+        assert_eq!(with_markup(pdf.clone(), 0).unwrap(), pdf);
+        // An append that fails fails the whole save: the caller gets the error before anything is replaced.
+        let mut bad = br##"[{"page":9,"subtype":"Underline","quadPoints":[0,0,0,0,0,0,0,0],"color":"#dc2626","opacity":1}]"##.to_vec();
+        let n = bad.len();
+        bad.extend(&pdf);
+        assert!(with_markup(bad, n).unwrap_err().contains("no page 10"));
+        assert!(with_markup(b"[]".to_vec(), 99).is_err());
     }
 }

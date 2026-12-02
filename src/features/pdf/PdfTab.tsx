@@ -14,7 +14,7 @@ import { DocumentHeader, HISTORY_MODE } from "../editor/DocumentHeader";
 import { BinaryHistory } from "../history/BinaryHistory";
 import { saveBinaryCopy, trashPath } from "../notes/actions";
 import { DeleteConfirm } from "../notes/DeleteConfirm";
-import { openPdf, pdfKey, restorePdfSnapshot, savePdfSession, usePdfStore } from "./store";
+import { openPdf, pdfBytesWithEdits, pdfKey, restorePdfSnapshot, savePdfSession, usePdfStore } from "./store";
 
 const PdfViewer = lazy(() => import("./PdfViewer"));
 
@@ -121,9 +121,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
                     {canEdit && !session.signed && session.formFields.length > 0 && item("Save and flatten form fields", () => void doSave({ flattenForm: true }))}
                     {session.baseBytes && item("Save a copy as…", () => {
                       void (async () => {
-                        const bytes = dirty
-                          ? await (await import("./pdfWriter")).applyPdfEdits(session.baseBytes!, session.mergedSources, session.edits)
-                          : session.baseBytes!;
+                        const bytes = dirty ? await pdfBytesWithEdits(session) : session.baseBytes!;
                         const saved = await saveBinaryCopy(bytes, fileName(ref.path), true);
                         if (saved) toast(`Saved copy as ${fileName(saved.path)}`);
                       })().catch((e) => toast(classify(e).message, "error"));

@@ -26,7 +26,7 @@ import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, inertLinkSe
 import { SignatureModal } from "./SignatureModal";
 import {
   addPdfAnnotation, addPdfMarkup, clearPdfPage, deletePdfPage, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
-  reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
+  CERTIFIED_REASON, forbidsMarkup, reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
 } from "./store";
 import {
   annotationBounds, arrowHeadSvgPoints, centeredBoxOnPage, extractNestedOutline, findSpanMatches,
@@ -1091,7 +1091,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
   /** Make markup of `kind` from the text selected now, one annotation for each page the selection touches. */
   const applySelection = (kind: MarkupTool): boolean => {
     const sel = window.getSelection();
-    if (!editing || !sel || sel.isCollapsed || !sel.rangeCount) return false;
+    if (!editing || noMarkup || !sel || sel.isCollapsed || !sel.rangeCount) return false;
     const range = sel.getRangeAt(0);
     const subtype = MARKUP_SUBTYPE[kind];
     // The pale default colour is a highlighter; as a line it would not show.
@@ -1111,6 +1111,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     if (isMarkupTool(t)) applySelection(t);
   };
   const signed = session.signed;
+  const noMarkup = forbidsMarkup(session.certified);
   const lock = (title: string) => (signed ? SIGNED_REASON : title);
   const markups = session.edits.markups ?? [];
 
@@ -1375,6 +1376,11 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
       toast("Select at least one page to extract.", "warn");
       return;
     }
+    // The extracted copy is built from the flattened edits, which do not hold markup: it would be left out without a word.
+    if ((session.edits.markups ?? []).some((m) => specs.some((p) => p.id === m.pageId))) {
+      toast("Save the markup on these pages first; an extracted copy would not include it.", "warn");
+      return;
+    }
     try {
       const extracted = await extractPdfPageSpecs(session.baseBytes, session.mergedSources, specs, session.edits.annotations);
       const folder = folderOf(file.path);
@@ -1490,9 +1496,9 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           <button type="button" onClick={() => redoPdf(key)} disabled={!session.future.length} title="Redo (Ctrl+Y)"><Redo2 size="1em" aria-hidden /></button>
           <span className="canvas-sep" aria-hidden />
           <button type="button" className={tool === "select" ? "on" : ""} onClick={() => setTool("select")}>Select</button>
-          <button type="button" className={tool === "highlight" ? "on" : ""} onClick={() => chooseTool("highlight")} title="Highlight"><Highlighter size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "underline" ? "on" : ""} onClick={() => chooseTool("underline")} title="Underline"><Underline size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "strikeout" ? "on" : ""} onClick={() => chooseTool("strikeout")} title="Strikethrough"><Strikethrough size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "highlight" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("highlight")} title={noMarkup ? CERTIFIED_REASON : "Highlight"}><Highlighter size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "underline" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("underline")} title={noMarkup ? CERTIFIED_REASON : "Underline"}><Underline size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "strikeout" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("strikeout")} title={noMarkup ? CERTIFIED_REASON : "Strikethrough"}><Strikethrough size="1em" aria-hidden /></button>
           <button type="button" className={tool === "note" ? "on" : ""} disabled={signed} onClick={() => setTool("note")} title={lock("Sticky note")}><StickyNote size="1em" aria-hidden /></button>
           <button type="button" className={tool === "textbox" ? "on" : ""} disabled={signed} onClick={() => setTool("textbox")} title={lock("Text box")}><Type size="1em" aria-hidden /></button>
           <button type="button" className={tool === "whiteout" ? "on" : ""} disabled={signed} onClick={() => setTool("whiteout")} title={lock("Cover with white box: hides text on screen and in print, but does not remove the text underneath; it can still be selected or extracted from the file")} aria-label="Cover with white box. The text underneath is not removed."><Eraser size="1em" aria-hidden /> Cover with white box</button>
