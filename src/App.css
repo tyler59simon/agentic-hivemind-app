@@ -2285,3 +2285,6 @@ button.owner-chip { cursor: pointer; }
 .markdown .md-embed { margin: .6rem 0; }
 .markdown .callout-gallery > p:not(.callout-title) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
 .markdown .callout-gallery img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: .3rem; cursor: zoom-in; }
+.pdf-unsaved { padding: .25rem .75rem; border-bottom: 1px solid var(--border, rgba(127,127,127,.3)); }
+.pdf-unsaved ul { margin: .25rem 0 0; padding-left: 1.25rem; }
+.pdf-markup-pending { pointer-events: none; }

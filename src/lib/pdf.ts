@@ -6,6 +6,8 @@ import { restoreBinaryVersion } from "./docx";
 export interface PdfMeta extends Stamp {
   readOnly: string | null;
   tooLarge: boolean;
+  /** The file has a digital signature: only an incremental append may change it. */
+  signed: boolean;
 }
 
 export const pdfMeta = (notebook: string, path: string) =>
@@ -36,6 +38,24 @@ export const savePdfBytes = (notebook: string, path: string, bytes: Uint8Array, 
       source: encodeURIComponent(source),
     },
   });
+
+/** A text-markup annotation for `pdfAnnotate`; `quadPoints` are in the page's default user space, 8 numbers per quad
+ *  (top-left, top-right, bottom-left, bottom-right). */
+export interface NewPdfAnnotation {
+  page: number;
+  subtype: "Highlight" | "Underline" | "StrikeOut";
+  quadPoints: number[];
+  color: string;
+  opacity: number;
+  contents?: string;
+  author?: string;
+  created?: string;
+  id?: string;
+}
+
+/** Append annotations to the PDF on disk as an incremental update (the original bytes stay as they are). */
+export const pdfAnnotate = (notebook: string, path: string, pre: Stamp, annotations: NewPdfAnnotation[], source = "you") =>
+  invoke<SaveOutcome>("pdf_annotate", { notebook, path, pre, annotations, source });
 
 export const createPdfBytes = (notebook: string, path: string, bytes: Uint8Array) =>
   invoke<Stamp>("pdf_create", bytes, {

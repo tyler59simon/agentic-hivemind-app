@@ -20,12 +20,13 @@ import { loadPdfjs, openPdfJsDocument } from "../../lib/pdfjs";
 import { toast } from "../../ui/toast";
 import { TabZoomControl } from "../../ui/ZoomControl";
 import type { Tab } from "../../workspace/store";
-import { extractPdfPageSpecs, type PdfAnnotation, type PdfFormFieldInfo, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
+import { extractPdfPageSpecs, type PdfAnnotation, type PdfFormFieldInfo, type PdfMarkup, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
+import { markupLabel, markupOpacity, rectsToQuads, selectionInLayer } from "./markup";
 import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, inertLinkService, noteAnnotations, nonEmptyDivs, noteTitle } from "./pageLayers";
 import { SignatureModal } from "./SignatureModal";
 import {
-  addPdfAnnotation, clearPdfPage, deletePdfPage, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
-  reorderPdfPages, rotatePdfPage, setPdfFormValue, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
+  addPdfAnnotation, addPdfMarkup, clearPdfPage, deletePdfPage, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
+  reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
 } from "./store";
 import {
   annotationBounds, arrowHeadSvgPoints, centeredBoxOnPage, extractNestedOutline, findSpanMatches,
@@ -34,6 +35,12 @@ import {
 
 type Tool = "select" | "highlight" | "underline" | "strikeout" | "note" | "textbox" | "whiteout" | "ink" | "rect" | "line" | "arrow";
 type Corner = "nw" | "ne" | "sw" | "se";
+
+type MarkupTool = "highlight" | "underline" | "strikeout";
+const MARKUP_SUBTYPE: Record<MarkupTool, PdfMarkup["subtype"]> = { highlight: "Highlight", underline: "Underline", strikeout: "StrikeOut" };
+const isMarkupTool = (t: Tool): t is MarkupTool => t === "highlight" || t === "underline" || t === "strikeout";
+/** Selection to quads for one page: the viewer asks every page card that is drawn. */
+type MarkupSource = (range: Range) => { quads: number[]; text: string };
 
 const COLORS = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fecaca", "#dc2626", "#1a73e8", "#111827"];
 const RANGE_CHUNK = 256 * 1024;
@@ -173,6 +180,11 @@ interface PageCardProps {
   formValues: Record<string, string | boolean | string[]>;
   matchedSpans: ReadonlySet<number>;
   activeMatchSpans: ReadonlySet<number>;
+  /** Text markup not yet saved on this page: drawn as an overlay until the file's own appearance stream takes over. */
+  markups: PdfMarkup[];
+  /** A digital signature is on the file: form values would need a full rewrite. */
+  formsLocked: boolean;
+  registerMarkupSource: (pageId: string, source: MarkupSource | null) => void;
   onSelectAnn: (id: string | null) => void;
   onPageSize: (pageId: string, w: number, h: number) => void;
   onAddAnn: (ann: PdfAnnotation) => void;
@@ -183,7 +195,7 @@ interface PageCardProps {
 
 function PdfPageCard({
   spec, index, inWindow, baseDoc, mergedDocs, scale, displayScale, editing, tool, color, selectedAnn,
-  annotations, formFields, formValues, matchedSpans, activeMatchSpans,
+  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, formsLocked, registerMarkupSource,
   onSelectAnn, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
 }: PageCardProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -212,6 +224,18 @@ function PdfPageCard({
   const annGesture = useRef<AnnGesture | null>(null);
   const latestRef = useRef({ mapper, onUpdateAnn, stretch });
   latestRef.current = { mapper, onUpdateAnn, stretch };
+
+  // The viewer turns a text selection into markup by asking each page card for the part of it that lies on the card.
+  useEffect(() => {
+    registerMarkupSource(spec.id, (range) => {
+      const host = textHostRef.current, card = wrapRef.current;
+      if (!host || !card) return { quads: [], text: "" };
+      const { rects, text } = selectionInLayer(range, host);
+      const { mapper: m, stretch: k } = latestRef.current;
+      return { quads: rectsToQuads(rects, card.getBoundingClientRect(), k, m.toPdf), text };
+    });
+    return () => registerMarkupSource(spec.id, null);
+  }, [spec.id, registerMarkupSource]);
 
   const srcDoc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
 
@@ -469,7 +493,8 @@ function PdfPageCard({
       onSelectAnn(null);
       return;
     }
-    if (!editing || tool === "select") return;
+    // A markup tool works on the text selection (the text layer takes the pointer), not on a dragged box.
+    if (!editing || tool === "select" || isMarkupTool(tool)) return;
     e.preventDefault();
     const vp = viewPosFromClient(e.clientX, e.clientY);
     if (tool === "note") {
@@ -522,17 +547,7 @@ function PdfPageCard({
       const vh = Math.abs(draftBox.y2 - draftBox.y1);
       if (vw > 4 || vh > 4) {
         const pdfRect = viewBoxToPdfRect(draftBox.x1, draftBox.y1, draftBox.x2, draftBox.y2, mapper);
-        if (tool === "highlight" || tool === "underline" || tool === "strikeout") {
-          const rect: PdfRect = {
-            x: pdfRect.x,
-            y: pdfRect.y,
-            width: Math.max(6, pdfRect.width),
-            height: Math.max(8, pdfRect.height),
-          };
-          const id = uid(tool);
-          onAddAnn({ id, pageId: spec.id, kind: tool, rects: [rect], color });
-          onSelectAnn(id);
-        } else if (tool === "whiteout") {
+        if (tool === "whiteout") {
           const bgColor = sampleCanvasBg(canvasRef.current, Math.min(draftBox.x1, draftBox.x2), Math.min(draftBox.y1, draftBox.y2), mapper.width, mapper.height);
           const id = uid("wo");
           onAddAnn({
@@ -588,7 +603,7 @@ function PdfPageCard({
       <div
         ref={textHostRef}
         className="pdf-text-layer textLayer"
-        style={{ pointerEvents: editing && tool !== "select" ? "none" : "auto", "--total-scale-factor": layerScale } as React.CSSProperties}
+        style={{ pointerEvents: editing && tool !== "select" && !isMarkupTool(tool) ? "none" : "auto", "--total-scale-factor": layerScale } as React.CSSProperties}
       />
 
       {/* Link rectangles from the file's annotations (pdf.js AnnotationLayer); inert until Stage D. */}
@@ -675,6 +690,18 @@ function PdfPageCard({
             );
           }
           return null;
+        })}
+        {markups.map((m) => {
+          const pts = (i: number) => { const v = mapper.toView(m.quads[i], m.quads[i + 1]); return [v.x, v.y] as const; };
+          return Array.from({ length: m.quads.length / 8 }, (_, q) => {
+            const [tl, tr, bl, br] = [0, 2, 4, 6].map((o) => pts(q * 8 + o));
+            const key = `${m.id}-${q}`;
+            if (m.subtype === "Highlight") {
+              return <polygon key={key} className="pdf-markup-pending" data-markup={m.id} points={[tl, tr, br, bl].map((p) => p.join(",")).join(" ")} fill={m.color} fillOpacity={m.opacity} style={{ mixBlendMode: "multiply" }} />;
+            }
+            const [a, b] = m.subtype === "Underline" ? [bl, br] : [[(tl[0] + bl[0]) / 2, (tl[1] + bl[1]) / 2], [(tr[0] + br[0]) / 2, (tr[1] + br[1]) / 2]];
+            return <line key={key} className="pdf-markup-pending" data-markup={m.id} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={m.color} strokeWidth={Math.max(1, scale)} />;
+          });
         })}
         {draftInk && <polyline points={draftInk.map((p) => `${p.x},${p.y}`).join(" ")} fill="none" stroke={color === "#fef08a" ? "#dc2626" : color} strokeWidth={2.5 * scale} />}
         {draftBox && (tool === "line" || tool === "arrow" ? (
@@ -850,6 +877,8 @@ function PdfPageCard({
               className="pdf-form-field pdf-form-check"
               style={style}
               checked={Boolean(val)}
+              disabled={formsLocked}
+              title={formsLocked ? SIGNED_REASON : undefined}
               onChange={(e) => onFormChange(field.name, e.target.checked)}
             />
           );
@@ -864,6 +893,8 @@ function PdfPageCard({
               className="pdf-form-field pdf-form-list"
               style={{ ...style, height: Math.max(48, box.height) }}
               value={selected}
+              disabled={formsLocked}
+              title={formsLocked ? SIGNED_REASON : undefined}
               onChange={(e) => onFormChange(field.name, Array.from(e.target.selectedOptions, (o) => o.value))}
             >
               {field.options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
@@ -878,6 +909,8 @@ function PdfPageCard({
               className="pdf-form-field"
               style={style}
               value={String(val ?? "")}
+              disabled={formsLocked}
+              title={formsLocked ? SIGNED_REASON : undefined}
               onChange={(e) => onFormChange(field.name, e.target.value)}
             >
               <option value="" />
@@ -893,6 +926,8 @@ function PdfPageCard({
             className="pdf-form-field"
             style={style}
             value={String(val ?? "")}
+            disabled={formsLocked}
+            title={formsLocked ? SIGNED_REASON : undefined}
             onChange={(e) => onFormChange(field.name, e.target.value)}
           />
         );
@@ -956,6 +991,14 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
   const [showSig, setShowSig] = useState(false);
   // Keyed by `spec.id` so page reorders, insertions, and deletions never shift checkboxes.
   const [selectedPageIds, setSelectedPageIds] = useState<Set<string>>(new Set());
+
+  // Text markup (PDF-1 Stage B): with a markup tool active, releasing the mouse on a text selection makes the annotation, as Acrobat does;
+  // clicking a markup tool while text is already selected applies it to that selection at once.
+  const markupSources = useRef(new Map<string, MarkupSource>());
+  const registerMarkupSource = useCallback((pageId: string, source: MarkupSource | null) => {
+    if (source) markupSources.current.set(pageId, source);
+    else markupSources.current.delete(pageId);
+  }, []);
 
   const recordPageSize = useCallback((pageId: string, w: number, h: number) => {
     pageSizesRef.current.set(pageId, { w, h });
@@ -1044,6 +1087,32 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     if (!baseDoc) return [];
     return Array.from({ length: baseDoc.numPages }, (_, i) => ({ id: `base-${i}`, source: "base" as const, sourcePageIndex: i, rotation: 0 as const }));
   }, [session.edits.pages, baseDoc]);
+
+  /** Make markup of `kind` from the text selected now, one annotation for each page the selection touches. */
+  const applySelection = (kind: MarkupTool): boolean => {
+    const sel = window.getSelection();
+    if (!editing || !sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const range = sel.getRangeAt(0);
+    const subtype = MARKUP_SUBTYPE[kind];
+    // The pale default colour is a highlighter; as a line it would not show.
+    const colour = subtype !== "Highlight" && color === "#fef08a" ? "#dc2626" : color;
+    let made = false;
+    for (const spec of pages) {
+      const { quads, text } = markupSources.current.get(spec.id)?.(range) ?? { quads: [], text: "" };
+      if (!quads.length) continue;
+      addPdfMarkup(key, { id: uid(kind), pageId: spec.id, subtype, quads, color: colour, opacity: markupOpacity(subtype, colour), text, created: new Date().toISOString() });
+      made = true;
+    }
+    if (made) sel.removeAllRanges();
+    return made;
+  };
+  const chooseTool = (t: Tool) => {
+    setTool(t);
+    if (isMarkupTool(t)) applySelection(t);
+  };
+  const signed = session.signed;
+  const lock = (title: string) => (signed ? SIGNED_REASON : title);
+  const markups = session.edits.markups ?? [];
 
   // Zoom (DOC-ZOOM). The document keeps its zoom; a fit mode follows the size of the scrolling area and page 1.
   const { zoom } = useDocZoom(tab);
@@ -1421,18 +1490,18 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           <button type="button" onClick={() => redoPdf(key)} disabled={!session.future.length} title="Redo (Ctrl+Y)"><Redo2 size="1em" aria-hidden /></button>
           <span className="canvas-sep" aria-hidden />
           <button type="button" className={tool === "select" ? "on" : ""} onClick={() => setTool("select")}>Select</button>
-          <button type="button" className={tool === "highlight" ? "on" : ""} onClick={() => setTool("highlight")} title="Highlight"><Highlighter size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "underline" ? "on" : ""} onClick={() => setTool("underline")} title="Underline"><Underline size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "strikeout" ? "on" : ""} onClick={() => setTool("strikeout")} title="Strikethrough"><Strikethrough size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "note" ? "on" : ""} onClick={() => setTool("note")} title="Sticky note"><StickyNote size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "textbox" ? "on" : ""} onClick={() => setTool("textbox")} title="Text box"><Type size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "whiteout" ? "on" : ""} onClick={() => setTool("whiteout")} title="Cover with white box: hides text on screen and in print, but does not remove the text underneath; it can still be selected or extracted from the file" aria-label="Cover with white box. The text underneath is not removed."><Eraser size="1em" aria-hidden /> Cover with white box</button>
-          <button type="button" className={tool === "ink" ? "on" : ""} onClick={() => setTool("ink")} title="Freehand draw"><PenTool size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "rect" ? "on" : ""} onClick={() => setTool("rect")} title="Rectangle"><Square size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "line" ? "on" : ""} onClick={() => setTool("line")} title="Line"><Slash size="1em" aria-hidden /> Line</button>
-          <button type="button" className={tool === "arrow" ? "on" : ""} onClick={() => setTool("arrow")}>Arrow</button>
-          <button type="button" onClick={() => setShowSig(true)}>Signature</button>
-          <button type="button" onClick={() => imageInput.current?.click()} title="Insert image"><ImagePlus size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "highlight" ? "on" : ""} onClick={() => chooseTool("highlight")} title="Highlight"><Highlighter size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "underline" ? "on" : ""} onClick={() => chooseTool("underline")} title="Underline"><Underline size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "strikeout" ? "on" : ""} onClick={() => chooseTool("strikeout")} title="Strikethrough"><Strikethrough size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "note" ? "on" : ""} disabled={signed} onClick={() => setTool("note")} title={lock("Sticky note")}><StickyNote size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "textbox" ? "on" : ""} disabled={signed} onClick={() => setTool("textbox")} title={lock("Text box")}><Type size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "whiteout" ? "on" : ""} disabled={signed} onClick={() => setTool("whiteout")} title={lock("Cover with white box: hides text on screen and in print, but does not remove the text underneath; it can still be selected or extracted from the file")} aria-label="Cover with white box. The text underneath is not removed."><Eraser size="1em" aria-hidden /> Cover with white box</button>
+          <button type="button" className={tool === "ink" ? "on" : ""} disabled={signed} onClick={() => setTool("ink")} title={lock("Freehand draw")}><PenTool size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "rect" ? "on" : ""} disabled={signed} onClick={() => setTool("rect")} title={lock("Rectangle")}><Square size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "line" ? "on" : ""} disabled={signed} onClick={() => setTool("line")} title={lock("Line")}><Slash size="1em" aria-hidden /> Line</button>
+          <button type="button" className={tool === "arrow" ? "on" : ""} disabled={signed} onClick={() => setTool("arrow")} title={signed ? SIGNED_REASON : undefined}>Arrow</button>
+          <button type="button" disabled={signed} onClick={() => setShowSig(true)} title={signed ? SIGNED_REASON : undefined}>Signature</button>
+          <button type="button" disabled={signed} onClick={() => imageInput.current?.click()} title={lock("Insert image")}><ImagePlus size="1em" aria-hidden /></button>
           <input ref={imageInput} type="file" accept="image/png,image/jpeg" hidden
             onChange={(ev) => { const f = ev.target.files?.[0]; ev.target.value = ""; if (f) void handleInsertImage(f); }} />
           <span className="canvas-sep" aria-hidden />
@@ -1442,14 +1511,22 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           <span className="canvas-sep" aria-hidden />
           {activeSpec && (
             <>
-              <button type="button" onClick={() => rotatePdfPage(key, activeSpec.id, 270)} title="Rotate page left"><RotateCcw size="1em" aria-hidden /></button>
-              <button type="button" onClick={() => rotatePdfPage(key, activeSpec.id, 90)} title="Rotate page right"><RotateCw size="1em" aria-hidden /></button>
+              <button type="button" disabled={signed} onClick={() => rotatePdfPage(key, activeSpec.id, 270)} title={lock("Rotate page left")}><RotateCcw size="1em" aria-hidden /></button>
+              <button type="button" disabled={signed} onClick={() => rotatePdfPage(key, activeSpec.id, 90)} title={lock("Rotate page right")}><RotateCw size="1em" aria-hidden /></button>
             </>
           )}
-          <button type="button" onClick={() => insertBlankPdfPage(key, activePage)} title="Insert blank page"><FilePlus size="1em" aria-hidden /> +Page</button>
-          <button type="button" onClick={() => void handleMergePdf()} title="Merge another PDF"><Files size="1em" aria-hidden /> Merge PDF…</button>
+          <button type="button" disabled={signed} onClick={() => insertBlankPdfPage(key, activePage)} title={lock("Insert blank page")}><FilePlus size="1em" aria-hidden /> +Page</button>
+          <button type="button" disabled={signed} onClick={() => void handleMergePdf()} title={lock("Merge another PDF")}><Files size="1em" aria-hidden /> Merge PDF…</button>
           <button type="button" onClick={() => void handleExtractPages()} title="Extract selected/current pages to a new PDF">Extract…</button>
         </div>
+      )}
+      {editing && markups.length > 0 && (
+        <details className="pdf-unsaved small" open>
+          <summary>{markups.length} unsaved markup {markups.length === 1 ? "annotation" : "annotations"}</summary>
+          <ul aria-label="Unsaved markup">
+            {markups.map((m) => <li key={m.id}>{markupLabel(m, pages.findIndex((p) => p.id === m.pageId) + 1)}</li>)}
+          </ul>
+        </details>
       )}
 
       <div className="pdf-body">
@@ -1485,9 +1562,9 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
                     </button>
                     {editing && (
                       <div className="pdf-thumb-ops">
-                        <button type="button" disabled={idx === 0} onClick={() => reorderPdfPages(key, idx, idx - 1)} title="Move up"><ArrowUp size="0.85em" aria-hidden /></button>
-                        <button type="button" disabled={idx === pages.length - 1} onClick={() => reorderPdfPages(key, idx, idx + 1)} title="Move down"><ArrowDown size="0.85em" aria-hidden /></button>
-                        <button type="button" disabled={pages.length <= 1} onClick={() => deletePdfPage(key, p.id)} title="Delete page"><Trash2 size="0.85em" aria-hidden /></button>
+                        <button type="button" disabled={signed || idx === 0} onClick={() => reorderPdfPages(key, idx, idx - 1)} title={lock("Move up")}><ArrowUp size="0.85em" aria-hidden /></button>
+                        <button type="button" disabled={signed || idx === pages.length - 1} onClick={() => reorderPdfPages(key, idx, idx + 1)} title={lock("Move down")}><ArrowDown size="0.85em" aria-hidden /></button>
+                        <button type="button" disabled={signed || pages.length <= 1} onClick={() => deletePdfPage(key, p.id)} title={lock("Delete page")}><Trash2 size="0.85em" aria-hidden /></button>
                       </div>
                     )}
                   </div>
@@ -1497,7 +1574,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           </aside>
         )}
 
-        <div className="pdf-pages-scroll" ref={scrollRef}>
+        <div className="pdf-pages-scroll" ref={scrollRef} onMouseUp={() => { if (isMarkupTool(tool)) applySelection(tool); }}>
           {!baseDoc && !loadError ? (
             <div className="center muted">Loading PDF pages…</div>
           ) : (
@@ -1520,6 +1597,9 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
                 formValues={session.edits.formValues}
                 matchedSpans={matchMaps.allByPage.get(spec.id) ?? emptySet}
                 activeMatchSpans={matchMaps.activeByPage.get(spec.id) ?? emptySet}
+                markups={markups.filter((m) => m.pageId === spec.id)}
+                formsLocked={signed}
+                registerMarkupSource={registerMarkupSource}
                 onSelectAnn={setSelectedAnn}
                 onPageSize={recordPageSize}
                 onAddAnn={(ann) => addPdfAnnotation(key, ann)}

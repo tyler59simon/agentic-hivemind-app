@@ -1,10 +1,10 @@
 # PDF-1: real PDF annotations
 
-Status: Stage A built (2026-12-02). Stages B to D planned.
+Status: Stages A and B built (2026-12-02). Stages C and D planned.
 
 The user set the priority on 2026-12-02: Obsidian parity plus a Markdown and PDF suite, with a notes-centred PDF workflow. PDF-1 makes the PDF tab write standard ISO 32000 annotations that other readers show and edit, and read the ones other apps wrote. References: Acrobat (what users expect from highlight, comment and link behaviour) and Obsidian PDF++ (annotations that live in the notes workflow).
 
-The spike "Spike DOCOS-S1 verdict" (2026-11-25 note, see `docs/notes-studio/spikes/`) proved the write path: with `lopdf 0.34.0` an incremental append kept every original byte and added a 587-byte revision with a `/Highlight`, `/QuadPoints`, an `/AP` appearance stream and a `/Prev` xref, and PDFium reloaded it with 1 annotation. `lopdf` is not yet in `src-tauri/Cargo.toml`.
+The spike "Spike DOCOS-S1 verdict" (2026-11-25 note, see `docs/notes-studio/spikes/`) proved the write path: with `lopdf 0.34.0` an incremental append kept every original byte and added a 587-byte revision with a `/Highlight`, `/QuadPoints`, an `/AP` appearance stream and a `/Prev` xref, and PDFium reloaded it with 1 annotation. `lopdf 0.34` is in `src-tauri/Cargo.toml` since Stage B.
 
 ## Audit of the PDF tab (before Stage A)
 
@@ -111,7 +111,7 @@ A Rust command `pdf_annotate` in `src-tauri/src/pdf_annots.rs`, using `lopdf` to
 
 pdf-lib stays for the flattening edits on unsigned files. A session that has both kinds of change saves in this order: flattening edits first (full rewrite through the old path), then the annotation append on those bytes. This keeps one rule: annotations are always the last revision.
 
-Edit and delete (Stage C) of an annotation already in the file is also an append: a changed object is written again with the same object number and a higher generation entry in the new xref, and a deleted annotation is removed from the page's `/Annots` array in the appended page object. The old object stays in the file as an earlier revision, as Acrobat's own incremental saves leave it.
+Edit and delete (Stage C) of an annotation already in the file is also an append: a changed object is written again with the same object number and generation in the new xref (a generation only rises when an object is freed, and the Stage B writer already rewrites objects this way), and a deleted annotation is removed from the page's `/Annots` array in the appended page object. The old object stays in the file as an earlier revision, as Acrobat's own incremental saves leave it.
 
 ## Stages
 
@@ -136,11 +136,55 @@ The requested split (A text layer and read-only existing annotations, B writer p
 - Review fixes: the layers use `--total-scale-factor` = drawn scale times the page's `/UserUnit` (the factor pdf.js draws the canvas at); a `/Text` note with no appearance stream gets a read-only icon with the note text as its title (popup in Stage D); the page's annotations are requested once per page object (`annotationsOf`) and the text layer does not wait for them.
 - Not done and left for Stage B: the `endOfContent` element and `selecting` class from pdf.js's `TextLayerBuilder`, which keep a drag-selection from jumping across empty space; Stage B needs a stable selection anyway.
 
+## Stage B: what was built
+
+Writer (`src-tauri/src/pdf_annots.rs`, command `pdf_annotate`):
+
+- Dependency: `lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }` (no rayon, no chrono feature). It is used only to parse the original. `IncrementalDocument::save_to` was not used: it writes a second `%PDF` header, sets no `/Prev`, and always writes the xref style of the original with 32-bit offsets and no subsections for a classic table. The appended objects, the xref section and the trailer are serialised by a small writer in the same file.
+- Result is `original bytes + "\n" if the file did not end in one + revision`. Every original byte is unchanged. Each annotation is two objects: the annotation dictionary and its `/AP` `/N` form XObject. The page's `/Annots` is extended by writing a new version of the array object (same object number and generation) when it is indirect, or a new version of the page object when it is inline or absent. New object numbers start at the larger of `/Size` and `max_id + 1`.
+- Annotation keys: `/Type /Annot`, `/Subtype`, `/Rect` (bounding box of the quads, padded by 1 pt for lines), `/QuadPoints`, `/C`, `/CA`, `/T`, `/Contents`, `/M` (`D:YYYYMMDDHHMMSSZ`), `/NM` (the id from the viewer, else a UUID), `/F 4`, `/P`, `/AP`. Non-ASCII text is UTF-16BE with a byte order mark.
+- Appearance: Highlight fills each quad with `/BM /Multiply` in an ExtGState with `/CA` and `/ca` set to the opacity; Underline strokes the bottom edge (bottom-left to bottom-right) and StrikeOut the line through the middle of the left and right edges, 1 pt wide. They draw correctly in a reader that ignores QuadPoints.
+- Xref style follows the original: a classic `xref` table with one subsection per run of object numbers and a `trailer`, or an xref stream (`/W [1 4 2]`, `/Index`, no filter) as the next object number. Both carry `/Prev` (the last `startxref` of the original, found by scanning the bytes), `/Size`, `/Root`, `/Info`, and `/ID` with the first element unchanged and a new second element.
+- Refusals: an encrypted file (`/Encrypt` in the trailer) returns "This PDF is encrypted, so annotations cannot be added to it"; a file `lopdf` cannot parse, an unknown page, an invalid colour or QuadPoints, and a subtype other than the three return an error. Nothing is written in any of these cases.
+- The command reads the file, returns `Stale` when its SHA-256 differs from the stamp, builds the append, and saves through `studio::save_bytes_kept` (History snapshots, stale check under the lock, atomic replace). Cost: the whole file is read and written once, so the 64 MB limit of the other paths applies.
+
+Signed files:
+
+- `pdf_meta` has `signed: bool`: a byte scan for `/ByteRange [n n n n]` (`pdf_annots::is_signed`). Signature dictionaries cannot be in object streams, so the scan does not parse the file. A false positive needs that text in a stream; a signature made with an unusual byte range layout is still found because only the four integers are matched.
+- `pdf_save` refuses, before writing, when the file on disk is signed and the new bytes do not start with the current bytes: "This PDF has a digital signature. Changing pages or adding flattened content would invalidate it. Annotations can still be added."
+- In the UI (`session.signed`) these are disabled with that sentence as their tooltip: sticky note, text box, cover with white box, freehand, rectangle, line, arrow, signature, insert image, rotate, insert blank page, merge, move and delete page, form fields, and "Save and flatten form fields". Sticky note, text box and freehand are included because they still flatten until Stage C. Highlight, underline and strikethrough stay enabled. `savePdfSession` also refuses a rewrite for a signed file (the same sentence, no write). A banner in the tab says so.
+
+Viewer (`PdfViewer.tsx`, `markup.ts`, `store.ts`):
+
+- Choice made: as in Acrobat, with a markup tool active, releasing the mouse on a text selection creates the annotation and the tool stays active. Choosing a markup tool while text is already selected also applies it to that selection at once. Dragging a box with these tools is gone (the text layer takes the pointer for them), and the old flattening kinds `highlight`, `underline`, `strikeout` remain in the model but nothing creates them.
+- Selection to QuadPoints: each text node of the text layer is clipped to the selection range, its client rectangles are merged per line (same line when they overlap by more than half of the smaller height and the gap is at most one line height; boxes under 0.5 px wide are dropped), and each line becomes one quad. The four corners are the box as seen on screen (top-left, top-right, bottom-left, bottom-right), each taken relative to the page card, divided by the card's zoom-transition stretch, and mapped by `viewport.convertToPdfPoint`, which already holds zoom, `/UserUnit`, page rotation and the crop box offset. On a rotated page the "bottom" of the quad is therefore the bottom of the text as seen.
+- Colour and opacity: the toolbar colour. A pastel highlight is written at opacity 1 (it multiplies with the text), a dark one at 0.4; underline and strikeout at 1, and the default pale yellow becomes red for them. `/T` (author) is not written, because the app has no user name setting.
+- Pending markup is `PdfEdits.markups` (so undo and redo, the dirty state and the move of a session to another window work), drawn as SVG polygons or lines over the page, and listed under the edit bar as "N unsaved markup annotations" with kind, page and the selected text.
+- Save (`savePdfSession`): when the edits need a full rewrite (flattened tools, form values, a changed page list), `pdf_save` runs first, then `pdf_annotate` on the stamp it returned, so an annotation is always the last revision. With markup only there is one `pdf_annotate` call and no rewrite. Afterwards the file is opened again, so the annotation comes from its own appearance stream in the pdf.js canvas and the overlay is gone. If edits were made while the save ran, the markups already appended are remembered (`savedMarkups`) and not appended twice.
+
+Not done:
+
+- `/Author` from a setting, a popup or comment text for a markup, selecting or deleting a saved annotation (Stage C).
+- "Save a copy as..." writes the flattened edits only; pending markup is not in the copy.
+- A rotated or slanted text run gets an axis-aligned quad (the selection's client rectangle), not a quad along the baseline.
+- Keyboard-only selections (Shift+arrows) do not create markup; the mouse release does.
+- The `endOfContent` element and `selecting` class of `TextLayerBuilder` (a drag-selection can jump across empty space) are still not added.
+- Hybrid-reference files (xref table plus `/XRefStm`) get a classic section; no such file was tested.
+
 ## Tests
 
 - `src/features/pdf/pageLayers.test.ts`: a PDF generated with pdf-lib with a `/Highlight` (with an `/AP` stream) and a `/Link` is read by the real pdf.js; the layer takes only the link. `src/features/pdf/annotatedPdf.testutil.ts` builds the file.
 - `src/features/pdf/PdfViewer.layers.test.tsx`: the text layer is built per page, scaled by `--total-scale-factor` with the zoom and not rebuilt by it; the pointer is taken with no tool active and given up while a drawing tool is active and taken back by Select; search hits land on the right element; `annotationMode` is `ENABLE`; the annotation layer gets the link and not the highlight; links are inert.
 - Existing PDF tests (`PdfViewer.render.test.tsx`, `PdfViewer.zoom.test.tsx`, `pdfWriter.test.ts`, `PdfTab.test.tsx`, `PdfDialog.test.tsx`) keep passing.
+
+Stage B tests:
+
+- Rust (`src-tauri/src/pdf_annots.rs`): a Highlight appended to a classic xref file and to an xref stream file, then reparsed with `lopdf` (original bytes are a prefix, the page has the annotation with its QuadPoints, `/NM`, `/F 4`, `/AP`, `/Prev` is the original's `startxref`, the first `/ID` element is unchanged); a second append that chains `/Prev`; an indirect and an inline `/Annots`; underline and strikeout line heights; a signed fixture keeps its bytes and stays signed; an encrypted fixture is refused; bad input writes nothing; `committed_fixtures_match_the_writer` compares the output with `src/features/pdf/fixtures/highlight-classic.pdf` and `highlight-xrefstream.pdf` (rewrite them with `HM_WRITE_PDF_FIXTURES=1 cargo test pdf_annots`). `src-tauri/src/pdf.rs`: a rewrite of a signed file is refused and an append is not.
+- `src/features/pdf/savedAnnotations.test.ts`: the committed fixtures are read by the real pdf.js `getAnnotations()`: the Highlight with its QuadPoints, rectangle, colour, contents, author and appearance.
+- `src/features/pdf/markup.test.ts`: the selection to QuadPoints rule at zoom 1 and 2, rotation 0 and 90, with a crop box offset, a `/UserUnit` and a card stretch, through a real pdf.js viewport; line merging.
+- `src/features/pdf/PdfViewer.layers.test.tsx`: markup from a selection, the pending overlay, the unsaved list and undo; save order (`pdf_save` then `pdf_annotate` on the returned stamp); markup alone calls only `pdf_annotate` and the file is opened again; a signed file disables the rewrite tools with the reason and refuses to save a rewrite.
+
+The external reader check: LibreOffice (`soffice.com --headless --convert-to png`) opened both fixtures and drew the page with the highlight. No `qpdf` is installed here.
 
 jsdom lays nothing out and the pdf.js layers are replaced by fakes in the viewer test, so these checks need the running app: alignment of the selection with the glyphs at 50%, 100%, 200% and at rotations 90, 180 and 270; copy of a selected line; an Acrobat-made highlight, note and ink drawing on a real file; the search highlight position; a drawing tool not selecting text while it draws.
 
@@ -149,3 +193,5 @@ jsdom lays nothing out and the pdf.js layers are replaced by fakes in the viewer
 - `lopdf` and files with broken xref tables or cross-reference streams: Stage B must fall back to refusing the annotation write with a clear message, never to a rewrite.
 - Encrypted PDFs: the append needs the encryption dictionary and the same key to encrypt new streams. Stage B refuses encrypted files for annotation writes, as the flattening path does today.
 - Rotated pages with a non-zero `/Rotate` and a crop box: the quad points must be converted through the viewport (`convertToPdfPoint`), as the existing tools do.
+
+Stage B needs the running app for: selecting real text in a text PDF and checking that the pending overlay sits on the glyphs at 50%, 100% and 200% and at rotations 90, 180 and 270; a highlight saved to a real file opening in Acrobat or Edge with the highlight in the Comments list; saving into a signed file (Acrobat still shows the signature valid for the signed revision); the file reload after Save keeping the scroll position.

@@ -71,7 +71,7 @@ const withImage = { pages, annotations: [image], formValues: { name: "x" } };
 
 /** A PDF session with unsaved edits: bytes, a merged source, an image annotation repeated in the undo history. */
 const dirtyPdf = (over: Partial<import("../features/pdf/store").PdfSession> = {}): import("../features/pdf/store").PdfSession => ({
-  status: "dirty", saving: false, rev: 4, baseBytes: bytesOf(5000, 1), mergedSources: [bytesOf(300, 2), bytesOf(40, 3)], stamp, readOnly: null, encrypted: false, tooLarge: false,
+  status: "dirty", saving: false, rev: 4, baseBytes: bytesOf(5000, 1), mergedSources: [bytesOf(300, 2), bytesOf(40, 3)], stamp, readOnly: null, encrypted: false, tooLarge: false, signed: false, basePages: 1, savedMarkups: [],
   formFields: [], edits: withImage, past: [empty, withImage, { ...withImage, formValues: { name: "y" } }], future: [{ ...withImage, annotations: [] }], version: 3, error: null, ...over,
 });
 const putPdf = (s: import("../features/pdf/store").PdfSession) => pdf.usePdfStore.setState({ sessions: { [PKEY]: s }, refs: { [PKEY]: SCAN } });

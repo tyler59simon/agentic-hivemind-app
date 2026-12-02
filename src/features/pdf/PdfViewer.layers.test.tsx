@@ -17,6 +17,8 @@ let docEpoch = 0;
 let userUnit = 1;
 let annotationCalls = 0;
 let annotationsHang = false;
+let signedFile = false;
+const invokeLog: { cmd: string; args: unknown[] }[] = [];
 const renderArgs: { annotationMode?: number }[] = [];
 const textLayers: { container: HTMLElement; rotation: number; text: unknown }[] = [];
 const annotationRenders: { annotations: { subtype: string }[]; linkService: unknown }[] = [];
@@ -77,10 +79,13 @@ vi.mock("../../lib/pdfjs", () => {
   };
 });
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (cmd: string) => {
+  invoke: vi.fn(async (cmd: string, ...rest: unknown[]) => {
+    invokeLog.push({ cmd, args: rest });
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\nb", title: "Notebook", added: "" }];
-      case "pdf_meta": return { sha256: "sha-pdf-1", size: pdfBytes.byteLength, mtimeMs: 1, readOnly: null, tooLarge: false };
+      case "pdf_meta": return { sha256: "sha-pdf-1", size: pdfBytes.byteLength, mtimeMs: 1, readOnly: null, tooLarge: false, signed: signedFile };
+      case "pdf_save": return { status: "saved", sha256: "sha-after-rewrite", size: 100, mtimeMs: 2 };
+      case "pdf_annotate": return { status: "saved", sha256: "sha-after-append", size: 200, mtimeMs: 3 };
       case "pdf_bytes": return pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength);
       default: return null;
     }
@@ -126,6 +131,8 @@ beforeEach(async () => {
   userUnit = 1;
   annotationCalls = 0;
   annotationsHang = false;
+  signedFile = false;
+  invokeLog.length = 0;
   renderArgs.length = 0;
   textLayers.length = 0;
   annotationRenders.length = 0;
@@ -163,11 +170,11 @@ describe("the text layer", () => {
     expect(layers()[0].style.pointerEvents).toBe("auto");
   });
 
-  it("gives the pointer up while a drawing tool is active, and takes it back with the Select tool", async () => {
+  it("gives the pointer up while a drawing tool is active, and takes it back with the Select tool; a markup tool needs the text, so it keeps it", async () => {
     await mount("edit");
     const tool = (title: string) => el.querySelector<HTMLButtonElement>(`.pdf-toolbar button[title="${title}"]`)!;
     await act(async () => tool("Highlight").click());
-    expect(layers().map((l) => l.style.pointerEvents)).toEqual(["none"]);
+    expect(layers().map((l) => l.style.pointerEvents)).toEqual(["auto"]);
     await act(async () => tool("Freehand draw").click());
     expect(layers()[0].style.pointerEvents).toBe("none");
     await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".pdf-toolbar button")].find((b) => b.textContent === "Select")!.click());
@@ -252,5 +259,108 @@ describe("the annotation request", () => {
     annotationsHang = true;
     await mount("preview");
     expect(layers()[0].textContent).toBe("Helloworld");
+  });
+});
+
+// PDF-1 Stage B: text markup made from the selection, shown as pending overlays, saved by `pdf_annotate` after any flattening save.
+describe("text markup", () => {
+  const rectOf = { left: 100, top: 100, right: 200, bottom: 120 };
+  const spanOf = (text: string) => [...layers()[0].querySelectorAll("span")].find((s) => s.textContent === text)!;
+  // jsdom lays nothing out: the selected text has one box at a known place, and the page card sits at the window's corner.
+  Range.prototype.getClientRects = function () { return [{ ...rectOf, width: 100, height: 20, x: 100, y: 100 }] as unknown as DOMRectList; };
+  const select = (text: string) => {
+    const range = document.createRange();
+    range.selectNodeContents(spanOf(text));
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  const button = (title: string) => el.querySelector<HTMLButtonElement>(`.pdf-toolbar button[title="${title}"]`)!;
+  const releaseMouse = () => act(async () => { el.querySelector(".pdf-pages-scroll")!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+  const calls = (cmd: string) => invokeLog.filter((c) => c.cmd === cmd);
+  // The drawn scale is 96/72 and the fake viewport maps view pixels to user space with a flipped y.
+  const QUAD = [100 / PX, PAGE_H - 100 / PX, 200 / PX, PAGE_H - 100 / PX, 100 / PX, PAGE_H - 120 / PX, 200 / PX, PAGE_H - 120 / PX].map((v) => Math.round(v * 1000) / 1000);
+
+  it("is made when text is selected with a markup tool active, drawn as a pending overlay, listed as unsaved, and undone before saving", async () => {
+    await mount("edit");
+    await act(async () => button("Highlight").click());
+    select("Hello");
+    await releaseMouse();
+    expect(el.querySelectorAll(".pdf-markup-pending")).toHaveLength(1);
+    expect(el.querySelector('ul[aria-label="Unsaved markup"]')!.textContent).toBe('Highlight, page 1: "Hello"');
+    expect(usePdfStore.getState().sessions[Object.keys(usePdfStore.getState().sessions)[0]].status).toBe("dirty");
+    expect(window.getSelection()!.isCollapsed).toBe(true);
+    await act(async () => el.querySelector<HTMLButtonElement>('.pdf-edit-bar button[title^="Undo"]')!.click());
+    expect(el.querySelector(".pdf-markup-pending")).toBeNull();
+    expect(el.querySelector('ul[aria-label="Unsaved markup"]')).toBeNull();
+  });
+
+  it("is made at once when a markup tool is chosen while text is already selected", async () => {
+    await mount("edit");
+    select("world");
+    await act(async () => button("Strikethrough").click());
+    expect(el.querySelector('ul[aria-label="Unsaved markup"]')!.textContent).toBe('Strikethrough, page 1: "world"');
+  });
+
+  it("is saved by pdf_annotate alone (no rewrite) with the quad in user space, and the page reloads from the file", async () => {
+    await mount("edit");
+    await act(async () => button("Highlight").click());
+    select("Hello");
+    await releaseMouse();
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.title === "Save PDF (Ctrl+S)")!.click());
+    await until(() => calls("pdf_annotate").length === 1);
+    expect(calls("pdf_save")).toHaveLength(0);
+    const [, args] = [calls("pdf_annotate")[0].cmd, calls("pdf_annotate")[0].args[0] as Record<string, unknown>];
+    expect(args.pre).toMatchObject({ sha256: "sha-pdf-1" });
+    expect(args.annotations).toEqual([expect.objectContaining({ page: 0, subtype: "Highlight", quadPoints: QUAD, color: "#fef08a", opacity: 1, id: expect.any(String) })]);
+    // The file is opened again (a second pdf_meta) so the highlight comes from its own appearance stream, and the overlay goes.
+    await until(() => calls("pdf_meta").length === 2);
+    await until(() => !el.querySelector(".pdf-markup-pending"));
+    expect(el.querySelector('ul[aria-label="Unsaved markup"]')).toBeNull();
+  });
+
+  it("is appended after a flattening save, on the stamp that save returned", async () => {
+    await mount("edit");
+    const key = Object.keys(usePdfStore.getState().sessions)[0];
+    const { addPdfAnnotation } = await import("./store");
+    act(() => addPdfAnnotation(key, { id: "n1", pageId: "base-0", kind: "note", x: 10, y: 10, text: "Note", color: "#fef08a" }));
+    await act(async () => button("Underline").click());
+    select("Hello");
+    await releaseMouse();
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.title === "Save PDF (Ctrl+S)")!.click());
+    await until(() => calls("pdf_annotate").length === 1);
+    const order = invokeLog.map((c) => c.cmd).filter((c) => c === "pdf_save" || c === "pdf_annotate");
+    expect(order).toEqual(["pdf_save", "pdf_annotate"]);
+    expect((calls("pdf_annotate")[0].args[0] as { pre: unknown }).pre).toEqual({ sha256: "sha-after-rewrite", size: 100, mtimeMs: 2 });
+    // Underline defaults away from the pale highlighter colour.
+    expect((calls("pdf_annotate")[0].args[0] as { annotations: { color: string }[] }).annotations[0].color).toBe("#dc2626");
+  });
+});
+
+describe("a PDF with a digital signature", () => {
+  const button = (title: string) => el.querySelector<HTMLButtonElement>(`.pdf-toolbar button[title="${title}"]`)!;
+  const REASON = "This PDF has a digital signature. Changing pages or adding flattened content would invalidate it. Annotations can still be added.";
+
+  it("keeps the markup tools and disables the tools that need a full rewrite, each with the reason", async () => {
+    signedFile = true;
+    await mount("edit");
+    for (const t of ["Highlight", "Underline", "Strikethrough"]) expect(button(t).disabled).toBe(false);
+    const locked = [...el.querySelectorAll<HTMLButtonElement>(".pdf-edit-bar button")].filter((b) => b.disabled && b.title !== "Undo (Ctrl+Z)" && b.title !== "Redo (Ctrl+Y)");
+    // note, text box, cover, freehand, rectangle, line, arrow, signature, image, rotate left and right, +page, merge
+    expect(locked).toHaveLength(13);
+    for (const b of locked) expect(b.title).toContain(REASON);
+    expect([...el.querySelectorAll<HTMLButtonElement>(".pdf-edit-bar button")].find((b) => b.textContent?.startsWith("Extract"))!.disabled).toBe(false);
+    expect(el.textContent).toContain("This PDF has a digital signature.");
+  });
+
+  it("refuses to save an edit that needs a rewrite, writing nothing", async () => {
+    signedFile = true;
+    await mount("edit");
+    const key = Object.keys(usePdfStore.getState().sessions)[0];
+    const { addPdfAnnotation, savePdfSession } = await import("./store");
+    act(() => addPdfAnnotation(key, { id: "n1", pageId: "base-0", kind: "note", x: 10, y: 10, text: "Note", color: "#fef08a" }));
+    expect(await savePdfSession(key)).toBe(false);
+    expect(invokeLog.filter((c) => c.cmd === "pdf_save" || c.cmd === "pdf_annotate")).toHaveLength(0);
+    expect(usePdfStore.getState().sessions[key].error).toBe(REASON);
   });
 });

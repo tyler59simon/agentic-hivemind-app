@@ -18,6 +18,8 @@ pub struct PdfMeta {
     pub stamp: Stamp,
     pub read_only: Option<String>,
     pub too_large: bool,
+    /// The file has a digital signature (`/ByteRange`): only an incremental append may change it.
+    pub signed: bool,
 }
 
 fn header_decoded(req: &Request<'_>, name: &str) -> Result<String, String> {
@@ -78,11 +80,13 @@ pub async fn pdf_meta(state: State<'_, AppState>, notebook: String, path: String
                 stamp: Stamp { sha256: String::new(), size: meta.len(), mtime_ms },
                 read_only: Some("This PDF is larger than 64 MB, so editing is disabled".into()),
                 too_large: true,
+                signed: false,
             });
         }
-        let (_, stamp, ro_attr) = files::read_bytes(&full)?;
+        let (bytes, stamp, ro_attr) = files::read_bytes(&full)?;
         let read_only = locked.or_else(|| ro_attr.then(|| "This file is read-only on disk".into()));
-        Ok(PdfMeta { stamp, read_only, too_large: false })
+        let signed = crate::pdf_annots::is_signed(&bytes);
+        Ok(PdfMeta { stamp, read_only, too_large: false, signed })
     })
     .await
 }
@@ -135,7 +139,20 @@ pub async fn pdf_save(state: State<'_, AppState>, req: Request<'_>) -> Result<Sa
         return Err(why);
     }
     let history = state.history_dir.clone();
-    blocking(move || studio::save_bytes_kept(&history, &full, &bytes, &pre, &source)).await
+    blocking(move || {
+        refuse_rewrite_of_signed(&full, &bytes)?;
+        studio::save_bytes_kept(&history, &full, &bytes, &pre, &source)
+    })
+    .await
+}
+
+/// A full rewrite of a signed PDF breaks the signature's byte range: only bytes that start with the current file (an append) pass.
+fn refuse_rewrite_of_signed(full: &std::path::Path, new_bytes: &[u8]) -> Result<(), String> {
+    let Ok((current, _, _)) = files::read_bytes(full) else { return Ok(()) };
+    if crate::pdf_annots::is_signed(&current) && !new_bytes.starts_with(&current) {
+        return Err("This PDF has a digital signature. Changing pages or adding flattened content would invalidate it. Annotations can still be added.".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -223,6 +240,31 @@ mod tests {
         assert!(err.contains("16 MB"));
         assert_eq!(std::fs::metadata(&big).unwrap().len(), big_bytes.len() as u64);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_rewrite_of_a_signed_pdf_is_refused_but_an_append_is_not() {
+        let dir = scratch();
+        let file = dir.join("signed.pdf");
+        let signed = b"%PDF-1.4
+1 0 obj<< /Type /Sig /ByteRange [0 10 20 30] >>endobj
+%%EOF
+";
+        std::fs::write(&file, signed).unwrap();
+        let err = refuse_rewrite_of_signed(&file, b"%PDF-1.4
+rewritten
+").unwrap_err();
+        assert!(err.contains("digital signature"));
+        let mut appended = signed.to_vec();
+        appended.extend(b"2 0 obj<<>>endobj
+");
+        assert!(refuse_rewrite_of_signed(&file, &appended).is_ok());
+        let plain = dir.join("plain.pdf");
+        std::fs::write(&plain, b"%PDF-1.4
+%%EOF
+").unwrap();
+        assert!(refuse_rewrite_of_signed(&plain, b"anything").is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -45,6 +45,8 @@ regex = "1"
 ignore = "0.4"
 quick-xml = "0.42"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# PDF-1: parses the original PDF for the incremental annotation writer (src/pdf_annots.rs); parsing only, no rayon or chrono.
+lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "=0.8.1"

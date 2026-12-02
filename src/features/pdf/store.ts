@@ -3,10 +3,10 @@
 // move retargeting, tab-close eviction, and atomic SHA-256 save.
 import { create } from "zustand";
 import { docKey, movedPath, type FileRef } from "../../documents/keys";
-import { pdfBytes, pdfMeta, restorePdfVersion, savePdfBytes } from "../../lib/pdf";
+import { pdfAnnotate, pdfBytes, pdfMeta, restorePdfVersion, savePdfBytes, type NewPdfAnnotation } from "../../lib/pdf";
 import type { Stamp } from "../../lib/notebooks";
 import { useWorkspace } from "../../workspace/store";
-import type { PdfAnnotation, PdfEdits, PdfFormFieldInfo, PdfPageSpec } from "./pdfWriter";
+import type { PdfAnnotation, PdfEdits, PdfFormFieldInfo, PdfMarkup, PdfPageSpec } from "./pdfWriter";
 
 export type PdfStatus = "loading" | "clean" | "dirty" | "saving" | "stale" | "readOnly" | "error";
 
@@ -20,6 +20,12 @@ export interface PdfSession {
   readOnly: string | null;
   encrypted: boolean;
   tooLarge: boolean;
+  /** The file has a digital signature: edits that need a full rewrite are refused, annotations are appended. */
+  signed: boolean;
+  /** Pages the file had when it was opened, to tell whether the page list was changed. */
+  basePages: number;
+  /** Markups already appended to the file by a save that edits overlapped; the next save does not append them again. */
+  savedMarkups: string[];
   formFields: PdfFormFieldInfo[];
   edits: PdfEdits;
   past: PdfEdits[];
@@ -28,7 +34,7 @@ export interface PdfSession {
   error: string | null;
 }
 
-const emptyEdits = (): PdfEdits => ({ pages: [], annotations: [], formValues: {} });
+const emptyEdits = (): PdfEdits => ({ pages: [], annotations: [], markups: [], formValues: {} });
 
 const initial: PdfSession = {
   status: "loading",
@@ -40,6 +46,9 @@ const initial: PdfSession = {
   readOnly: null,
   encrypted: false,
   tooLarge: false,
+  signed: false,
+  basePages: 0,
+  savedMarkups: [],
   formFields: [],
   edits: emptyEdits(),
   past: [],
@@ -125,6 +134,9 @@ export async function openPdf(ref: FileRef, force = false): Promise<void> {
         stamp: { sha256: meta.sha256, size: meta.size, mtimeMs: meta.mtimeMs },
         readOnly: "This PDF is larger than 64 MB, so it opens read-only via range streaming.",
         tooLarge: true,
+        signed: false,
+        basePages: 0,
+        savedMarkups: [],
         encrypted: false,
         formFields: [],
         edits: emptyEdits(),
@@ -152,9 +164,12 @@ export async function openPdf(ref: FileRef, force = false): Promise<void> {
       readOnly: ro,
       encrypted: info.encrypted,
       tooLarge: false,
+      signed: !!meta.signed,
+      basePages: info.pages.length,
+      savedMarkups: [],
       formFields: info.formFields,
       // `formValues` stays empty until the user explicitly modifies a field so untouched fields are never rewritten.
-      edits: { pages: info.pages, annotations: [], formValues: {} },
+      edits: { pages: info.pages, annotations: [], markups: [], formValues: {} },
       past: [],
       future: [],
       version: p.version + 1,
@@ -178,6 +193,11 @@ export function mutatePdf(key: string, fn: (edits: PdfEdits) => PdfEdits) {
 
 export function addPdfAnnotation(key: string, ann: PdfAnnotation) {
   mutatePdf(key, (e) => ({ ...e, annotations: [...e.annotations, ann] }));
+}
+
+/** A text markup made from a selection: it is saved as a real annotation, appended to the file. */
+export function addPdfMarkup(key: string, markup: PdfMarkup) {
+  mutatePdf(key, (e) => ({ ...e, markups: [...(e.markups ?? []), markup] }));
 }
 
 export function updatePdfAnnotation(key: string, id: string, patch: Partial<PdfAnnotation>) {
@@ -215,7 +235,7 @@ export function reorderPdfPages(key: string, fromIdx: number, toIdx: number) {
 export function deletePdfPage(key: string, pageId: string) {
   mutatePdf(key, (e) => {
     if (e.pages.length <= 1) return e;
-    return { ...e, pages: e.pages.filter((p) => p.id !== pageId), annotations: e.annotations.filter((a) => a.pageId !== pageId) };
+    return { ...e, pages: e.pages.filter((p) => p.id !== pageId), annotations: e.annotations.filter((a) => a.pageId !== pageId), markups: (e.markups ?? []).filter((m) => m.pageId !== pageId) };
   });
 }
 
@@ -273,6 +293,25 @@ export function redoPdf(key: string) {
   });
 }
 
+/** Do the edits need a full rewrite of the file (flattened tools, form values, page changes), as opposed to markup, which is appended? */
+export function needsRewrite(edits: PdfEdits, basePages: number): boolean {
+  const pagesKept = edits.pages.length === basePages && edits.pages.every((p, i) => p.source === "base" && p.sourcePageIndex === i && p.rotation === 0);
+  return edits.annotations.length > 0 || Object.keys(edits.formValues).length > 0 || !pagesKept;
+}
+
+export const SIGNED_REASON = "This PDF has a digital signature. Changing pages or adding flattened content would invalidate it. Annotations can still be added.";
+
+/** The markups as `pdf_annotate` takes them; the page index is the page's place in the saved file. */
+export function markupPayload(edits: PdfEdits, markups: PdfMarkup[]): NewPdfAnnotation[] {
+  const out: NewPdfAnnotation[] = [];
+  for (const m of markups) {
+    const page = edits.pages.findIndex((p) => p.id === m.pageId);
+    if (page < 0) continue;
+    out.push({ page, subtype: m.subtype, quadPoints: m.quads, color: m.color, opacity: m.opacity, created: m.created, id: m.id });
+  }
+  return out;
+}
+
 export async function savePdfSession(key: string, opts: { forceOverwrite?: boolean; flattenForm?: boolean } = {}): Promise<boolean> {
   const state = usePdfStore.getState();
   const s = state.sessions[key];
@@ -297,30 +336,45 @@ export async function savePdfSession(key: string, opts: { forceOverwrite?: boole
     const baseBytes = latest.baseBytes;
     const merged = latest.mergedSources;
     const edits: PdfEdits = opts.flattenForm ? { ...latest.edits, flattenForm: true } : latest.edits;
+    // Flattening edits save first, as a full rewrite; the markup is appended last, so an annotation is always the final revision.
+    const rewrite = !!opts.flattenForm || needsRewrite(edits, latest.basePages);
+    if (latest.signed && rewrite) {
+      setSession(key, (p) => ({ ...p, error: SIGNED_REASON }));
+      return false;
+    }
+    const markups = edits.markups ?? [];
+    const append = rewrite ? markups : markups.filter((m) => !latest.savedMarkups.includes(m.id));
     setSession(key, (p) => ({ ...p, saving: true, error: null }));
     try {
-      const { applyPdfEdits } = await import("./pdfWriter");
-      const outBytes = await applyPdfEdits(baseBytes, merged, edits);
-      const outcome = await savePdfBytes(ref.notebook, ref.path, outBytes, pre, "you");
+      let stamp = pre;
+      const failed = (outcome: { status: string }): boolean => {
+        if (outcome.status === "stale") setSession(key, (p) => ({ ...p, saving: false, status: "stale", stamp }));
+        else setSession(key, (p) => ({ ...p, saving: false, status: "dirty", stamp, error: "The PDF file was deleted or moved on disk." }));
+        return false;
+      };
+      if (rewrite || !append.length) {
+        const { applyPdfEdits } = await import("./pdfWriter");
+        const outBytes = await applyPdfEdits(baseBytes, merged, edits);
+        const outcome = await savePdfBytes(ref.notebook, ref.path, outBytes, pre, "you");
+        if (outcome.status !== "saved") return failed(outcome);
+        stamp = { sha256: outcome.sha256, size: outcome.size, mtimeMs: outcome.mtimeMs };
+      }
+      if (append.length) {
+        const outcome = await pdfAnnotate(ref.notebook, ref.path, stamp, markupPayload(edits, append), "you");
+        if (outcome.status !== "saved") return failed(outcome);
+        stamp = { sha256: outcome.sha256, size: outcome.size, mtimeMs: outcome.mtimeMs };
+      }
       const cur = usePdfStore.getState().sessions[key];
-      if (!cur) return outcome.status === "saved";
-      if (outcome.status === "saved") {
-        const savedStamp: Stamp = { sha256: outcome.sha256, size: outcome.size, mtimeMs: outcome.mtimeMs };
-        if (cur.rev !== saveRev) {
-          // User added further edits while the save was in flight: keep newer edits on top of the pre-save base,
-          // advance `stamp` to the saved disk stamp, and stay dirty so the next save writes everything cleanly.
-          setSession(key, (p) => ({ ...p, stamp: savedStamp, saving: false, status: "dirty", error: null }));
-          return true;
-        }
-        await openPdf(ref, true);
+      if (!cur) return true;
+      if (cur.rev !== saveRev) {
+        // User added further edits while the save was in flight: keep newer edits on top of the pre-save base,
+        // advance `stamp` to the saved disk stamp, and stay dirty so the next save writes everything cleanly.
+        const ids = append.map((m) => m.id);
+        setSession(key, (p) => ({ ...p, stamp, saving: false, status: "dirty", error: null, savedMarkups: rewrite ? ids : [...p.savedMarkups, ...ids] }));
         return true;
       }
-      if (outcome.status === "stale") {
-        setSession(key, (p) => ({ ...p, saving: false, status: "stale" }));
-        return false;
-      }
-      setSession(key, (p) => ({ ...p, saving: false, status: "dirty", error: "The PDF file was deleted or moved on disk." }));
-      return false;
+      await openPdf(ref, true);
+      return true;
     } catch (e) {
       setSession(key, (p) => ({ ...p, saving: false, status: "dirty", error: e instanceof Error ? e.message : String(e) }));
       return false;
@@ -403,8 +457,8 @@ export function exportPdfSession(key: string): PdfMoved | null {
   if (!s || !ref) return null;
   if (s.status === "loading" || s.saving) throw new Error(`${ref.path} is still ${s.saving ? "saving" : "opening"}.`);
   if (!isPdfDirty(s) || s.tooLarge || !s.baseBytes) return null;
-  const { status, rev, baseBytes, mergedSources, stamp, readOnly, encrypted, tooLarge, formFields, edits, past, future, error } = s;
-  return { ref, session: { status, rev, baseBytes, mergedSources, stamp, readOnly, encrypted, tooLarge, formFields, edits, past, future, error } };
+  const { status, rev, baseBytes, mergedSources, stamp, readOnly, encrypted, tooLarge, signed, basePages, savedMarkups, formFields, edits, past, future, error } = s;
+  return { ref, session: { status, rev, baseBytes, mergedSources, stamp, readOnly, encrypted, tooLarge, signed, basePages, savedMarkups, formFields, edits, past, future, error } };
 }
 
 /** Take a session another window exported, undo and redo included. The bytes are copied, so the envelope they came in can go.

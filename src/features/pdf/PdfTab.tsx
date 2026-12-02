@@ -118,7 +118,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
                 );
                 return (
                   <>
-                    {canEdit && session.formFields.length > 0 && item("Save and flatten form fields", () => void doSave({ flattenForm: true }))}
+                    {canEdit && !session.signed && session.formFields.length > 0 && item("Save and flatten form fields", () => void doSave({ flattenForm: true }))}
                     {session.baseBytes && item("Save a copy as…", () => {
                       void (async () => {
                         const bytes = dirty
@@ -141,6 +141,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
       />
 
       {session.readOnly && <div className="banner note-banner">Read-only: {session.readOnly}</div>}
+      {session.signed && <div className="banner note-banner">This PDF has a digital signature. Highlight, underline and strikethrough are added as annotations after it; page edits, flattened tools and form changes are disabled because they would invalidate it.</div>}
       {session.status === "stale" && (
         <div className="banner warn note-banner">
           This PDF changed on disk while you were editing.

@@ -41,9 +41,27 @@ export interface PdfFormFieldInfo {
   rect: PdfRect;
 }
 
+/** Text markup waiting to be saved as a real `/Highlight`, `/Underline` or `/StrikeOut` annotation (an incremental append in Rust, never
+ *  flattened into the page). `quads` are in the page's default user space, 8 numbers per quad: top-left, top-right, bottom-left,
+ *  bottom-right as the reader sees them. */
+export interface PdfMarkup {
+  id: string;
+  pageId: string;
+  subtype: "Highlight" | "Underline" | "StrikeOut";
+  quads: number[];
+  color: string;
+  opacity: number;
+  /** The selected text, for the list of unsaved changes; not written to the file. */
+  text: string;
+  /** ISO timestamp. */
+  created: string;
+}
+
 export interface PdfEdits {
   pages: PdfPageSpec[];
   annotations: PdfAnnotation[];
+  /** Absent in a session made before markup existed. */
+  markups?: PdfMarkup[];
   /** Only fields explicitly edited by the user (unchanged fields are never rewritten). */
   formValues: Record<string, string | boolean | string[]>;
   flattenForm?: boolean;
