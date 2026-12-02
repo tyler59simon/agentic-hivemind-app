@@ -94,6 +94,8 @@ export function stillDrawing(root: ParentNode): string | null {
   for (const code of root.querySelectorAll("pre > code.language-mermaid")) {
     if (!code.parentElement!.nextElementSibling?.classList.contains("muted")) return "a diagram";
   }
+  // A fenced block is plain text until its language has loaded.
+  if (root.querySelector('pre[data-highlight="pending"]')) return "code";
   // KaTeX draws TeX it cannot read as `.katex-error`, which Reading view shows too (Codex review of f38e4c3, P2).
   for (const math of root.querySelectorAll(".math-inline, .math-display")) {
     if (!math.querySelector(".katex, .katex-error")) return "math";

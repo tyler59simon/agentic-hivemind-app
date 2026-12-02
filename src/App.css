@@ -733,6 +733,9 @@ input[type="checkbox"] { accent-color: var(--success); }
 .markdown .callout-title { font-weight: 700; color: var(--callout); margin-bottom: .3rem; }
 .markdown details.callout > summary { cursor: pointer; }
 .markdown details.callout:not([open]) > summary { margin-bottom: 0; }
+.markdown details { margin: .5rem 0; }
+.markdown details > summary { cursor: pointer; }
+.markdown details[open] > summary { margin-bottom: .3rem; }
 .markdown mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1px; }
 .markdown .math-display { text-align: center; overflow-x: auto; margin: .8rem 0; }
 .markdown .page-embed { margin: .8rem 0; }

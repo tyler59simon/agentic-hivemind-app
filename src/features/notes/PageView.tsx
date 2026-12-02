@@ -3,6 +3,7 @@ import { createContext, isValidElement, useContext, useEffect, useMemo, useRef, 
 import Markdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { highlightCode, worthHighlighting, type CodePart } from "../editor/highlight";
 import { MathView } from "../../ui/Math";
 import { Mermaid, mermaidSource } from "../../ui/Mermaid";
 import { useWorkspace } from "../../workspace/store";
@@ -12,13 +13,14 @@ import { MATH_MARK, prepare, remarkCallouts, remarkEmbeds, remarkHighlights, WIK
 import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
 import { QueryBlock } from "./QueryView";
+import { remarkSafeHtml } from "./safeHtml";
 import { folderOf, isMarkdown } from "../../lib/notebooks";
 import { tickAnyLine } from "./tasks";
 import { scrollBehavior } from "../../lib/motion";
 import { webImageNote } from "../../lib/webImage";
 
 // Live draws only `~~x~~` as strikethrough, so Reading does too (remark-gfm would also take `~x~`).
-const PLUGINS: NonNullable<Options["remarkPlugins"]> = [[remarkGfm, { singleTilde: false }], remarkEmbeds, remarkWikilinks, remarkHighlights, remarkCallouts];
+const PLUGINS: NonNullable<Options["remarkPlugins"]> = [[remarkGfm, { singleTilde: false }], remarkEmbeds, remarkWikilinks, remarkHighlights, remarkCallouts, remarkSafeHtml];
 const keepUrl = (url: string) => (url.startsWith(WIKI_PREFIX) || url.startsWith(WIKI_PICTURE) ? url : defaultUrlTransform(url));
 
 /** Follow a `[[link]]`; `from` is the path of the page it is in when that is an embedded page, so it resolves from that
@@ -61,6 +63,31 @@ function Embed({ target, heading, blockId, read, watch, onLink, pictures, eager 
             : <PageView text={text} tabId={`embed-${target}`} onLink={(t, split) => onLink(t, split, page.path)}
               pictures={pictures && { ...pictures, folder: folderOf(page.path) }} nested eager={eager} />}
     </div>
+  );
+}
+
+/** A fenced code block. It is drawn plain at once; when its language is known and has loaded, the same text is drawn with
+ *  Live's token colours. `data-highlight="pending"` marks the wait, so an export does not copy it half done. */
+function Fence({ lang, source, className }: { lang?: string; source: string; className?: string }) {
+  const [parts, setParts] = useState<CodePart[] | null>(null);
+  const wanted = worthHighlighting(lang, source);
+  // `null` until the attempt ends, then the parts or `false` (nothing to highlight).
+  const [done, setDone] = useState<string | null>(null);
+  const key = `${lang}\n${source}`;
+  useEffect(() => {
+    if (!wanted) return;
+    let live = true;
+    highlightCode(lang!, source).then((p) => { if (live) { setParts(p); setDone(key); } }, () => { if (live) { setParts(null); setDone(key); } });
+    return () => { live = false; };
+  }, [lang, source, wanted, key]);
+  const pending = wanted && done !== key;
+  const shown = done === key ? parts : null;
+  return (
+    <pre data-highlight={pending ? "pending" : undefined}>
+      <code className={className}>
+        {shown ? shown.map((p, i) => (p.style ? <span key={i} style={p.style}>{p.text}</span> : p.text)) : source}
+      </code>
+    </pre>
   );
 }
 
@@ -176,7 +203,13 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
           return <QueryBlock source={String(children.props.children ?? "").replace(/\n$/, "")} />;
         }
         const diagram = mermaidSource(children);
-        return diagram === null ? <pre {...rest}>{children}</pre> : <Mermaid source={diagram} />;
+        if (diagram !== null) return <Mermaid source={diagram} />;
+        if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.startsWith("language-")
+          && (typeof children.props.children === "string" || children.props.children === undefined)) {
+          const { className, children: body } = children.props;
+          return <Fence lang={/^language-(\S+)/.exec(className)?.[1]} className={className} source={String(body ?? "").replace(/\n$/, "")} />;
+        }
+        return <pre {...rest}>{children}</pre>;
       },
       div: ({ node: _node, children, ...rest }) => {
         const props = rest as Record<string, unknown>;
@@ -189,6 +222,8 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
         }
         return <Embed target={target} heading={heading} blockId={blockId} read={embed} watch={watch} onLink={onLink} pictures={pictures} eager={eager} />;
       },
+      // A toggle (`<details>`, a foldable callout) is open in a copy drawn to print or export, so its text is not hidden.
+      details: ({ node: _node, open, children, ...rest }) => <details {...rest} open={open || eager || undefined}>{children}</details>,
       h1: heading("h1"), h2: heading("h2"), h3: heading("h3"), h4: heading("h4"), h5: heading("h5"), h6: heading("h6"),
     };
   }, [tabId, onLink, base, folder, files, embed, watch, nested, eager, hooks]);

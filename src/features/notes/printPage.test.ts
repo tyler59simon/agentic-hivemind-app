@@ -19,6 +19,11 @@ describe("stillDrawing", () => {
     expect(stillDrawing(box('<div class="mermaid-diagram"><svg></svg></div><span class="math-inline"><span class="katex"></span></span><p class="muted">No page is named X.</p>'))).toBeNull();
   });
 
+  it("waits for a fenced block whose language has not loaded", () => {
+    expect(stillDrawing(box('<pre data-highlight="pending"><code class="language-ts">let a</code></pre>'))).toBe("code");
+    expect(stillDrawing(box('<pre><code class="language-ts"><span>let</span> a</code></pre>'))).toBeNull();
+  });
+
   it("does not wait for TeX that KaTeX draws as an error (Codex review of f38e4c3, P2)", () => {
     expect(stillDrawing(box('<span class="math-inline"><span class="katex-error">x^</span></span>'))).toBeNull();
   });

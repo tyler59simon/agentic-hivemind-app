@@ -1,14 +1,14 @@
 import { autocompletion, type Completion, type CompletionContext } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
+import { bracketMatching, foldGutter, foldKeymap, syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { diff } from "@codemirror/merge";
 import { Annotation, Compartment, EditorState, Transaction, type Extension, type TransactionSpec } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLine, highlightTrailingWhitespace, highlightWhitespace, keymap, lineNumbers, placeholder } from "@codemirror/view";
-import { tags as t } from "@lezer/highlight";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { registerDropTarget } from "../notes/drops";
+import { editorHighlight } from "./highlight";
 import { livePreview } from "./livePreview";
 import { noSpellInCode } from "./noSpellInCode";
 import { documentIsDark, onDocumentLook } from "../../lib/paper";
@@ -24,27 +24,7 @@ import { describe, support } from "../power/language";
 import { PowerBar } from "../power/PowerBar";
 import { setEditor } from "../power/registry";
 
-export const editorHighlight = HighlightStyle.define([
-  { tag: t.heading1, fontSize: "1.55em", fontWeight: "700" },
-  { tag: t.heading2, fontSize: "1.3em", fontWeight: "700" },
-  { tag: t.heading3, fontSize: "1.15em", fontWeight: "700" },
-  { tag: [t.heading4, t.heading5, t.heading6], fontWeight: "700" },
-  { tag: t.strong, fontWeight: "700" },
-  { tag: t.emphasis, fontStyle: "italic" },
-  { tag: t.strikethrough, textDecoration: "line-through" },
-  { tag: t.monospace, fontFamily: "var(--font-mono)", fontSize: "0.92em" },
-  { tag: t.link, color: "var(--accent)" },
-  { tag: t.url, color: "var(--muted)" },
-  { tag: [t.processingInstruction, t.contentSeparator, t.quote], color: "var(--muted)" },
-  // Code inside a page's fences (NS-3A), colored as in the diff view. Without these the nested languages parse but
-  // draw nothing.
-  { tag: [t.keyword, t.modifier], color: "var(--accent)", fontWeight: "600" },
-  { tag: [t.string, t.regexp], color: "var(--syntax-string)" },
-  { tag: t.comment, color: "var(--muted)" },
-  { tag: [t.number, t.bool, t.null, t.atom], color: "var(--teal)" },
-  { tag: [t.typeName, t.className, t.namespace], color: "var(--syntax-type)" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName), t.propertyName, t.tagName, t.attributeName], color: "var(--syntax-fn)" },
-]);
+export { editorHighlight };
 
 const theme = EditorView.theme({
   "&": { backgroundColor: "transparent", color: "var(--fg)", height: "100%" },
