@@ -476,7 +476,7 @@ pub async fn file_reopen(state: State<'_, AppState>, notebook: String, path: Str
 }
 
 /// A save, and who asked for it: `source` is `you` for the user's own save, or what changed the page for the history
-/// (`links`, `restore`, `replace`, `ai`, `agent`; see `history::SOURCES`).
+/// (`links`, `tags`, `restore`, `replace`, `ai`, `agent`; see `history::SOURCES`).
 pub(crate) struct Change<'a> {
     pub(crate) text: &'a str,
     pub(crate) pre: &'a Stamp,
@@ -1571,7 +1571,7 @@ mod tests {
         // An external editor grows the page past what the history keeps.
         let big = format!("{}\n", "a".repeat(history::MAX_SNAPSHOT as usize));
         std::fs::write(root.join("Page.md"), &big).unwrap();
-        for source in ["restore", "links", "replace", "ai", "agent"] {
+        for source in ["restore", "links", "tags", "replace", "ai", "agent"] {
             let loaded = files::read(&root.join("Page.md")).unwrap();
             let refused = save_in(&root, &Protected::new(None), &hist, "Page.md", &Change { text: "small\n", pre: &loaded.stamp, format: &loaded.format, convert: false, source });
             assert!(refused.unwrap_err().contains("over 16 MB"), "{source}");

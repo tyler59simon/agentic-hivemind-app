@@ -20,7 +20,7 @@ export function timeline(snapshots: Snapshot[], commits: GitCommit[]): Row[] {
 }
 
 const SOURCES: Record<string, string> = {
-  you: "Saved by you", links: "Link update", restore: "Restored", replace: "Replace in files", ai: "AI action", agent: "Agent apply",
+  you: "Saved by you", links: "Link update", tags: "Tag rename", restore: "Restored", replace: "Replace in files", ai: "AI action", agent: "Agent apply",
   capture: "Quick capture", disk: "Found on disk", recovered: "Recovered",
 };
 

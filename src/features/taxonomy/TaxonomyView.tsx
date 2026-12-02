@@ -16,6 +16,7 @@ import { useNotesSearch } from "../search/store";
 import { buildTagTree } from "../tags/tagTree";
 import { NoteTypesSection } from "./NoteTypesSection";
 import { filterTree, PageTagTree } from "./PageTagTree";
+import { RenamePageTag } from "./RenamePageTag";
 import { facetsOf, formatTagCounts, parseTags, tagUsage, type TagUsage } from "./taxonomy";
 
 /** Rename a tag everywhere, or fold it into another existing tag (LM's `retag`, across every domain). */
@@ -204,8 +205,8 @@ export function TaxonomyView() {
         {shownTree.length > 0 && (
           <section className="facet">
             <h2>Page tags <span className="muted small">{pageTagCount}</span></h2>
-            <p className="muted small">The <code>#tags</code> of folder notebook pages, as a tree: a tag counts the pages that use it or a tag below it. Click one to search for it.</p>
-            <PageTagTree nodes={shownTree} filtering={!!needle} />
+            <p className="muted small">The <code>#tags</code> of folder notebook pages, as a tree: a tag counts the pages that use it or a tag below it. Click one to search for it; Rename changes it in every notebook.</p>
+            <PageTagTree nodes={shownTree} filtering={!!needle} onRename={(n) => setDialog(<RenamePageTag tag={n.tag} onClose={close} />)} />
           </section>
         )}
       </div>

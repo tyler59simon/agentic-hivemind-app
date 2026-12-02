@@ -69,7 +69,7 @@ export const readFile = (notebook: string, path: string) => invoke<Loaded>("file
 /** Read the file again, decoded as `encoding` (an encoding_rs name from the editable list) instead of the detected one. */
 export const reopenFile = (notebook: string, path: string, encoding: string) => invoke<Loaded>("file_reopen", { notebook, path, encoding });
 /** `convert`: the user chose Convert to UTF-8, so text that does not decode may be replaced. `source` says what asks for
- *  the save, for the page's history (`links`, `restore`, `replace`, `ai`, `agent`); it is the user's own save when left out. */
+ *  the save, for the page's history (`links`, `tags`, `restore`, `replace`, `ai`, `agent`); it is the user's own save when left out. */
 export const saveFile = (notebook: string, path: string, text: string, pre: Stamp, format: FileFormat, convert = false, source?: string) =>
   invoke<SaveOutcome>("file_save", { notebook, path, text, pre, format, convert, ...(source ? { source } : {}) });
 export const createFile = (notebook: string, path: string, text: string) => invoke<Stamp>("file_create", { notebook, path, text });

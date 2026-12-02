@@ -2,6 +2,8 @@
 
 Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md) and [phase-4a-index-search.md](phase-4a-index-search.md) first. On 2026-12-02 the user set the priority to Obsidian parity plus a Markdown and PDF suite. MD-0 and MD-1 are done, so Markdown is the only page format. OBS-1 closes the gaps a daily Obsidian user hits first: previews of links, aliases, search operators, the quick switcher, tags and the counts in the status line.
 
+Status: complete. Stages A to D are built (see "Stages" and each stage's design section); what is not done is listed at the end of each section.
+
 ## Scope
 
 1. Hover preview of `[[links]]`, reusing `HoverPreview.tsx`.
@@ -80,7 +82,7 @@ Read on 2026-12-02 against `main` at `f8dc5cf`.
 | A | Hover preview of `[[links]]`; aliases in resolution, completion, the switcher, unlinked mentions and backlinks. | Done in this commit. Aliases touch the index schema, so they go first, before B changes the same query file. |
 | B | Search operators for notebook pages, and the nested-tag match for `tag:`. | Done, see "Stage B design". One Rust area (`syntax.rs`, `scan.rs`, `query.rs`) and the search UI. `tag:a` includes `a/b`, so the nested-tag rule is fixed here and D reuses it. |
 | C | Quick switcher (create, headings and blocks, recent first) and the Link button on unlinked mentions. | Done, see "Stage C design". The Link button needed the position of the mention, which the index did not return; the switcher needed nothing from the index. |
-| D | Tags drawn and clickable in Live and Reading, the nested tag tree, tag rename, and the word, character and selection counts. | Tag rename is the largest piece (it writes many pages) and may become its own stage D2 after the review of D1 (tags drawn, clickable and nested). The counts are independent and small, so they ride with D1. |
+| D | Tags drawn and clickable in Live and Reading, the nested tag tree, tag rename, and the word, character and selection counts. | Done, see "Stage D design", in two commits: D1 (tags drawn and clickable, the tree, the counts) and D2 (tag rename, which writes many pages). OBS-1 is complete. |
 
 The plan's order for B to D is kept. One change: the nested-tag rule moves from D to B, because `tag:` needs it. If the audit of `line:` and `section:` in stage B shows that the regex and line scans are too slow on large notebooks, those two operators scan only the pages the other terms already matched, and a query made only of them is refused with a message.
 
@@ -226,3 +228,30 @@ Built on 2026-12-02 in two commits: D1 (tags drawn and clickable, the tag tree, 
 - A character is one Unicode code point. Spaces count; line breaks (`\n` and `\r`) do not.
 
 The status line shows `N words M characters` for a Markdown page, and `N words M characters selected` while text is selected (the selection of the editor in Live or Source; Reading has no editor, so it shows the page). The page is recounted 250 ms after the last edit (`COUNT_DELAY_MS`), the selection 250 ms after the last selection change; the first count of a page is made at once. The editor is listed for this in `registry.ts` (`setShownEditor`, `selectedText`, `onSelection`), apart from `setEditor`, which stays source-mode only. Other text files show no counts.
+
+### Tag rename as built
+
+- **Where:** the Rename button on each node of the "Page tags" tree in the Tags view (`PageTagTree.tsx`, `RenamePageTag.tsx`). It covers every notebook, as the view does. The Rename button of the Living Memory facet rows is unchanged and still renames memory note tags only (`retag`).
+- **Dialog:** type the new name (checked by the tag rule: letters, digits, `_`, `-`, `/`, at least one letter, no space, not the same tag), then Preview. The preview says how many pages change and how many occurrences, in the text and in front matter; lists the tags below it that follow; says **This merges** when the new tag (or one below it) is already used, with the number of pages; lists the pages that cannot be changed and why (read-only, not Markdown, not ready to edit); and notes the pages that show the tag only where it is not a tag. Rename applies it, and a toast reports the result. Back returns to the name.
+- **What changes** (`src/features/tags/rename.ts`, `renameInText`): every `#old` and `#old/child` that the tag rule finds in the text of the page (any letter case; the new name is written as typed, the child part as it was), and the entries of the front matter `tags` or `tag` key in the forms the index reads: `tags: [a, b]`, `tags: a, b`, `tags: a b`, and one `- item` per line, with or without `#`, in quotes or not, with the spacing kept. A key spelled `Tags:`, another key (`aliases:`) and a list under another key are not touched, as the index does not read them. Nothing is changed in code spans, fences, indented code, wikilinks and embeds, link destinations, addresses, `\#` escapes, HTML tags or block ids; a tag in the text of a link is renamed, as the index lists it. A merge writes the new name over the old one; if a page's front matter then lists the same tag twice, both entries stay.
+- **Writing** (`planTagRename`, `applyTagRename`, `renameIo.ts`): the pages are those the index lists with the tag or a tag below it (`index_graph`), so a page edited outside Hivemind since the last scan may be missed until the index catches up. The preview reads each page (an open page from its document session, another from disk) and records its hash. Apply: an open page changes through its document session as an unsaved edit (`edit` with `outside`), as the Link button does, and the user saves it; it is refused unless the session's base hash is the one the preview read, and the rename is computed from the session's text at that moment, so text typed after the preview is kept. A closed page is read again and written only while its hash equals the preview's, through the save command's own stale check, with the history source `tags` (added to `history::SOURCES` in `src-tauri/src/history.rs`, shown as "Tag rename" in the history list), so each page can be restored from its history. A page that changed underneath, is not ready or was deleted is left alone and counted in the toast. After a write the index and the tag queries are fetched again.
+
+### Tests
+
+- Vitest, D1: `src/features/tags/tagRule.test.ts` (the Rust tests' own strings, offsets, masks), `tagTree.test.ts`, `src/features/power/counts.test.ts` and `StatusLine.counts.test.tsx` (front matter, CJK, selection, debounce), `src/features/editor/livePreview.tags.test.ts` (pills outside the cursor, source inside, code, links, front matter, click), `src/features/notes/PageView.tags.test.tsx` (pills, click and Enter, exported copy), `src/features/taxonomy/TaxonomyView.test.tsx` (the tree, parent counts, search from a node).
+- Vitest, D2: `src/features/tags/rename.test.ts` (inline, nested, case, front matter forms, skipped regions, preview counts, merge, open page, stale refusal), `renameIo.test.ts` (the real document store and disk path, source `tags`), `src/features/taxonomy/RenamePageTag.test.tsx` (the dialog).
+- Rust: the existing history source tests in `studio.rs` now include `tags`.
+
+### Not done
+
+- **Tag rename by the index only:** a page the index has not scanned yet is not renamed. There is no scan of the notebook folders for the text.
+- **Tags in link text on Reading** are not pills (a pill inside a link would be a link in a link); they are renamed.
+- **Rename undo in one step:** each page has its own history version (`tags`); there is no single undo for the whole rename.
+- **Tag pane features beyond the tree:** sort options, a count per occurrence rather than per page, and tags in the status of canvas pages.
+- **Word count of a selection in Reading:** Reading has no editor selection, so the status line shows the page's counts there.
+- **`tag:` in the filter row's list as a tree:** the filter row list in the search panel is still flat.
+
+### Needs the running app
+
+The look of the pills in Live and Reading in the light and dark themes; clicking a pill opening the search panel with the query typed and focused; the Live cursor entering a pill by arrow keys; the status line counts next to the real Obsidian numbers for the same page (the rule above is matched from Obsidian's behaviour, not from its source, so line breaks and punctuation-only words are the likeliest differences); the selection counts in Live and Source while dragging; the Tags tree on a large notebook; a rename end to end, with one page open and edited, one closed and one changed on disk between Preview and Rename; and the "Tag rename" row in a page's history.
+
