@@ -36,3 +36,44 @@ describe.each(["highlight-classic.pdf", "highlight-xrefstream.pdf"])("%s", (name
     await task.destroy();
   });
 });
+
+describe("ink-note-freetext.pdf", () => {
+  it("has the Ink, Text and FreeText with their geometry, text and appearance", async () => {
+    const { task, doc } = await open("ink-note-freetext.pdf");
+    const annots = await (await doc.getPage(1)).getAnnotations({ intent: "display" });
+    expect(annots.map((a) => a.subtype)).toEqual(["Ink", "Text", "FreeText"]);
+    const [ink, note, box] = annots;
+    expect(ink.rect).toEqual([98.5, 98.5, 301.5, 301.5]);
+    expect(ink.inkLists.map((l: ArrayLike<number>) => Array.from(l))).toEqual([[100, 100, 150, 140, 200, 100], [300, 300]]);
+    expect(Array.from(ink.color)).toEqual([220, 38, 38]);
+    expect(ink.borderStyle.width).toBe(3);
+    expect(ink.hasAppearance).toBe(true);
+    expect(note.rect).toEqual([72, 680, 92, 700]);
+    expect(note.contentsObj.str).toBe("Check this");
+    expect(note.titleObj.str).toBe("Tyler");
+    expect(note.name).toBe("NoIcon"); // pdf.js draws no icon of its own when the note has an appearance stream
+    expect(note.hasAppearance).toBe(true);
+    expect(box.rect).toEqual([100, 500, 220, 560]);
+    expect(box.contentsObj.str).toContain("Hello wrapped text");
+    expect(box.hasAppearance).toBe(true);
+    await task.destroy();
+  });
+
+  it("draws every appearance", async () => {
+    const { task, doc } = await open("ink-note-freetext.pdf");
+    const ops = await (await doc.getPage(1)).getOperatorList({ intent: "display", annotationMode: 1 });
+    expect(ops.fnArray.length).toBeGreaterThan(20);
+    await task.destroy();
+  });
+});
+
+describe("edited-and-deleted.pdf", () => {
+  it("shows the edited highlight and no longer the deleted note, and the ids are the object numbers", async () => {
+    const { task, doc } = await open("edited-and-deleted.pdf");
+    const annots = await (await doc.getPage(1)).getAnnotations({ intent: "display" });
+    expect(annots.map((a) => a.subtype)).toEqual(["Highlight", "Ink"]);
+    expect(annots[0].contentsObj.str).toBe("Edited comment");
+    expect(annots[0].id).toMatch(/^\d+R$/);
+    await task.destroy();
+  });
+});
