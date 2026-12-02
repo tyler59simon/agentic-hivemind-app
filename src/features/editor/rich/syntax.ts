@@ -50,7 +50,7 @@ function inlineMath(cx: InlineContext, next: number, pos: number): number {
   return -1;
 }
 
-const opensMath = (line: Line) => line.next === DOLLAR && line.text.charCodeAt(line.pos + 1) === DOLLAR && line.indent < 4;
+const opensMath = (line: Line) => line.next === DOLLAR && line.text.charCodeAt(line.pos + 1) === DOLLAR && line.indent - line.baseIndent < 4;
 
 /** A `$$` line starts a display-math block that runs to the next line ending in `$$` (or the end of the page, like an
  *  unclosed fence). `$$ x $$` on one line is a block too. */

@@ -45,6 +45,37 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const ctrlZ = (view: EditorView) => view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "z", keyCode: 90, ctrlKey: true, bubbles: true, cancelable: true }));
 
 describe("the table grid", () => {
+  it("writes a table inside a quote back with `> ` on every row, and keeps a list item's indent", () => {
+    const quote = editor("Intro\n\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n\nEnd", ctx(), 0);
+    const cell = quote.dom.querySelector<HTMLInputElement>('input[data-row="0"][data-col="1"]')!;
+    expect(cell.value).toBe("2");
+    cell.value = "two";
+    cell.dispatchEvent(new Event("input"));
+    expect(quote.state.doc.toString()).toBe("Intro\n\n> | a   | b   |\n> | --- | --- |\n> | 1   | two |\n\nEnd");
+    // A row added with Enter is written with the quote mark too, and the next edit still finds the table.
+    cell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(quote.state.doc.toString()).toBe("Intro\n\n> | a   | b   |\n> | --- | --- |\n> | 1   | two |\n> |     |     |\n\nEnd");
+    const again = quote.dom.querySelector<HTMLInputElement>('input[data-row="1"][data-col="0"]')!;
+    again.value = "x";
+    again.dispatchEvent(new Event("input"));
+    expect(quote.state.doc.toString()).toContain("> | x   |     |");
+
+    const item = editor("- | a | b |\n  |---|---|\n  | 1 | 2 |\n\nEnd", ctx());
+    const first = item.dom.querySelector<HTMLInputElement>('input[data-row="-1"][data-col="0"]')!;
+    first.value = "head";
+    first.dispatchEvent(new Event("input"));
+    expect(item.state.doc.toString()).toBe("- | head | b   |\n  | ---- | --- |\n  | 1    | 2   |\n\nEnd");
+    // The grid sits inside a box for the list item.
+    expect(item.dom.querySelector(".cm-rich-nest-list .cm-rich-table")).not.toBeNull();
+  });
+
+  it("writes a picture's width inside a list item with its marker kept", () => {
+    const view = editor("- ![cat](cat.png)\n\nEnd", ctx({ pictureUrl: () => "http://x/cat.png" }));
+    const handle = view.dom.querySelector<HTMLElement>(".cm-rich-resize")!;
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(view.state.doc.toString()).toMatch(/^- !\[cat\|\d+\]\(cat\.png\)\n\nEnd$/);
+  });
+
   it("writes a typed cell back as the padded table, keeping the focused input", () => {
     const view = editor("Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nEnd", ctx(), 0);
     const cell = view.dom.querySelector<HTMLInputElement>('input[data-row="0"][data-col="1"]')!;

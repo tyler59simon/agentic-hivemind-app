@@ -1,7 +1,9 @@
 // The block half of the rich page editor (NS-3A): tables, Mermaid fences, `$$` math, callouts, and paragraphs that are
 // only a picture or an `![[embed]]`. CodeMirror takes block widgets and replacements that cross lines only from a state
-// field, so these live here; inline marks are in `inline.ts`. Only top-level blocks render; a block holding the cursor
-// or a selection shows its source.
+// field, so these live here; inline marks are in `inline.ts`. A block holding the cursor or a selection shows its
+// source. Blocks inside a list item or quote draw too (MD-1 stage B): the widget stands for the block's whole lines,
+// container marks included, and is drawn inside boxes that show the containers (`nested.ts`, `NestedWidget`); a callout
+// inside a list item or another callout keeps its lines and draws over them.
 //
 // The field keeps the page's top-level blocks. An edit redraws only the blocks around it: it rescans the syntax tree
 // from the edit until a block matches the old list again (an opened fence can swallow the blocks after it), and a
@@ -12,13 +14,16 @@ import { MapMode, StateField, type ChangeDesc, type EditorState, type Range, typ
 import { Decoration, EditorView, type DecorationSet, type WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { richContext, richDark, richLook, richRefresh, type RichContext } from "./context";
+import { headOf, marksOf, nestedBlock, outerMarksOf, levelsOf } from "./nested";
 import { parseCallout, parseEmbed } from "./parse";
-import { CalloutTitleWidget, EmbedWidget, MathWidget, MermaidWidget, PictureWidget, TableWidget, toggleCallout } from "./widgets";
+import { CalloutTitleWidget, EmbedWidget, MathWidget, MermaidWidget, NestedWidget, NestMarkWidget, PictureWidget, TableWidget, toggleCallout } from "./widgets";
 
 /** A paragraph longer than this is never a lone picture or embed, so it is not sliced to check. */
 const LONE_MAX = 4096;
 /** The top-level blocks that can draw something. */
-const KINDS = new Set(["Table", "FencedCode", "BlockMath", "Blockquote", "Paragraph"]);
+const KINDS = new Set(["Table", "FencedCode", "BlockMath", "Blockquote", "Paragraph", "BulletList", "OrderedList"]);
+/** The containers whose blocks draw too. */
+const CONTAINERS = new Set(["Blockquote", "BulletList", "OrderedList"]);
 
 /** A top-level block and its whole lines. */
 interface Block { name: string; from: number; to: number }
@@ -61,12 +66,36 @@ function firstEnding(blocks: readonly Block[], pos: number): number {
 /** The drawable blocks the selection is in. */
 function activeBlocks(state: EditorState, blocks: readonly Block[]): Block[] {
   const out: Block[] = [];
+  const add = (b: Block) => { if (!out.some((o) => o.from === b.from && o.to === b.to && o.name === b.name)) out.push(b); };
   for (const r of state.selection.ranges) {
     for (let i = firstEnding(blocks, r.from); i < blocks.length && blocks[i].from <= r.to; i++) {
-      if (KINDS.has(blocks[i].name) && !out.includes(blocks[i])) out.push(blocks[i]);
+      const b = blocks[i];
+      if (!KINDS.has(b.name)) continue;
+      if (!out.includes(b)) out.push(b);
+      if (CONTAINERS.has(b.name)) nestedActive(state, b, r.from, r.to, add);
     }
   }
   return out;
+}
+
+/** The blocks inside the container `b` that the selection `from` to `to` touches, and that draw something: they show
+ *  their source while it is there, so a cursor moving between them redraws the container. */
+function nestedActive(state: EditorState, b: Block, from: number, to: number, add: (b: Block) => void) {
+  const { doc } = state;
+  const lo = doc.lineAt(Math.max(from, b.from)).from, hi = doc.lineAt(Math.min(to, b.to)).to;
+  syntaxTree(state).iterate({
+    from: lo, to: hi,
+    enter: (n) => {
+      if (n.from < b.from || n.to > b.to) return;
+      const kind = n.name;
+      if (n.node.parent?.name === "Document") return;
+      if (kind !== "Table" && kind !== "BlockMath" && kind !== "FencedCode" && kind !== "Blockquote" && kind !== "Paragraph") return;
+      if (kind === "Blockquote" && !parseCallout(headOf(state, n.node))) return;
+      if (kind === "Paragraph" && state.sliceDoc(n.from, n.from + 2) !== "![") return;
+      const f = doc.lineAt(n.from).from, t = doc.lineAt(n.to).to;
+      if (f <= hi && t >= lo) add({ name: `in:${kind}`, from: f, to: t });
+    },
+  });
 }
 
 const sameBlocks = (a: readonly Block[], b: readonly Block[]) =>
@@ -75,27 +104,117 @@ const sameBlocks = (a: readonly Block[], b: readonly Block[]) =>
 const replaceBlock = (widget: WidgetType) => Decoration.replace({ widget, block: true });
 const hide = Decoration.replace({});
 
-function callout(state: EditorState, from: number, to: number, active: boolean, toggled: readonly number[], out: Range<Decoration>[]) {
-  const first = state.doc.lineAt(from);
-  const c = parseCallout(first.text);
+/** A callout (a quote whose first line is `> [!type] Title`) at top level, inside a list item or quote, or inside
+ *  another callout. `chain` is the containers around it; `outer` is the callout it sits in, when one is drawn around it. */
+function callout(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer: { active: boolean } | null, out: Range<Decoration>[]) {
+  const { state } = d;
+  const first = state.doc.lineAt(node.from);
+  const c = parseCallout(headOf(state, node));
   if (!c) return;
-  const last = state.doc.lineAt(to);
-  const open = c.fold ? (c.fold === "+") !== toggled.includes(first.from) : true;
+  const last = state.doc.lineAt(node.to);
+  const nested = chain.length > 0;
+  // A list item's indent (and its marker) is not part of the callout: it is drawn as a margin.
+  const levels = nested ? levelsOf(state, chain, node.from) : [];
+  if (!levels) return;
+  const own = [...chain, node];
+  const active = !!outer?.active || state.selection.ranges.some((r) => r.from <= last.to && r.to >= first.from);
+  const open = c.fold ? (c.fold === "+") !== d.toggled.includes(first.from) : true;
+  const margin = outer ? 0 : levels.reduce((n, l) => n + (l.kind === "list" ? l.width : 0), 0);
   for (let n = first.number; n <= last.number; n++) {
     const line = state.doc.line(n);
-    const cls = `cm-callout cm-callout-${c.type}${n === first.number ? " cm-callout-first" : ""}${n === last.number || (!open && !active) ? " cm-callout-last" : ""}`;
-    out.push(Decoration.line({ class: cls }).range(line.from));
+    const edge = `${n === first.number ? "-first" : ""}${n === last.number || (!open && !active) ? "-last" : ""}`;
+    const cls = outer
+      ? `cm-callout-nest cm-callout-nest-${c.type}${edge.replace("-first", " cm-callout-nest-first").replace("-last", " cm-callout-nest-last")}`
+      : `cm-callout cm-callout-${c.type}${n === first.number ? " cm-callout-first" : ""}${n === last.number || (!open && !active) ? " cm-callout-last" : ""}`;
+    out.push(Decoration.line(margin ? { class: cls, attributes: { style: `margin-left:${margin}ch` } } : { class: cls }).range(line.from));
   }
-  if (active) return;
-  out.push(Decoration.replace({ widget: new CalloutTitleWidget(c, open) }).range(first.from, first.to));
-  if (!open) {
-    if (last.number > first.number) out.push(hide.range(first.to, last.to));
-    return;
+  // The blocks in the body draw over their own lines; a hidden quote mark inside one would overlap its widget.
+  const body: Range<Decoration>[] = [];
+  if (open || active) walk(d, node, own, { active }, body);
+  if (!active) {
+    const titleFrom = nested ? node.from : first.from;
+    if (nested && !outer && node.from > first.from) {
+      const marker = [...levels].reverse().find((l) => l.kind === "list" && l.marker);
+      out.push((marker && marker.kind === "list" ? Decoration.replace({ widget: new NestMarkWidget(marker.marker) }) : hide).range(first.from, node.from));
+    }
+    out.push(Decoration.replace({ widget: new CalloutTitleWidget(c, open) }).range(titleFrom, first.to));
+    if (!open) {
+      if (last.number > first.number) out.push(hide.range(first.to, last.to));
+      return;
+    }
+    const covered = body.filter((r) => r.value.spec.block);
+    for (let n = first.number + 1; n <= last.number; n++) {
+      const line = state.doc.line(n);
+      if (covered.some((r) => r.from <= line.from && r.to >= line.to)) continue;
+      const end = marksOf(state, own, line);
+      const base = outer ? outerMarksOf(state, own, line) : 0;
+      if (end !== null && base !== null && end > base) out.push(hide.range(line.from + base, line.from + end));
+    }
   }
-  for (let n = first.number + 1; n <= last.number; n++) {
-    const line = state.doc.line(n);
-    const mark = /^ {0,3}> ?/.exec(line.text);
-    if (mark) out.push(hide.range(line.from, line.from + mark[0].length));
+  out.push(...body);
+}
+
+/** The drawable blocks among the children of the container `node` (a list, list item or quote). `chain` is the
+ *  containers from the top-level block down to `node`, itself included when it is an item or quote. */
+function walk(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer: { active: boolean } | null, out: Range<Decoration>[]) {
+  for (let c = node.firstChild; c; c = c.nextSibling) {
+    switch (c.name) {
+      case "BulletList": case "OrderedList": walk(d, c, chain, outer, out); break;
+      case "ListItem": walk(d, c, [...chain, c], outer, out); break;
+      case "Blockquote": quote(d, c, chain, outer, out); break;
+      case "Table": case "BlockMath": case "FencedCode": case "Paragraph": leaf(d, c, chain, out); break;
+    }
+  }
+}
+
+/** A quote: a callout when it opens like one, else only the blocks inside it. */
+function quote(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer: { active: boolean } | null, out: Range<Decoration>[]) {
+  if (parseCallout(headOf(d.state, node))) callout(d, node, chain, outer, out);
+  else walk(d, node, [...chain, node], outer, out);
+}
+
+/** A table, `$$` block, Mermaid fence, or lone picture or embed inside a list item or quote: a widget over the block's
+ *  whole lines (the container marks are part of them) drawn inside boxes for the containers, unless the selection is in it. */
+function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Range<Decoration>[]) {
+  const { state, ctx } = d;
+  const name = node.name;
+  if (name === "Paragraph" && (!ctx || state.sliceDoc(node.from, node.from + 2) !== "![" || node.to - node.from > LONE_MAX)) return;
+  if (name === "FencedCode") {
+    const info = node.getChild("CodeInfo");
+    if (!info || state.sliceDoc(info.from, info.to).trim().toLowerCase() !== "mermaid") return;
+  }
+  const at = nestedBlock(state, chain, node);
+  if (!at) return;
+  const { from, to, lens, levels } = at;
+  if (state.selection.ranges.some((r) => r.from <= to && r.to >= from)) return;
+  const source = state.sliceDoc(from, to);
+  const lines = source.split("\n").map((l, i) => l.slice(lens[i]));
+  const lead = source.slice(0, lens[0]);
+  const draw = (widget: WidgetType) => out.push(replaceBlock(new NestedWidget(widget, levels)).range(from, to));
+  switch (name) {
+    case "Table": {
+      const rest = lines.length > 1 ? source.split("\n")[1].slice(0, lens[1]) : lead;
+      draw(new TableWidget(source, state.readOnly, { lens, first: lead, rest }));
+      return;
+    }
+    case "FencedCode": {
+      const closed = node.getChildren("CodeMark").length >= 2;
+      draw(new MermaidWidget(lines.slice(1, closed ? -1 : undefined).join("\n"), d.dark));
+      return;
+    }
+    case "BlockMath": {
+      const m = /^\s*\$\$([\s\S]*?)\$\$\s*$/.exec(lines.join("\n")) ?? /^\s*\$\$([\s\S]*)$/.exec(lines.join("\n"));
+      draw(new MathWidget((m?.[1] ?? "").trim(), true));
+      return;
+    }
+    case "Paragraph": {
+      if (lines.length !== 1) return;
+      const embed = parseEmbed(lines[0]);
+      if (!embed || !ctx) return;
+      draw(embed.kind === "picture"
+        ? new PictureWidget(source, ctx.pictureUrl(embed.src, embed.wiki), embed.alt, embed.width, true, embed.src, lead)
+        : new EmbedWidget(embed.target, embed.heading, ctx, d.stamp, embed.block));
+    }
   }
 }
 
@@ -132,7 +251,10 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
       }
       return;
     case "Blockquote":
-      callout(state, from, to, active, d.toggled, out);
+      quote(d, node, [], null, out);
+      return;
+    case "BulletList": case "OrderedList":
+      walk(d, node, [], null, out);
       return;
     case "Paragraph": {
       if (active || !ctx || to - from > LONE_MAX || state.sliceDoc(node.from, node.from + 2) !== "![") return;

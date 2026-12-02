@@ -60,10 +60,9 @@ describe("rich blocks", () => {
     expect(shown(stateOf(doc, 10))).toEqual([]);
   });
 
-  it("leaves table syntax inside a fence or a quote alone", () => {
+  it("leaves table syntax inside a fence alone (a table in a quote is drawn: nested.test.ts)", () => {
     const fenced = stateOf("```\n" + TABLE + "\n```\n\nx");
     expect(shown(fenced).some((s) => s.startsWith("TableWidget"))).toBe(false);
-    expect(shown(stateOf("> | a | b |\n> |---|---|\n> | 1 | 2 |\n\nx")).some((s) => s.startsWith("TableWidget"))).toBe(false);
   });
 
   it("draws Mermaid fences and $$ blocks, and marks other fences' lines", () => {
@@ -158,7 +157,8 @@ ${TABLE}
   });
 
   it("matches a full redraw after 300 random edits and cursor moves", () => {
-    const pieces = ["```\n", "```mermaid\n", "| x | y |\n|---|---|\n", "> [!tip]- T\n> b\n", "$$\n", "\n", "\n\n", "text ", "![a](a.png)\n", "![[P]]\n", ">", "|"];
+    const pieces = ["```\n", "```mermaid\n", "| x | y |\n|---|---|\n", "> [!tip]- T\n> b\n", "$$\n", "\n", "\n\n", "text ", "![a](a.png)\n", "![[P]]\n", ">", "|",
+      "> | x | y |\n> |---|---|\n", "- ", "  ", "> > [!tip] T\n> > b\n", "- $$\n  x\n  $$\n", "> - ![[P]]\n"];
     let seed = 7;
     const rand = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
     let state = stateOf(`# Start\n\n${TABLE}\n\n> [!note] N\n> x\n\nend\n`, 0);

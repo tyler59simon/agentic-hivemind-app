@@ -729,6 +729,22 @@ input[type="checkbox"] { accent-color: var(--success); }
 .cm-callout-failure, .cm-callout-danger, .cm-callout-bug, .callout-failure, .callout-danger, .callout-bug { --callout: var(--error) !important; }
 .cm-callout-example, .callout-example { --callout: var(--teal) !important; }
 .cm-callout-abstract, .cm-callout-quote, .callout-abstract, .callout-quote { --callout: var(--muted) !important; }
+/* A callout inside a callout (Live): its lines carry the outer callout's classes too, so its own bar and tint are backgrounds. */
+.md-editor .cm-callout-nest { --inner: var(--accent); padding-left: 1.6rem !important; background-repeat: no-repeat;
+  background-image: linear-gradient(var(--inner), var(--inner)), linear-gradient(color-mix(in srgb, var(--inner) 12%, transparent), color-mix(in srgb, var(--inner) 12%, transparent));
+  background-size: 3px 100%, calc(100% - .8rem - 3px) 100%; background-position: .8rem 0, calc(.8rem + 3px) 0; }
+.md-editor .cm-callout-nest-first { padding-top: .25rem !important; }
+.md-editor .cm-callout-nest-last { padding-bottom: .25rem !important; }
+.cm-callout-nest-success, .cm-callout-nest-tip { --inner: var(--success) !important; }
+.cm-callout-nest-warning, .cm-callout-nest-question { --inner: var(--warn) !important; }
+.cm-callout-nest-failure, .cm-callout-nest-danger, .cm-callout-nest-bug { --inner: var(--error) !important; }
+.cm-callout-nest-example { --inner: var(--teal) !important; }
+.cm-callout-nest-abstract, .cm-callout-nest-quote { --inner: var(--muted) !important; }
+/* A table, math block, diagram, picture or embed inside a list item or quote (Live): boxes for the containers around the widget. */
+.md-editor .cm-rich-nest-quote:not(.cm-callout) { border-left: 3px solid var(--accent); padding-left: .7rem; background: var(--bg-alt); }
+.md-editor .cm-rich-nest-quote.cm-callout { padding-top: .2rem; padding-bottom: .2rem; padding-right: .4rem; }
+.md-editor .cm-rich-nest-list { position: relative; }
+.md-editor .cm-rich-nest-list[data-marker]::before { content: attr(data-marker); position: absolute; left: 0; color: var(--muted); }
 .markdown .callout { --callout: var(--accent); margin: .8rem 0; padding: .4rem .9rem; border-left: 3px solid var(--callout); border-radius: 0 .4rem .4rem 0; background: color-mix(in srgb, var(--callout) 10%, transparent); color: var(--fg); }
 .markdown .callout-title { font-weight: 700; color: var(--callout); margin-bottom: .3rem; }
 .markdown details.callout > summary { cursor: pointer; }

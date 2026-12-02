@@ -33,8 +33,12 @@ const MIN_PICTURE = 32, MAX_PICTURE = 2000, PICTURE_STEP = 16;
 /** A picture: its source replaced by the picture, with a handle that writes the width (`|300`) back. */
 export class PictureWidget extends WidgetType {
   /** `src` is the picture's own address, for the note that says a web picture is not shown (REG-30). */
-  constructor(readonly source: string, readonly url: string | null, readonly alt: string, readonly width: number | undefined, readonly block: boolean, readonly src = "") { super(); }
-  eq(o: PictureWidget) { return o.source === this.source && o.url === this.url && o.block === this.block; }
+  constructor(readonly source: string, readonly url: string | null, readonly alt: string, readonly width: number | undefined, readonly block: boolean, readonly src = "",
+    /** The container prefix (`- `, `> `) in front of the picture on its line, when the widget stands for the whole line of a picture inside a list item or quote. */
+    readonly lead = "") { super(); }
+  eq(o: PictureWidget) { return o.source === this.source && o.url === this.url && o.block === this.block && o.lead === this.lead; }
+  /** The source with its width set, the container prefix kept. */
+  private written(width: number | null) { return this.lead + withWidth(this.source.slice(this.lead.length), width); }
   get estimatedHeight() { return this.block ? 200 : -1; }
   toDOM(view: EditorView) {
     const box = el(this.block ? "div" : "span", this.block ? "cm-rich-picture cm-rich-block" : "cm-rich-picture");
@@ -68,7 +72,7 @@ export class PictureWidget extends WidgetType {
       e.stopPropagation();
       const from = sourceAt(view, box, this.source);
       if (from === null) return;
-      const next = withWidth(this.source, Math.min(MAX_PICTURE, Math.max(MIN_PICTURE, shownWidth() + by)));
+      const next = this.written(Math.min(MAX_PICTURE, Math.max(MIN_PICTURE, shownWidth() + by)));
       view.dispatch({ changes: { from, to: from + this.source.length, insert: next }, userEvent: "input.resize" });
       // The new source draws a new widget; the keyboard goes on to its handle.
       [...view.dom.querySelectorAll<HTMLElement>(".cm-rich-resize")].find((h) => h.dataset.source === next)?.focus({ preventScroll: true });
@@ -85,7 +89,7 @@ export class PictureWidget extends WidgetType {
         handle.removeEventListener("pointerup", up);
         const from = sourceAt(view, box, this.source);
         if (from === null) return;
-        view.dispatch({ changes: { from, to: from + this.source.length, insert: withWidth(this.source, widthAt(ev.clientX)) }, userEvent: "input.resize" });
+        view.dispatch({ changes: { from, to: from + this.source.length, insert: this.written(widthAt(ev.clientX)) }, userEvent: "input.resize" });
       };
       handle.addEventListener("pointermove", move);
       handle.addEventListener("pointerup", up);
@@ -231,6 +235,25 @@ export class FootnoteWidget extends WidgetType {
 // table back (`writeTable`), so the text is always the file. The grid's current source lives with its DOM, so a widget
 // redrawn for the edit it just made keeps its inputs and the focus (`updateDOM`).
 const gridSource = new WeakMap<HTMLElement, string>();
+
+/** What a table inside a list item or quote carries in front of its lines: the length of the container prefix of each
+ *  line as it is in the page, and the prefixes a rewritten table gets (`first` on its header row, `rest` on the others). */
+export interface TablePrefix { lens: number[]; first: string; rest: string }
+const gridPrefix = new WeakMap<HTMLElement, TablePrefix | undefined>();
+
+/** The table's own text: each line of `source` without its container prefix. */
+const stripPrefix = (source: string, pre?: TablePrefix) =>
+  pre ? source.split("\n").map((l, i) => l.slice(pre.lens[i] ?? pre.lens[pre.lens.length - 1])).join("\n") : source;
+
+/** A written table with its container prefixes, and the prefix lengths of that text. */
+function withPrefix(table: string, pre?: TablePrefix): { text: string; pre?: TablePrefix } {
+  if (!pre) return { text: table };
+  const lines = table.split("\n");
+  return {
+    text: lines.map((l, i) => (i === 0 ? pre.first : pre.rest) + l).join("\n"),
+    pre: { ...pre, lens: lines.map((_, i) => (i === 0 ? pre.first : pre.rest).length) },
+  };
+}
 const shown = (cell: string) => cell.replace(/\\\|/g, "|");
 
 type Op = (m: T.TableModel, at: number) => T.TableModel;
@@ -267,24 +290,29 @@ function focusCell(view: EditorView, from: number, row: number, col: number) {
 }
 
 export class TableWidget extends WidgetType {
-  constructor(readonly source: string, readonly readOnly: boolean) { super(); }
-  eq(o: TableWidget) { return o.source === this.source && o.readOnly === this.readOnly; }
+  constructor(readonly source: string, readonly readOnly: boolean, readonly prefix?: TablePrefix) { super(); }
+  eq(o: TableWidget) {
+    return o.source === this.source && o.readOnly === this.readOnly && o.prefix?.first === this.prefix?.first && o.prefix?.rest === this.prefix?.rest
+      && o.prefix?.lens.join() === this.prefix?.lens.join();
+  }
   get estimatedHeight() { return 32 * (this.source.split("\n").length - 1); }
 
   toDOM(view: EditorView) {
     const box = el("div", "cm-rich-table cm-rich-block");
     gridSource.set(box, this.source);
+    gridPrefix.set(box, this.prefix);
     this.fill(box, view);
     return box;
   }
 
   updateDOM(dom: HTMLElement) {
-    const model = T.parseTable(this.source);
+    const model = T.parseTable(stripPrefix(this.source, this.prefix));
     const inputs = dom.querySelectorAll<HTMLInputElement>("input[data-row]");
     // Both dimensions must match: 2 columns by 2 rows and 1 column by 4 rows have as many cells (Codex review of 398b956).
     const same = model && dom.dataset.rows === String(model.rows.length) && dom.dataset.cols === String(model.header.length);
     if (!model || !same || dom.dataset.readOnly !== String(this.readOnly)) return false;
     gridSource.set(dom, this.source);
+    gridPrefix.set(dom, this.prefix);
     for (const input of inputs) {
       const row = Number(input.dataset.row), col = Number(input.dataset.col);
       const want = shown(row < 0 ? model.header[col] : model.rows[row][col]);
@@ -299,19 +327,20 @@ export class TableWidget extends WidgetType {
     const source = gridSource.get(box)!;
     const from = sourceAt(view, box, source);
     if (from === null || view.state.readOnly) return false;
-    const text = T.writeTable(next);
+    const { text, pre } = withPrefix(T.writeTable(next), gridPrefix.get(box));
     gridSource.set(box, text);
+    gridPrefix.set(box, pre);
     view.dispatch({ changes: { from, to: from + source.length, insert: text }, userEvent: "input.table" });
     if (focus) focusCell(view, from, focus.row, focus.col);
     return true;
   }
 
   private model(box: HTMLElement): T.TableModel | null {
-    return T.parseTable(gridSource.get(box) ?? "");
+    return T.parseTable(stripPrefix(gridSource.get(box) ?? "", gridPrefix.get(box)));
   }
 
   private fill(box: HTMLElement, view: EditorView) {
-    const model = T.parseTable(this.source);
+    const model = T.parseTable(stripPrefix(this.source, this.prefix));
     box.dataset.readOnly = String(this.readOnly);
     if (!model) { box.textContent = this.source; return; }
     box.dataset.rows = String(model.rows.length);
@@ -417,4 +446,52 @@ export class TableWidget extends WidgetType {
     if (e instanceof KeyboardEvent && (e.ctrlKey || e.metaKey) && /^[szy]$/i.test(e.key)) return false;
     return true;
   }
+}
+
+/** One container a nested block sits in, outermost first: a quote (a callout when it names a type) or a list item with
+ *  the width of its marker and indent, and the marker when the block starts on the item's first line. */
+export type Level = { kind: "quote"; callout: string | null } | { kind: "list"; width: number; marker: string };
+
+/** A widget drawn for a block inside a list item or quote: it stands for the block's whole lines (the container marks
+ *  are part of them), and is drawn inside boxes that show the containers: the quote's bar, the callout's colour and
+ *  the list item's indent and marker. Everything else is the inner widget's. */
+export class NestedWidget extends WidgetType {
+  constructor(readonly inner: WidgetType, readonly levels: readonly Level[]) { super(); }
+  private get key() { return JSON.stringify(this.levels); }
+  eq(o: NestedWidget) { return o.inner.constructor === this.inner.constructor && o.key === this.key && o.inner.eq(this.inner); }
+  get estimatedHeight() { return this.inner.estimatedHeight; }
+  toDOM(view: EditorView) {
+    let node: HTMLElement = this.inner.toDOM(view);
+    for (let i = this.levels.length - 1; i >= 0; i--) {
+      const level = this.levels[i];
+      const box = el("div", level.kind === "quote" ? `cm-rich-nest cm-rich-nest-quote${level.callout ? ` cm-callout cm-callout-${level.callout}` : ""}` : "cm-rich-nest cm-rich-nest-list");
+      if (level.kind === "list") {
+        box.style.paddingLeft = `${level.width}ch`;
+        if (level.marker) box.dataset.marker = level.marker;
+      }
+      box.append(node);
+      node = box;
+    }
+    node.dataset.nest = this.key;
+    return node;
+  }
+  /** The inner widget's own box, under the wrappers. */
+  private innerDom(dom: HTMLElement) {
+    let node = dom;
+    for (let i = 0; i < this.levels.length && node.firstElementChild; i++) node = node.firstElementChild as HTMLElement;
+    return node;
+  }
+  updateDOM(dom: HTMLElement, view: EditorView, from: NestedWidget) {
+    return dom.dataset.nest === this.key && from.inner.constructor === this.inner.constructor
+      && this.inner.updateDOM(this.innerDom(dom), view, from.inner);
+  }
+  destroy(dom: HTMLElement) { this.inner.destroy(this.innerDom(dom)); }
+  ignoreEvent(e: Event) { return this.inner.ignoreEvent(e); }
+}
+
+/** A list marker standing in for the prefix of a callout's first line inside a list item. */
+export class NestMarkWidget extends WidgetType {
+  constructor(readonly marker: string) { super(); }
+  eq(o: NestMarkWidget) { return o.marker === this.marker; }
+  toDOM() { return el("span", "cm-bullet", this.marker); }
 }

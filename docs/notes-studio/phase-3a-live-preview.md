@@ -83,9 +83,9 @@ The pass found three problems, fixed in `a1adac9`: code in fences had no colors 
 
 **Known limits**
 - `![[Page]]` embeds resolve within the page's own notebook until NS-4A, so the S10 private-content flag waits for NS-4A.
-- Only top-level blocks render: a table or diagram inside a list item or quote shows as source.
+- Tables, `$$` blocks, Mermaid fences, pictures, page embeds and callouts also draw inside a list item or quote (MD-1 Stage B, commit "MD-1 Stage B: nested blocks in Live"); see `md-1-markdown-blocks.md` for what is still top-level only.
 - `![[Page]]` inside other text stays a link; only a paragraph that is only the embed draws it.
 - A `%%comment%%` that spans paragraphs is not recognised.
-- `$$x$$` inside a list item inside a quote parses as inline math in both views.
+- `$$x$$` inside a list item inside a quote parsed as inline math in Live because `opensMath` (`rich/syntax.ts`) measured the indent from the page margin, not from the container. Fixed in MD-1 Stage B (commit "MD-1 Stage B: nested blocks in Live"): the indent is now measured from the container. Reading view uses remark and was not changed.
 - A syntax-tree change without an edit (the parser catching up on a long page) redraws every block once.
 - A page over 1,000,000 characters keeps the plain preview.
