@@ -21,6 +21,7 @@ import { toast } from "../../ui/toast";
 import { TabZoomControl } from "../../ui/ZoomControl";
 import type { Tab } from "../../workspace/store";
 import { extractPdfPageSpecs, type PdfAnnotation, type PdfFormFieldInfo, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
+import { ANNOTATION_MODE_ENABLE, annotationsForLayer, inertLinkService, nonEmptyDivs } from "./pageLayers";
 import { SignatureModal } from "./SignatureModal";
 import {
   addPdfAnnotation, clearPdfPage, deletePdfPage, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
@@ -196,7 +197,13 @@ function PdfPageCard({
   // The scale `mapper` was made at: everything inside the card is in its coordinates, stretched to the display scale.
   const [drawnScale, setDrawnScale] = useState(scale);
   const stretch = displayScale / drawnScale;
-  const [textItems, setTextItems] = useState<{ str: string; left: number; top: number; height: number }[]>([]);
+  // What the pdf.js text and annotation layers are built from: the page, its text, the viewport (for its rotation) and its link annotations.
+  const [layerSrc, setLayerSrc] = useState<{ page: PDFPageProxy; text: Awaited<ReturnType<PDFPageProxy["getTextContent"]>>; vp: PageViewport; links: ReturnType<typeof annotationsForLayer> } | null>(null);
+  const textHostRef = useRef<HTMLDivElement>(null);
+  const annotHostRef = useRef<HTMLDivElement>(null);
+  /** The text layer's elements in the numbering of the search: one for each item with text. */
+  const textDivsRef = useRef<HTMLElement[]>([]);
+  const [textRev, setTextRev] = useState(0);
   const [draftInk, setDraftInk] = useState<{ x: number; y: number }[] | null>(null);
   const [draftBox, setDraftBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [dragPreview, setDragPreview] = useState<PdfAnnotation | null>(null);
@@ -215,7 +222,7 @@ function PdfPageCard({
         c.width = 0;
         c.height = 0;
       }
-      setTextItems((prev) => (prev.length ? [] : prev));
+      setLayerSrc(null);
       textRef.current = null;
       return;
     }
@@ -225,7 +232,7 @@ function PdfPageCard({
       setMapper(next);
       setDrawnScale(scale);
       onPageSize(spec.id, next.pageWidthPt, next.pageHeightPt);
-      setTextItems([]);
+      setLayerSrc(null);
       const c = canvasRef.current;
       if (c) {
         c.width = next.width;
@@ -263,7 +270,7 @@ function PdfPageCard({
           c.height = Math.floor(renderVp.height);
           c.style.width = `${Math.floor(vp.width)}px`;
           c.style.height = `${Math.floor(vp.height)}px`;
-          const task = page.render({ canvas: c, viewport: renderVp });
+          const task = page.render({ canvas: c, viewport: renderVp, annotationMode: ANNOTATION_MODE_ENABLE });
           renderTaskRef.current = task;
           try {
             await task.promise;
@@ -281,17 +288,11 @@ function PdfPageCard({
         }
         const tc = await Promise.race([text, stopped]);
         if (cancelled || !tc) return;
-        const spans: { str: string; left: number; top: number; height: number }[] = [];
-        for (const item of tc.items) {
-          if (!("str" in item) || !item.str) continue;
-          const tx = vp.transform;
-          const m = item.transform;
-          const x = tx[0] * m[4] + tx[2] * m[5] + tx[4];
-          const y = tx[1] * m[4] + tx[3] * m[5] + tx[5];
-          const h = Math.max(8, Math.hypot(m[2], m[3]) * scale);
-          spans.push({ str: item.str, left: x, top: y - h, height: h });
-        }
-        setTextItems(spans);
+        const raw = page.getAnnotations ? await Promise.race([page.getAnnotations({ intent: "display" }).catch(() => []), stopped]) : [];
+        if (cancelled || !raw) return;
+        const links = annotationsForLayer(raw);
+        // A redraw at a new zoom keeps the layers it has: their sizes follow the zoom through CSS, so selection and links survive it.
+        setLayerSrc((prev) => (prev && prev.page === page && prev.text === tc && prev.vp.rotation === vp.rotation ? prev : { page, text: tc, vp, links }));
       } catch {
         // Cancelled renders and transient page errors are handled cleanly.
       }
@@ -302,6 +303,60 @@ function PdfPageCard({
       renderTaskRef.current?.cancel();
     };
   }, [inWindow, srcDoc, spec.id, spec.source, spec.sourcePageIndex, spec.rotation, scale, onPageSize]);
+
+  // The text layer: pdf.js builds one element per text item, sized and placed with CSS from `--total-scale-factor`, so a zoom changes no
+  // element. It is built again only for another page, text or rotation.
+  useEffect(() => {
+    const host = textHostRef.current;
+    if (!host || !layerSrc) return;
+    let cancelled = false;
+    let layer: InstanceType<Awaited<ReturnType<typeof loadPdfjs>>["TextLayer"]> | null = null;
+    void (async () => {
+      const pdfjs = await loadPdfjs();
+      if (cancelled || !pdfjs.TextLayer) return;
+      layer = new pdfjs.TextLayer({ textContentSource: layerSrc.text, container: host, viewport: layerSrc.vp });
+      try { await layer.render(); } catch { return; }
+      if (cancelled) return;
+      textDivsRef.current = nonEmptyDivs(layer.textContentItemsStr, layer.textDivs);
+      setTextRev((r) => r + 1);
+    })();
+    return () => {
+      cancelled = true;
+      layer?.cancel();
+      host.replaceChildren();
+      textDivsRef.current = [];
+    };
+  }, [layerSrc]);
+
+  // Search hits are classes on the text layer's elements.
+  useEffect(() => {
+    textDivsRef.current.forEach((d, i) => {
+      const active = activeMatchSpans.has(i);
+      d.classList.toggle("hit", active || matchedSpans.has(i));
+      d.classList.toggle("active", active);
+    });
+  }, [matchedSpans, activeMatchSpans, textRev]);
+
+  // The annotation layer: the page's link rectangles. They follow nothing yet (Stage D).
+  useEffect(() => {
+    const host = annotHostRef.current;
+    if (!host || !layerSrc || !layerSrc.links.length) return;
+    let cancelled = false;
+    void (async () => {
+      const pdfjs = await loadPdfjs();
+      if (cancelled || !pdfjs.AnnotationLayer) return;
+      const layer = new pdfjs.AnnotationLayer({
+        div: host, page: layerSrc.page, viewport: layerSrc.vp.clone({ dontFlip: true }), linkService: inertLinkService,
+      } as never);
+      try { await layer.render({ annotations: layerSrc.links, renderForms: false } as never); } catch { return; }
+      if (cancelled) return;
+      host.querySelectorAll("a").forEach((a) => a.setAttribute("tabindex", "-1"));
+    })();
+    return () => {
+      cancelled = true;
+      host.replaceChildren();
+    };
+  }, [layerSrc]);
 
   const viewPosFromClient = (clientX: number, clientY: number) => {
     const r = wrapRef.current!.getBoundingClientRect();
@@ -520,22 +575,20 @@ function PdfPageCard({
       <div className="pdf-page-inner" style={{ width: mapper.width, height: mapper.height, transform: stretch === 1 ? undefined : `scale(${stretch})` }}>
       <canvas ref={canvasRef} className="pdf-page-canvas" />
 
-      {/* Selectable text & full-document search highlight layer */}
-      <div className="pdf-text-layer" style={{ pointerEvents: editing && tool !== "select" ? "none" : "auto" }}>
-        {textItems.map((it, idx) => {
-          const isActive = activeMatchSpans.has(idx);
-          const isHit = isActive || matchedSpans.has(idx);
-          return (
-            <span
-              key={idx}
-              className={isActive ? "pdf-text-span hit active" : isHit ? "pdf-text-span hit" : "pdf-text-span"}
-              style={{ left: it.left, top: it.top, fontSize: it.height }}
-            >
-              {it.str}
-            </span>
-          );
-        })}
-      </div>
+      {/* Selectable text (pdf.js TextLayer) and the search highlights. A drawing tool takes the pointer, so the layer ignores it then. */}
+      <div
+        ref={textHostRef}
+        className="pdf-text-layer textLayer"
+        style={{ pointerEvents: editing && tool !== "select" ? "none" : "auto", "--total-scale-factor": drawnScale } as React.CSSProperties}
+      />
+
+      {/* Link rectangles from the file's annotations (pdf.js AnnotationLayer); inert until Stage D. */}
+      <div
+        ref={annotHostRef}
+        className="pdf-annot-layer annotationLayer"
+        style={{ "--total-scale-factor": drawnScale } as React.CSSProperties}
+        onClickCapture={(e) => e.preventDefault()}
+      />
 
       {/* Vector annotations (projected from PDF user-space points through current viewport transform) */}
       <svg className="pdf-ann-svg" viewBox={`0 0 ${Math.max(1, mapper.width)} ${Math.max(1, mapper.height)}`}>
