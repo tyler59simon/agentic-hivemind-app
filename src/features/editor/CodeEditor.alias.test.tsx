@@ -39,6 +39,27 @@ describe("[[ completion with aliases", () => {
   });
 });
 
+describe("alias completion in special places", () => {
+  const pick = async (doc: string, pos: number, styled: boolean) => {
+    const source = wikilinkSource(() => [], () => (styled ? [{ label: "Roadmap", text: "[Roadmap](Roadmap.md)" }] : undefined), () => [{ alias: "Master plan", page: "Roadmap" }]);
+    const view = new EditorView({ state: EditorState.create({ doc }), parent: document.body });
+    const result = await source(new CompletionContext(view.state, pos, true));
+    return { view, result };
+  };
+  it("escapes the separator inside a table row", async () => {
+    const { view, result } = await pick("| a | [[Mas |\n", 10, false);
+    const alias = result!.options[0];
+    (alias.apply as (v: EditorView, c: unknown, from: number, to: number) => void)(view, alias, result!.from, 11);
+    expect(view.state.doc.toString()).toBe("| a | [[Roadmap\\|Master plan]] |\n");
+    view.destroy();
+  });
+  it("offers no alias where a vault link style writes the links", async () => {
+    const { view, result } = await pick("[[Mas", 5, true);
+    expect(result!.options.map((o) => o.label)).toEqual(["Roadmap"]);
+    view.destroy();
+  });
+});
+
 describe("a rendered link in Live asks for a preview", () => {
   let pane: HTMLElement;
   let root: ReturnType<typeof createRoot>;
@@ -64,5 +85,24 @@ describe("a rendered link in Live asks for a preview", () => {
     expect(asked[asked.length - 1]).toEqual(["Plan#Part", false]);
     await fire(other, "mouseover", true);
     expect(asked[asked.length - 1]).toEqual(["Other#^b1", true]);
+  });
+
+  it("asks when the modifier is pressed over a still pointer, and withdraws when it is let go", async () => {
+    const asked: [string, boolean][] = [];
+    await act(async () => {
+      root.render(<CodeEditor doc={"Start\n\nSee [[Plan#Part|the plan]] here.\n"} docVersion={0} language="markdown" live readOnly={false} lineNumbers={false}
+        onChange={() => {}} onSave={() => {}} titles={() => []} onOpenLink={() => {}} onPreviewLink={(t, rect) => asked.push([t, !!rect])} />);
+    });
+    const plan = [...pane.querySelectorAll<HTMLElement>("[data-wikilink]")].find((l) => !l.textContent!.startsWith("#"))!;
+    await act(async () => { plan.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    expect(asked).toEqual([]);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, metaKey: true })); });
+    expect(asked).toEqual([["Plan#Part", true]]);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Control" })); });
+    expect(asked).toEqual([["Plan#Part", true], ["Plan#Part", false]]);
+    // With the pointer elsewhere, the modifier asks for nothing.
+    await act(async () => { plan.dispatchEvent(new MouseEvent("mouseout", { bubbles: true })); });
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true, metaKey: true })); });
+    expect(asked.length).toBe(2);
   });
 });

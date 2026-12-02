@@ -16,12 +16,13 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, a: Record<string, unknown>) => {
     switch (cmd) {
-      case "notebooks_list": return [{ id: "nb-1", path: "C:\\one", title: "Main", added: "" }];
+      case "notebooks_list": return [{ id: "nb-1", path: "C:\\one", title: "Main", added: "" }, { id: "nb-2", path: "C:\\two", title: "Work", added: "" }];
       case "index_pages": return [
         { notebook: "nb-1", path: "Here.md", kind: "md", title: "Here", mtimeMs: 1 },
         { notebook: "nb-1", path: "Target.md", kind: "md", title: "Target", mtimeMs: 1, aliases: ["The goal"] },
+        { notebook: "nb-2", path: "Remote.md", kind: "md", title: "Remote", mtimeMs: 1 },
       ];
-      case "file_read": return a.path === "Target.md" ? loaded(TARGET) : null;
+      case "file_read": return a.path === "Target.md" ? loaded(TARGET) : a.path === "Remote.md" ? loaded("# Remote\nGo to [[Sibling]].\n") : null;
       case "notebook_tree": return { entries: [{ path: "Here.md", kind: "page" }, { path: "Target.md", kind: "page" }], truncated: false };
       case "asset_base": return "http://hmfile.localhost/g1";
       case "lm": return { exit_code: 0, error: null, result: { notes: [] } };
@@ -41,7 +42,8 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 
 // The page's follow function keeps its identity between renders, as FileTab's does; a new one would draw every link again.
-const follow = (t: string) => { opened.push(t); };
+const followed: unknown[][] = [];
+const follow = (...args: unknown[]) => { opened.push(args[0] as string); followed.push(args); };
 function Reading({ text }: { text: string }) {
   const preview = useLinkPreview(here, files, follow);
   return <><PageView text={text} tabId="t" onLink={follow} onPreview={preview.request} />{preview.node}</>;
@@ -60,7 +62,8 @@ async function mount(node: React.ReactNode) {
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const card = () => document.querySelector<HTMLElement>(".page-preview");
 const fire = (el: Element, type: string, ctrl = false) => act(async () => { el.dispatchEvent(new MouseEvent(type, { bubbles: true, ctrlKey: ctrl, metaKey: ctrl })); });
-afterEach(async () => { await act(async () => root?.unmount()); root = null; host?.remove(); document.body.innerHTML = ""; opened.length = 0; });
+afterEach(async () => {
+  followed.length = 0; await act(async () => root?.unmount()); root = null; host?.remove(); document.body.innerHTML = ""; opened.length = 0; });
 
 describe("what a link names", () => {
   it("reads the heading or block part of a target", () => {
@@ -143,6 +146,17 @@ describe("hover preview in Reading", () => {
     await act(async () => { card()!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true })); });
     await wait(400);
     expect(card()).toBeNull();
+  });
+});
+
+describe("links inside a card", () => {
+  it("resolve from the previewed page's own notebook, not the page they were hovered from", async () => {
+    await mount(<Reading text={"See [[Work/Remote]]."} />);
+    await act(async () => { document.querySelector("a.wikilink")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
+    await wait(700);
+    const inner = card()!.querySelector<HTMLElement>("a.wikilink")!;
+    await act(async () => { inner.click(); });
+    expect(followed).toEqual([["Sibling", false, "Remote.md", "nb-2"]]);
   });
 });
 

@@ -51,9 +51,9 @@ function writeExplicit(from: FileRef, target: string, choice: Choice, env: PageE
  *  target, whether to open beside the current pane, and the page the link is in when that is an embedded page. */
 export function useFollowLink(from: FileRef, pages: string[], ask: (node: ReactNode) => void) {
   const client = useQueryClient();
-  return useCallback(async (target: string, split: boolean, at?: string) => {
+  return useCallback(async (target: string, split: boolean, at?: string, notebook?: string) => {
     const env = await loadEnv(client);
-    const source = at === undefined ? from : { ...from, path: at };
+    const source = at === undefined ? from : { notebook: notebook ?? from.notebook, path: at };
     const own = source.notebook === from.notebook ? pages : undefined;
     const hit = resolveLink(target, source, env, own);
     if ("ref" in hit) return openLinked(hit.ref, target, split);

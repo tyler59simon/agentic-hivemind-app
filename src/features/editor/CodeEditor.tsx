@@ -5,7 +5,7 @@ import { bracketMatching, foldGutter, foldKeymap, syntaxHighlighting, type Langu
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { diff } from "@codemirror/merge";
 import { Annotation, Compartment, EditorState, Transaction, type Extension, type TransactionSpec } from "@codemirror/state";
-import { drawSelection, EditorView, highlightActiveLine, highlightTrailingWhitespace, highlightWhitespace, keymap, lineNumbers, placeholder } from "@codemirror/view";
+import { drawSelection, EditorView, highlightActiveLine, highlightTrailingWhitespace, highlightWhitespace, keymap, lineNumbers, placeholder, ViewPlugin } from "@codemirror/view";
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { registerDropTarget } from "../notes/drops";
 import { editorHighlight } from "./highlight";
@@ -71,13 +71,15 @@ export function wikilinkSource(titles: () => string[], pageLinks: () => PageLink
         },
       }));
     // An alias leads to its page, so the link keeps the name the writer meant as its shown text, as Obsidian writes it.
-    for (const { alias, page } of aliases() ?? []) {
-      const text = `${page}|${alias}`;
+    // A vault's link style writes its own links, which have no alias form here.
+    for (const { alias, page } of styled ? [] : aliases() ?? []) {
       options.push({
         label: alias,
         detail: `alias of ${page}`,
         type: "text",
         apply: (view, _c, start, end) => {
+          // In a table row the separator is escaped, or the cell would split.
+          const text = `${page}${/^\s*\|/.test(view.state.doc.lineAt(start).text) ? "\\|" : "|"}${alias}`;
           const closed = view.state.sliceDoc(end, end + 2) === "]]";
           view.dispatch({ changes: { from: start, to: closed ? end + 2 : end, insert: `${text}]]` }, selection: { anchor: start + text.length + 2 } });
         },
@@ -338,7 +340,8 @@ export function editorExtensions(
       if (u.transactions.some((tr) => tr.annotation(replayDone))) latest.current.onChange(u.state.doc.toString());
       else if (u.transactions.some(isOwnEdit) && !isReplaying(u.view)) latest.current.onChange(u.state.doc.toString());
     }),
-    EditorView.domEventHandlers({
+    // The link handler and the link preview share one entry, which keeps the list a note has.
+    [EditorView.domEventHandlers({
       mousedown: (e) => {
         const el = (e.target as HTMLElement).closest<HTMLElement>("[data-wikilink]");
         // Cmd+click on macOS, where Ctrl+click is a right click.
@@ -347,29 +350,41 @@ export function editorExtensions(
         latest.current.onOpenLink(el.dataset.wikilink!, e.shiftKey);
         return true;
       },
-      // Like Obsidian's Live Preview, a page preview shows when the link modifier is held over a link (OBS-1).
-      mouseover: (e) => { hoverLink(e, latest.current.onPreviewLink); return false; },
-      mousemove: (e) => { hoverLink(e, latest.current.onPreviewLink); return false; },
-      mouseout: (e) => { hoverLink(e, latest.current.onPreviewLink, true); return false; },
-    }),
+    }), previewHover(() => latest.current.onPreviewLink)],
   ];
 }
 
-// The link a preview was last asked for, so a pointer that moves along it asks once.
-let hovered: HTMLElement | null = null;
-
-/** Ask for the preview of the `[[link]]` under the pointer while the link modifier is held; withdraw it when the pointer
- *  leaves the link or the modifier is let go. */
-function hoverLink(e: MouseEvent, ask: CodeEditorProps["onPreviewLink"], leaving = false) {
-  if (!ask) return;
-  const el = (e.target as HTMLElement).closest<HTMLElement>("[data-wikilink]");
-  if (leaving || !el || !linkClick(e)) {
-    if (hovered) { const gone = hovered; hovered = null; ask(gone.dataset.preview ?? gone.dataset.wikilink ?? "", null); }
-    return;
-  }
-  if (hovered === el) return;
-  hovered = el;
-  ask(el.dataset.preview ?? el.dataset.wikilink!, el.getBoundingClientRect());
+/** Like Obsidian's Live Preview, a page preview shows when the link modifier is held over a link (OBS-1). The link under the
+ *  pointer is tracked on its own, so pressing the modifier over a still pointer asks, and letting it go (or leaving the link)
+ *  withdraws the ask, even before the preview showed. */
+function previewHover(ask: () => CodeEditorProps["onPreviewLink"]) {
+  let over: HTMLElement | null = null;
+  let asked: { el: HTMLElement; target: string } | null = null;
+  const sync = (down: boolean) => {
+    const send = ask();
+    if (asked && (!down || asked.el !== over)) { const gone = asked; asked = null; send?.(gone.target, null); }
+    if (!asked && down && over && send) {
+      asked = { el: over, target: over.dataset.preview ?? over.dataset.wikilink! };
+      send(asked.target, over.getBoundingClientRect());
+    }
+  };
+  const held = (e: { ctrlKey: boolean; metaKey: boolean }) => linkClick({ ctrlKey: e.ctrlKey, metaKey: e.metaKey, button: 0 });
+  const pointer = (e: MouseEvent, leaving = false) => {
+    over = leaving ? null : (e.target as HTMLElement).closest<HTMLElement>("[data-wikilink]");
+    sync(held(e));
+  };
+  const key = (e: KeyboardEvent) => { if (e.key === "Control" || e.key === "Meta") sync(held(e)); };
+  return ViewPlugin.define(() => {
+    window.addEventListener("keydown", key);
+    window.addEventListener("keyup", key);
+    return { destroy() { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); sync(false); } };
+  }, {
+    eventHandlers: {
+      mouseover: (e) => { pointer(e); return false; },
+      mousemove: (e) => { pointer(e); return false; },
+      mouseout: (e) => { pointer(e, true); return false; },
+    },
+  });
 }
 
 /** A CodeMirror editor for a note, a Markdown page or a plain text file. */

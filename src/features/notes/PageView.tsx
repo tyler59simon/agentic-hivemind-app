@@ -31,7 +31,7 @@ const keepUrl = (url: string) => (url.startsWith(WIKI_PREFIX) || url.startsWith(
 
 /** Follow a `[[link]]`; `from` is the path of the page it is in when that is an embedded page, so it resolves from that
  *  page's folder (Codex review of 398b956, P2). */
-export type Follow = (target: string, split: boolean, from?: string) => void;
+export type Follow = (target: string, split: boolean, from?: string, notebook?: string) => void;
 
 /** Where a page's pictures load from: the grant's prefix, the page's folder under it, and the notebook's files (for
  *  `![[picture.png]]`). */

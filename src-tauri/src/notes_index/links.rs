@@ -534,37 +534,17 @@ mod tests {
 
     #[test]
     fn frontmatter_aliases_in_a_list_a_string_or_the_singular_key() {
-        assert_eq!(scan_markdown("---
-aliases: [Road map, \"Plan B\"]
----
-").aliases, ["Road map", "Plan B"]);
-        assert_eq!(scan_markdown("---
-aliases:
-  - One
-  - two
----
-").aliases, ["One", "two"]);
-        assert_eq!(scan_markdown("---
-aliases: Solo name
----
-").aliases, ["Solo name"]);
-        assert_eq!(scan_markdown("---
-alias: Single
----
-").aliases, ["Single"]);
-        assert_eq!(scan_markdown("---
-Aliases: [A, a, , B]
-alias: b
----
-").aliases, ["A", "B"]);
+        let aliases = |text: &str| scan_markdown(text).aliases;
+        assert_eq!(aliases("---\naliases: [Road map, \"Plan B\"]\n---\n"), ["Road map", "Plan B"]);
+        assert_eq!(aliases("---\naliases:\n  - One\n  - two\n---\n"), ["One", "two"]);
+        assert_eq!(aliases("---\naliases: Solo name\n---\n"), ["Solo name"]);
+        assert_eq!(aliases("---\nalias: Single\n---\n"), ["Single"]);
+        assert_eq!(aliases("---\nAliases: [A, a, , B]\nalias: b\n---\n"), ["A", "B"]);
+        // A comma inside quotes is part of the name.
+        assert_eq!(aliases("---\naliases: [\"Roadmap, Q4\", 'It, too', plain]\n---\n"), ["Roadmap, Q4", "It, too", "plain"]);
         // Not in a frontmatter block, or another key: no aliases.
-        assert!(scan_markdown("aliases: x
-").aliases.is_empty());
-        assert!(scan_markdown("---
-title: x
-aliasing: y
----
-").aliases.is_empty());
+        assert!(aliases("aliases: x\n").is_empty());
+        assert!(aliases("---\ntitle: x\naliasing: y\n---\n").is_empty());
     }
 
     #[test]

@@ -116,6 +116,18 @@ export function pdfPageOf(target: string): number | null {
 /** The page part of a link target: without its `#heading` or `^block` and without an alias. */
 export const pagePart = (target: string) => target.split("|")[0].split(/[#^]/)[0].trim();
 
+/** The shortest name that reaches `path` and no other page of `pages`: the page's name when it is unique, else the fewest trailing
+ *  folders that make it so (`Work/Plan`), without the extension. What `[[ ]]` completion writes for an alias (OBS-1). */
+export function unambiguousName(path: string, pages: string[]): string {
+  const parts = withoutExt(path).split("/");
+  const others = pages.filter((p) => low(p) !== low(path)).map((p) => low(withoutExt(p)));
+  for (let n = 1; n < parts.length; n++) {
+    const name = low(parts.slice(-n).join("/"));
+    if (!others.some((o) => o === name || o.endsWith(`/${name}`))) return parts.slice(-n).join("/");
+  }
+  return parts.join("/");
+}
+
 /** The pages of `notebook` whose front matter `aliases` include `name` (letter case ignored). `valid` limits them to files the
  *  caller knows exist, as the index may list a page that was just renamed or deleted. */
 function aliasHits(env: PageEnv, notebook: string, name: string, valid?: Set<string>): string[] {

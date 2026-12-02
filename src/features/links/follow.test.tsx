@@ -34,11 +34,13 @@ const opened: { tab: Record<string, unknown>; split: boolean }[] = [];
 const pagesAsked: (number | undefined)[] = [];
 let root: Root | null = null;
 let go: (target: string, split?: boolean) => Promise<void> = async () => {};
+let goFrom: (target: string, at: string, notebook?: string) => Promise<void> = async () => {};
 
 function Harness() {
   const [dialog, ask] = useState<ReactNode>(null);
   const follow = useFollowLink(from, pages["nb-1"], ask);
   go = (target, split = false) => follow(target, split) as Promise<void>;
+  goFrom = (target, at, notebook) => follow(target, false, at, notebook) as Promise<void>;
   return <>{dialog}</>;
 }
 
@@ -74,6 +76,13 @@ describe("following a link", () => {
     expect(opened).toEqual([{ tab: expect.objectContaining({ kind: "file", file: { notebook: "nb-2", path: "Solo.md" } }), split: false }]);
     await act(async () => { await go("Work/Plan", true); });
     expect(opened[1]).toMatchObject({ split: true, tab: { file: { notebook: "nb-2", path: "Plan.md" } } });
+  });
+
+  it("a link of an embedded or previewed page of another notebook resolves from that notebook (OBS-1)", async () => {
+    // `Plan` is a tie from the followed page's notebook, and the page's own from nb-2.
+    await act(async () => { await goFrom("Plan", "Page.md", "nb-2"); });
+    expect(opened).toEqual([{ tab: expect.objectContaining({ file: { notebook: "nb-2", path: "Plan.md" } }), split: false }]);
+    expect(document.querySelector("[role=dialog]")).toBeNull();
   });
 
   it("opens a memory note by its exact title, and sets its domain", async () => {

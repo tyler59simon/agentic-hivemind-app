@@ -108,7 +108,7 @@ function Card({ target, from, own, at, follow, onEnter, onLeave }: {
           {shown.note && <p className="muted small">{shown.note}</p>}
           <div className="page-preview-body">
             <PageView text={shown.text} tabId={`preview-${keyOf(shown.ref)}`} nested pictures={shown.pictures}
-              onLink={(t, split) => follow(t, split, shown.ref.path)} />
+              onLink={(t, split) => follow(t, split, shown.ref.path, shown.ref.notebook)} />
           </div>
         </>
       )}
@@ -148,7 +148,7 @@ export function useLinkPreview(from: FileRef, own: string[], follow: Follow): { 
     later(HOVER_DELAY, () => setOpen({ target, at: cardAt(rect, 320, 460) }));
   }, [open, later, close]);
   const node = open ? (
-    <Card key={`${open.target}`} target={open.target} from={from} own={own} at={open.at} follow={(t, s, at) => { close(); follow(t, s, at); }}
+    <Card key={`${open.target}`} target={open.target} from={from} own={own} at={open.at} follow={(t, s, at, nb) => { close(); follow(t, s, at, nb); }}
       onEnter={clear} onLeave={() => later(GRACE, close)} />
   ) : null;
   return { request, node };

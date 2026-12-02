@@ -188,6 +188,31 @@ fn scalar(value: &str) -> String {
     if quoted { v[1..v.len() - 1].to_string() } else { v.to_string() }
 }
 
+/// The items of an inline list: split at commas, except inside an item that starts with a quote (`"a, b"`).
+fn list_items(text: &str) -> Vec<String> {
+    let mut items = vec![String::new()];
+    let mut quote: Option<char> = None;
+    for c in text.chars() {
+        let item = items.last_mut().unwrap();
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+                item.push(c);
+            }
+            None if c == ',' => items.push(String::new()),
+            None => {
+                if matches!(c, '"' | '\'') && item.trim().is_empty() {
+                    quote = Some(c);
+                }
+                item.push(c);
+            }
+        }
+    }
+    items
+}
+
 /// A key: a letter, digit or `_`, then at most 63 of letters, digits, `_`, spaces, `.` and `-`, then `:` and a space or the end.
 fn pair_of(line: &str) -> Option<(String, String)> {
     let colon = line.find(':')?;
@@ -229,7 +254,7 @@ pub fn properties(front: &str) -> Vec<Prop> {
             continue;
         }
         if value.starts_with('[') && value.ends_with(']') {
-            out.extend(value[1..value.len() - 1].split(',').filter(|v| !v.trim().is_empty()).map(|v| Prop { key: k.clone(), value: scalar(v) }));
+            out.extend(list_items(&value[1..value.len() - 1]).into_iter().filter(|v| !v.trim().is_empty()).map(|v| Prop { key: k.clone(), value: scalar(&v) }));
         } else {
             out.push(Prop { key: k, value: scalar(&value) });
         }

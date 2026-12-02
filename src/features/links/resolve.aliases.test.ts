@@ -2,7 +2,7 @@
 // memory notes, and the page's own notebook is asked before the others.
 import { describe, expect, it } from "vitest";
 import { buildEnv } from "./env";
-import { resolveLink, resolveWritten } from "./resolve";
+import { resolveLink, resolvePage, resolveWritten, unambiguousName } from "./resolve";
 
 const notebooks = [{ id: "nb-1", title: "Main" }, { id: "nb-2", title: "Work" }];
 const indexed = [
@@ -58,5 +58,21 @@ describe("alias resolution", () => {
 
   it("a link written as `[[Alias]]` resolves through resolveWritten, as the backlinks panel asks", () => {
     expect(resolveWritten({ raw: "Q4 map", kind: "wiki" }, from, env)).toEqual({ ref: { notebook: "nb-1", path: "Roadmap.md" } });
+  });
+});
+
+describe("the name completion writes for an alias", () => {
+  const pages = ["Personal/Plan.md", "Work/Plan.md", "Work/Deep/Plan.md", "Inbox.md", "Work/Solo.md"];
+  it("is the page's name when it is unique, else the fewest folders that single it out", () => {
+    expect(unambiguousName("Inbox.md", pages)).toBe("Inbox");
+    expect(unambiguousName("Work/Solo.md", pages)).toBe("Solo");
+    expect(unambiguousName("Personal/Plan.md", pages)).toBe("Personal/Plan");
+    expect(unambiguousName("Work/Plan.md", pages)).toBe("Work/Plan");
+    expect(unambiguousName("Work/Deep/Plan.md", pages)).toBe("Deep/Plan");
+  });
+  it("reaches the picked file from a page next to another page of the same name", () => {
+    const from = { notebook: "nb-1", path: "Personal/Today.md" };
+    expect(resolvePage("Plan", from, pages)).toEqual({ ref: { notebook: "nb-1", path: "Personal/Plan.md" } });
+    for (const path of pages) expect(resolvePage(unambiguousName(path, pages), from, pages)).toEqual({ ref: { notebook: "nb-1", path } });
   });
 });

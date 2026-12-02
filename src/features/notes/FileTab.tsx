@@ -28,6 +28,7 @@ import { DocumentHeader, HISTORY_MODE as HISTORY, MARKDOWN_MODES } from "../edit
 import { FileHistory } from "../history/FileHistory";
 import { PageMergeDialog } from "../editor/MergeDialog";
 import { useFollowLink } from "../links/follow";
+import { unambiguousName } from "../links/resolve";
 import { useLinkPreview } from "../preview/LinkPreview";
 import { pagesQuery } from "../../lib/noteindex";
 import { linkStyleOf, linkTo } from "../links/linkStyle";
@@ -311,7 +312,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
   // The names pages give themselves in front matter, for `[[` completion (OBS-1); the index lists them.
   const indexed = useQuery({ ...pagesQuery(), enabled: markdown && !loose });
   const aliases = useCallback(() => (indexed.data ?? []).filter((p) => p.notebook === ref.notebook && p.aliases?.length)
-    .flatMap((p) => p.aliases!.map((alias) => ({ alias, page: pageTitle(p.path) }))), [indexed.data, ref.notebook]);
+    .flatMap((p) => p.aliases!.map((alias) => ({ alias, page: unambiguousName(p.path, pages.filter(isMarkdown)) }))), [indexed.data, ref.notebook, pages]);
   const preview = useLinkPreview(ref, pages, follow);
   // A canvas that cannot be held as a board opens as Source with the reason, and nothing is written (NS-7C). The tab stays
   // in Source until the user picks Board, so typing the fix does not flip the view under the cursor.

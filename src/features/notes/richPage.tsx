@@ -27,7 +27,7 @@ export interface RichPage {
   base?: string;
   loose: boolean;
   /** Follow a `[[link]]` as the page does; `from` is an embedded page's path. */
-  follow: (target: string, split: boolean, from?: string) => void;
+  follow: (target: string, split: boolean, from?: string, notebook?: string) => void;
   /** Whether the page can take a link now (not read-only or loading). */
   takesLink: () => boolean;
   /** The notebook's vault link style (NS-9A); none for a notebook that is not a vault. */
