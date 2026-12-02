@@ -62,18 +62,32 @@ export const appendPdfMarkup = async (bytes: Uint8Array, annotations: NewPdfAnno
   return res instanceof Uint8Array ? new Uint8Array(res) : new Uint8Array(res as ArrayBuffer);
 };
 
-/** A text-markup annotation for `pdfAnnotate`; `quadPoints` are in the page's default user space, 8 numbers per quad
- *  (top-left, top-right, bottom-left, bottom-right). */
+/** An annotation to add (or the change to one already in the file, when `target` is set) for `pdfAnnotate`. Geometry is in the page's
+ *  default user space; `quadPoints` are 8 numbers per quad (top-left, top-right, bottom-left, bottom-right). Mirrors `NewAnnot` in
+ *  `src-tauri/src/pdf_annots.rs`. */
 export interface NewPdfAnnotation {
   page: number;
-  subtype: "Highlight" | "Underline" | "StrikeOut";
-  quadPoints: number[];
-  color: string;
-  opacity: number;
+  /** `Highlight`, `Underline`, `StrikeOut`, `Ink`, `Text` or `FreeText`; ignored for a change or delete. */
+  subtype: string;
+  quadPoints?: number[];
+  /** `#rrggbb`; for `FreeText` the text colour. Left out on a change that keeps the colour. */
+  color?: string;
+  opacity?: number;
   contents?: string;
   author?: string;
   created?: string;
   id?: string;
+  /** `[x1, y1, x2, y2]`: the box of a `Text` (icon) or `FreeText`, or the new box on a move. */
+  rect?: number[];
+  inkList?: number[][];
+  width?: number;
+  fontSize?: number;
+  align?: number;
+  icon?: "Comment" | "Note";
+  fill?: string;
+  /** Object number of an annotation in the file to change or delete. */
+  target?: number;
+  delete?: boolean;
 }
 
 /** Append annotations to the PDF on disk as an incremental update (the original bytes stay as they are). */

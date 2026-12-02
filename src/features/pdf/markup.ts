@@ -3,7 +3,7 @@
 // becomes one quad. The four corners are taken as the reader sees them (top-left, top-right, bottom-left, bottom-right on screen) and
 // mapped through the page viewport (`convertToPdfPoint`), which already holds zoom, `/UserUnit`, page rotation and the crop box offset.
 // A reader's "bottom edge" of the quad is therefore the bottom of the text on screen, also on a rotated page.
-import type { PdfMarkup } from "./pdfWriter";
+import type { PdfAnnotEdit, PdfMarkup } from "./pdfWriter";
 
 export interface ClientRect { left: number; top: number; right: number; bottom: number }
 
@@ -85,9 +85,42 @@ export function markupOpacity(subtype: PdfMarkup["subtype"], hex: string): numbe
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.75 ? 1 : 0.4;
 }
 
+const clip = (t: string) => (t.length > 40 ? `${t.slice(0, 40)}...` : t);
+
 /** One line of the list of unsaved changes. */
 export function markupLabel(m: PdfMarkup, pageNumber: number): string {
-  const kind = m.subtype === "StrikeOut" ? "Strikethrough" : m.subtype;
-  const text = m.text.length > 40 ? `${m.text.slice(0, 40)}...` : m.text;
+  const kind = m.subtype === "StrikeOut" ? "Strikethrough" : m.subtype === "Ink" ? "Freehand drawing" : m.subtype === "Text" ? "Sticky note" : m.subtype === "FreeText" ? "Text box" : m.subtype;
+  const text = clip(m.text);
   return `${kind}, page ${pageNumber}${text ? `: "${text}"` : ""}`;
+}
+
+/** The kind of an annotation as the user knows it. */
+export function annotKind(subtype: string): string {
+  return subtype === "StrikeOut" ? "strikethrough" : subtype === "Ink" ? "freehand drawing" : subtype === "Text" ? "sticky note" : subtype === "FreeText" ? "text box" : subtype.toLowerCase();
+}
+
+/** One line of the list of unsaved changes for a change to an annotation already in the file. */
+export function editLabel(e: PdfAnnotEdit, pageNumber: number): string {
+  if (e.delete) return `Delete ${annotKind(e.subtype)}, page ${pageNumber}`;
+  const what = [e.contents !== undefined ? `text "${clip(e.contents)}"` : "", e.color ? "colour" : "", e.rect ? "position" : ""].filter(Boolean).join(", ");
+  return `Change ${annotKind(e.subtype)}, page ${pageNumber}: ${what}`;
+}
+
+/** pdf.js writes the id of an indirect object as `12R` (or `12R3` for generation 3): the object number is what the writer needs. Null for
+ *  an annotation with no object of its own. */
+export function annotTarget(id: string): number | null {
+  const m = /^(\d+)R\d*$/.exec(id);
+  return m ? Number(m[1]) : null;
+}
+
+/** The characters the Helvetica of a text box's appearance can draw (WinAnsi); the writer refuses any other. */
+const WIN_ANSI_EXTRA = "\u20ac\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u017d\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u017e\u0178";
+export function unsupportedChars(text: string): string[] {
+  const bad = new Set<string>();
+  for (const c of text) {
+    const u = c.codePointAt(0)!;
+    const ok = (u >= 0x20 && u <= 0x7e) || (u >= 0xa0 && u <= 0xff) || WIN_ANSI_EXTRA.includes(c) || c === "\n" || c === "\r" || c === "\t";
+    if (!ok) bad.add(c);
+  }
+  return [...bad];
 }

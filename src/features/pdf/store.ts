@@ -6,7 +6,8 @@ import { docKey, movedPath, type FileRef } from "../../documents/keys";
 import { appendPdfMarkup, pdfAnnotate, pdfBytes, pdfMeta, restorePdfVersion, savePdfBytes, type NewPdfAnnotation } from "../../lib/pdf";
 import type { Stamp } from "../../lib/notebooks";
 import { useWorkspace } from "../../workspace/store";
-import type { PdfAnnotation, PdfEdits, PdfFormFieldInfo, PdfMarkup, PdfPageSpec } from "./pdfWriter";
+import { annotTarget, markupOpacity } from "./markup";
+import type { PdfAnnotEdit, PdfAnnotation, PdfEdits, PdfFormFieldInfo, PdfMarkup, PdfPageSpec } from "./pdfWriter";
 
 export type PdfStatus = "loading" | "clean" | "dirty" | "saving" | "stale" | "readOnly" | "error";
 
@@ -33,10 +34,12 @@ export interface PdfSession {
   past: PdfEdits[];
   future: PdfEdits[];
   version: number;
+  /** Names the typing that made the last edit: further typing in the same field extends that edit instead of adding an undo step each. */
+  typing?: string | null;
   error: string | null;
 }
 
-const emptyEdits = (): PdfEdits => ({ pages: [], annotations: [], markups: [], formValues: {} });
+const emptyEdits = (): PdfEdits => ({ pages: [], annotations: [], markups: [], annotEdits: [], formValues: {} });
 
 const initial: PdfSession = {
   status: "loading",
@@ -174,7 +177,7 @@ export async function openPdf(ref: FileRef, force = false): Promise<void> {
       savedMarkups: [],
       formFields: info.formFields,
       // `formValues` stays empty until the user explicitly modifies a field so untouched fields are never rewritten.
-      edits: { pages: info.pages, annotations: [], markups: [], formValues: {} },
+      edits: { pages: info.pages, annotations: [], markups: [], annotEdits: [], formValues: {} },
       past: [],
       future: [],
       version: p.version + 1,
@@ -186,13 +189,13 @@ export async function openPdf(ref: FileRef, force = false): Promise<void> {
   }
 }
 
-export function mutatePdf(key: string, fn: (edits: PdfEdits) => PdfEdits) {
+export function mutatePdf(key: string, fn: (edits: PdfEdits) => PdfEdits, typing: string | null = null) {
   setSession(key, (p) => {
     if (p.status === "readOnly" || p.status === "loading" || p.status === "error") return p;
     const nextEdits = fn(p.edits);
     if (nextEdits === p.edits) return p;
-    const past = [...p.past, p.edits].slice(-MAX_UNDO);
-    return { ...p, edits: nextEdits, past, future: [], rev: p.rev + 1, status: "dirty", error: null };
+    const past = typing && p.typing === typing && p.past.length ? p.past : [...p.past, p.edits].slice(-MAX_UNDO);
+    return { ...p, edits: nextEdits, past, future: [], rev: p.rev + 1, status: "dirty", error: null, typing };
   });
 }
 
@@ -200,9 +203,34 @@ export function addPdfAnnotation(key: string, ann: PdfAnnotation) {
   mutatePdf(key, (e) => ({ ...e, annotations: [...e.annotations, ann] }));
 }
 
-/** A text markup made from a selection: it is saved as a real annotation, appended to the file. */
+/** A text markup made from a selection, a freehand drawing, a sticky note or a text box: it is saved as a real annotation, appended to the file. */
 export function addPdfMarkup(key: string, markup: PdfMarkup) {
   mutatePdf(key, (e) => ({ ...e, markups: [...(e.markups ?? []), markup] }));
+}
+
+/** Change a pending annotation (its text, colour or place). */
+export function updatePdfMarkup(key: string, id: string, patch: Partial<PdfMarkup>, typing: string | null = null) {
+  mutatePdf(key, (e) => {
+    if (!(e.markups ?? []).some((m) => m.id === id)) return e;
+    return { ...e, markups: (e.markups ?? []).map((m) => (m.id === id ? { ...m, ...patch } : m)) };
+  }, typing);
+}
+
+export function removePdfMarkup(key: string, id: string) {
+  mutatePdf(key, (e) => ((e.markups ?? []).some((m) => m.id === id) ? { ...e, markups: (e.markups ?? []).filter((m) => m.id !== id) } : e));
+}
+
+let editSeq = 0;
+
+/** Change or delete an annotation that is already in the file. One entry stays for each annotation: a later change merges into it, and a
+ *  delete replaces it. The file is not touched until the save appends the new version. */
+export function changePdfAnnotation(key: string, change: Omit<PdfAnnotEdit, "eid" | "created">, typing: string | null = null) {
+  mutatePdf(key, (e) => {
+    const list = e.annotEdits ?? [];
+    const old = list.find((x) => x.id === change.id);
+    const entry: PdfAnnotEdit = { ...(change.delete ? {} : old), ...change, eid: `edit-${Date.now().toString(36)}-${++editSeq}`, created: new Date().toISOString() };
+    return { ...e, annotEdits: old ? list.map((x) => (x.id === change.id ? entry : x)) : [...list, entry] };
+  }, typing);
 }
 
 export function updatePdfAnnotation(key: string, id: string, patch: Partial<PdfAnnotation>) {
@@ -213,7 +241,7 @@ export function updatePdfAnnotation(key: string, id: string, patch: Partial<PdfA
 }
 
 export function removePdfAnnotation(key: string, id: string) {
-  mutatePdf(key, (e) => ({ ...e, annotations: e.annotations.filter((a) => a.id !== id) }));
+  mutatePdf(key, (e) => (e.annotations.some((a) => a.id === id) ? { ...e, annotations: e.annotations.filter((a) => a.id !== id) } : e));
 }
 
 export function setPdfFormValue(key: string, name: string, value: string | boolean | string[]) {
@@ -240,7 +268,7 @@ export function reorderPdfPages(key: string, fromIdx: number, toIdx: number) {
 export function deletePdfPage(key: string, pageId: string) {
   mutatePdf(key, (e) => {
     if (e.pages.length <= 1) return e;
-    return { ...e, pages: e.pages.filter((p) => p.id !== pageId), annotations: e.annotations.filter((a) => a.pageId !== pageId), markups: (e.markups ?? []).filter((m) => m.pageId !== pageId) };
+    return { ...e, pages: e.pages.filter((p) => p.id !== pageId), annotations: e.annotations.filter((a) => a.pageId !== pageId), markups: (e.markups ?? []).filter((m) => m.pageId !== pageId), annotEdits: (e.annotEdits ?? []).filter((x) => x.pageId !== pageId) };
   });
 }
 
@@ -286,7 +314,7 @@ export function undoPdf(key: string) {
   setSession(key, (p) => {
     if (!p.past.length) return p;
     const prev = p.past[p.past.length - 1];
-    return { ...p, edits: prev, past: p.past.slice(0, -1), future: [p.edits, ...p.future], rev: p.rev + 1, status: "dirty" };
+    return { ...p, edits: prev, past: p.past.slice(0, -1), future: [p.edits, ...p.future], rev: p.rev + 1, status: "dirty", typing: null };
   });
 }
 
@@ -294,7 +322,7 @@ export function redoPdf(key: string) {
   setSession(key, (p) => {
     if (!p.future.length) return p;
     const next = p.future[0];
-    return { ...p, edits: next, past: [...p.past, p.edits], future: p.future.slice(1), rev: p.rev + 1, status: "dirty" };
+    return { ...p, edits: next, past: [...p.past, p.edits], future: p.future.slice(1), rev: p.rev + 1, status: "dirty", typing: null };
   });
 }
 
@@ -306,6 +334,9 @@ export function needsRewrite(edits: PdfEdits, basePages: number): boolean {
 
 export const SIGNED_REASON = "This PDF has a digital signature. Changing pages or adding flattened content would invalidate it. Annotations can still be added.";
 
+/** Existing annotations are found by object number, and a rewrite renumbers the objects: the two cannot share a save. */
+export const CHANGES_NEED_OWN_SAVE = "Changes to annotations already in the file cannot be saved together with page edits or flattened content. Save one of them first.";
+
 export const CERTIFIED_REASON = "This PDF is certified: its author allows no changes, so annotations cannot be added.";
 
 /** A certifying signature with permission 1 or 2 forbids new annotations. */
@@ -316,18 +347,41 @@ export const forbidsMarkup = (certified: 1 | 2 | 3 | null | undefined) => certif
 export async function pdfBytesWithEdits(s: PdfSession): Promise<Uint8Array> {
   if (!s.baseBytes) throw new Error("This PDF is not open");
   let bytes = s.baseBytes;
-  if (needsRewrite(s.edits, s.basePages)) bytes = await (await import("./pdfWriter")).applyPdfEdits(bytes, s.mergedSources, s.edits);
-  const payload = markupPayload(s.edits, s.edits.markups ?? []);
+  const changes = s.edits.annotEdits ?? [];
+  if (needsRewrite(s.edits, s.basePages)) {
+    if (changes.length) throw new Error(CHANGES_NEED_OWN_SAVE);
+    bytes = await (await import("./pdfWriter")).applyPdfEdits(bytes, s.mergedSources, s.edits);
+  }
+  const payload = markupPayload(s.edits, s.edits.markups ?? [], changes);
   return payload.length ? appendPdfMarkup(bytes, payload) : bytes;
 }
 
-/** The markups as `pdf_annotate` takes them; the page index is the page's place in the saved file. */
-export function markupPayload(edits: PdfEdits, markups: PdfMarkup[]): NewPdfAnnotation[] {
+/** The pending annotations and changes as `pdf_annotate` takes them; the page index is the page's place in the saved file. */
+export function markupPayload(edits: PdfEdits, markups: PdfMarkup[], changes: PdfAnnotEdit[] = []): NewPdfAnnotation[] {
   const out: NewPdfAnnotation[] = [];
   for (const m of markups) {
     const page = edits.pages.findIndex((p) => p.id === m.pageId);
     if (page < 0) continue;
-    out.push({ page, subtype: m.subtype, quadPoints: m.quads, color: m.color, opacity: m.opacity, created: m.created, id: m.id });
+    const base = { page, subtype: m.subtype, color: m.color, opacity: m.opacity, created: m.created, id: m.id };
+    if (m.subtype === "Ink") out.push({ ...base, inkList: m.ink ?? [], width: m.width });
+    else if (m.subtype === "Text") out.push({ ...base, rect: m.rect, contents: m.text });
+    // A text box with no text is not saved: the writer refuses one.
+    else if (m.subtype === "FreeText") { if (m.text.trim()) out.push({ ...base, rect: m.rect, contents: m.text, fontSize: m.fontSize }); }
+    else out.push({ ...base, quadPoints: m.quads });
+  }
+  for (const c of changes) {
+    const page = edits.pages.findIndex((p) => p.id === c.pageId);
+    const target = annotTarget(c.id);
+    if (page < 0 || target === null) continue;
+    const out1: NewPdfAnnotation = { page, subtype: c.subtype, target, created: c.created };
+    if (c.delete) out1.delete = true;
+    if (c.contents !== undefined) out1.contents = c.contents;
+    if (c.color) {
+      out1.color = c.color;
+      if (c.subtype === "Highlight") out1.opacity = markupOpacity("Highlight", c.color);
+    }
+    if (c.rect) out1.rect = c.rect;
+    out.push(out1);
   }
   return out;
 }
@@ -363,12 +417,19 @@ export async function savePdfSession(key: string, opts: { forceOverwrite?: boole
       return false;
     }
     const markups = edits.markups ?? [];
+    const changes = edits.annotEdits ?? [];
+    if (rewrite && changes.length) {
+      setSession(key, (p) => ({ ...p, error: CHANGES_NEED_OWN_SAVE }));
+      return false;
+    }
     const append = rewrite ? markups : markups.filter((m) => !latest.savedMarkups.includes(m.id));
-    if (append.length && forbidsMarkup(latest.certified)) {
+    const appendChanges = changes.filter((c) => !latest.savedMarkups.includes(c.eid));
+    const payload = markupPayload(edits, append, appendChanges);
+    if ((append.length || appendChanges.length) && forbidsMarkup(latest.certified)) {
       setSession(key, (p) => ({ ...p, error: CERTIFIED_REASON }));
       return false;
     }
-    if (!rewrite && !append.length) {
+    if (!rewrite && !payload.length) {
       // Nothing to write (markup made and undone): the session is clean again. Markup that an earlier save appended needs a reload.
       if (latest.savedMarkups.length || latest.status === "stale") await openPdf(ref, true);
       else setSession(key, (p) => (p.rev === saveRev ? { ...p, status: "clean", error: null } : p));
@@ -387,11 +448,11 @@ export async function savePdfSession(key: string, opts: { forceOverwrite?: boole
         // append leaves the file as it was. The markup is the last revision.
         const { applyPdfEdits } = await import("./pdfWriter");
         const outBytes = await applyPdfEdits(baseBytes, merged, edits);
-        const outcome = await savePdfBytes(ref.notebook, ref.path, outBytes, pre, "you", markupPayload(edits, append));
+        const outcome = await savePdfBytes(ref.notebook, ref.path, outBytes, pre, "you", payload);
         if (outcome.status !== "saved") return failed(outcome);
         stamp = { sha256: outcome.sha256, size: outcome.size, mtimeMs: outcome.mtimeMs };
       } else {
-        const outcome = await pdfAnnotate(ref.notebook, ref.path, stamp, markupPayload(edits, append), "you");
+        const outcome = await pdfAnnotate(ref.notebook, ref.path, stamp, payload, "you");
         if (outcome.status !== "saved") return failed(outcome);
         stamp = { sha256: outcome.sha256, size: outcome.size, mtimeMs: outcome.mtimeMs };
       }
@@ -400,7 +461,7 @@ export async function savePdfSession(key: string, opts: { forceOverwrite?: boole
       if (cur.rev !== saveRev) {
         // User added further edits while the save was in flight: keep newer edits on top of the pre-save base,
         // advance `stamp` to the saved disk stamp, and stay dirty so the next save writes everything cleanly.
-        const ids = append.map((m) => m.id);
+        const ids = [...append.map((m) => m.id), ...appendChanges.map((c) => c.eid)];
         setSession(key, (p) => ({ ...p, stamp, saving: false, status: "dirty", error: null, savedMarkups: rewrite ? ids : [...p.savedMarkups, ...ids] }));
         return true;
       }

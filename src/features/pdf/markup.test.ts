@@ -107,3 +107,29 @@ describe("markup defaults", () => {
     expect(markupLabel(m, 3)).toBe(`Strikethrough, page 3: "${"x".repeat(40)}..."`);
   });
 });
+
+describe("annotation ids, labels and text a text box can draw", () => {
+  it("reads the object number from a pdf.js id and refuses an annotation with no object of its own", async () => {
+    const { annotTarget } = await import("./markup");
+    expect(annotTarget("12R")).toBe(12);
+    expect(annotTarget("40R2")).toBe(40);
+    expect(annotTarget("pdfjs_internal_id_77")).toBeNull();
+  });
+
+  it("labels pending annotations and changes for the list of unsaved changes", async () => {
+    const { editLabel, markupLabel } = await import("./markup");
+    const base = { id: "a", pageId: "p", quads: [], color: "#000000", opacity: 1, created: "" };
+    expect(markupLabel({ ...base, subtype: "Ink", text: "" }, 2)).toBe("Freehand drawing, page 2");
+    expect(markupLabel({ ...base, subtype: "Text", text: "Check" }, 1)).toBe('Sticky note, page 1: "Check"');
+    expect(markupLabel({ ...base, subtype: "FreeText", text: "Hello" }, 1)).toBe('Text box, page 1: "Hello"');
+    const edit = { eid: "e", id: "12R", pageId: "p", subtype: "FreeText", created: "" };
+    expect(editLabel({ ...edit, delete: true }, 3)).toBe("Delete text box, page 3");
+    expect(editLabel({ ...edit, contents: "Hi", color: "#111111", rect: [0, 0, 1, 1] }, 3)).toBe('Change text box, page 3: text "Hi", colour, position');
+  });
+
+  it("finds the characters outside WinAnsi that the writer would refuse", async () => {
+    const { unsupportedChars } = await import("./markup");
+    expect(unsupportedChars("Café “quoted” €5\nnext")).toEqual([]);
+    expect(unsupportedChars("日本 日")).toEqual(["日", "本"]);
+  });
+});

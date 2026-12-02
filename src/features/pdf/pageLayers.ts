@@ -1,3 +1,5 @@
+import { annotTarget } from "./markup";
+
 // Helpers for the two pdf.js layers drawn over a page canvas (PDF-1 Stage A): the text layer (`TextLayer`) and the annotation layer
 // (`AnnotationLayer`). Annotations made by other apps are drawn into the canvas from their appearance streams by `page.render` with
 // `annotationMode: ENABLE`; the annotation layer adds the HTML that cannot be drawn there, which for now is the link rectangles.
@@ -16,13 +18,19 @@ interface AnnotationData {
   hidden?: boolean;
 }
 
-/** A sticky note (`/Text`) as pdf.js reports it. */
-export interface NoteData extends AnnotationData {
+/** The rest of what the viewer reads from pdf.js for an annotation it can select. */
+export interface SelectableData extends AnnotationData {
   id: string;
+  subtype?: string;
   rect: number[];
+  color?: ArrayLike<number> | null;
+  contentsObj?: { str?: string };
+}
+
+/** A sticky note (`/Text`) as pdf.js reports it. */
+export interface NoteData extends SelectableData {
   hasAppearance?: boolean;
   titleObj?: { str?: string };
-  contentsObj?: { str?: string };
 }
 
 const asked = new WeakMap<object, Promise<NoteData[]>>();
@@ -71,4 +79,10 @@ export function nonEmptyDivs(strings: readonly string[], divs: readonly HTMLElem
   const out: HTMLElement[] = [];
   for (let i = 0; i < strings.length; i++) if (strings[i]) out.push(divs[i]);
   return out;
+}
+
+/** What the viewer lets the user select in Edit mode: every annotation that has an object of its own in the file (so it can be found again
+ *  by its number) except links, form widgets and popups, which are not changed here. */
+export function selectableAnnotations(all: readonly SelectableData[]): SelectableData[] {
+  return all.filter((a) => !a.hidden && a.subtype !== "Link" && a.subtype !== "Widget" && a.subtype !== "Popup" && a.rect?.length === 4 && annotTarget(a.id) !== null);
 }

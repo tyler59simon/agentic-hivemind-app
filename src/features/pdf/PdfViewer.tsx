@@ -20,12 +20,12 @@ import { loadPdfjs, openPdfJsDocument } from "../../lib/pdfjs";
 import { toast } from "../../ui/toast";
 import { TabZoomControl } from "../../ui/ZoomControl";
 import type { Tab } from "../../workspace/store";
-import { extractPdfPageSpecs, type PdfAnnotation, type PdfFormFieldInfo, type PdfMarkup, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
-import { markupLabel, markupOpacity, rectsToQuads, selectionInLayer } from "./markup";
-import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, inertLinkService, noteAnnotations, nonEmptyDivs, noteTitle } from "./pageLayers";
+import { extractPdfPageSpecs, type PdfAnnotEdit, type PdfAnnotation, type PdfFormFieldInfo, type PdfMarkup, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
+import { annotKind, editLabel, markupLabel, markupOpacity, rectsToQuads, selectionInLayer, unsupportedChars } from "./markup";
+import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, inertLinkService, noteAnnotations, nonEmptyDivs, noteTitle, selectableAnnotations, type NoteData } from "./pageLayers";
 import { SignatureModal } from "./SignatureModal";
 import {
-  addPdfAnnotation, addPdfMarkup, clearPdfPage, deletePdfPage, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
+  addPdfAnnotation, addPdfMarkup, changePdfAnnotation, clearPdfPage, deletePdfPage, removePdfMarkup, updatePdfMarkup, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
   CERTIFIED_REASON, forbidsMarkup, reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
 } from "./store";
 import {
@@ -161,6 +161,64 @@ type AnnGesture =
   | { kind: "resize"; ann: PdfAnnotation; corner: Corner; startBox: { left: number; top: number; width: number; height: number }; sx: number; sy: number; last: PdfAnnotation }
   | { kind: "endpoint"; ann: Extract<PdfAnnotation, { kind: "shape" }>; end: "p1" | "p2"; last: PdfAnnotation };
 
+/** An annotation the user can select on a page: one of ours not yet saved (`pending`), or one already in the file, ours or another app's. */
+interface PageItem {
+  key: string;
+  pending: boolean;
+  subtype: string;
+  /** Box in user space, [x1, y1, x2, y2], with a pending move applied. */
+  rect: number[];
+  text: string;
+  color: string | null;
+  /** The change is a delete: the item is shown struck out and cannot be selected. */
+  deleted: boolean;
+  /** A change is waiting to be saved. */
+  changed: boolean;
+  movable: boolean;
+  hasText: boolean;
+  recolor: boolean;
+}
+
+const MOVABLE = ["Ink", "Text", "FreeText"];
+const TEXTUAL = ["Text", "FreeText", "Highlight", "Underline", "StrikeOut"];
+const RECOLOURABLE = ["Highlight", "Underline", "StrikeOut", "Ink", "Text", "FreeText"];
+const NOTE_SIZE = 20;
+
+const hex2 = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+const rgbHex = (c?: ArrayLike<number> | null) => (c && c.length >= 3 ? `#${hex2(c[0])}${hex2(c[1])}${hex2(c[2])}` : null);
+
+function inkBounds(ink: number[][], width: number): number[] {
+  const xs = ink.flatMap((s) => s.filter((_, i) => i % 2 === 0)), ys = ink.flatMap((s) => s.filter((_, i) => i % 2 === 1));
+  const pad = width / 2;
+  return [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad];
+}
+
+const shiftRect = (r: number[], dx: number, dy: number) => [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
+const shiftInk = (ink: number[][], dx: number, dy: number) => ink.map((s) => s.map((v, i) => v + (i % 2 === 0 ? dx : dy)));
+
+function pendingItem(m: PdfMarkup): PageItem | null {
+  if (m.subtype !== "Ink" && m.subtype !== "Text" && m.subtype !== "FreeText") return null;
+  const rect = m.subtype === "Ink" ? inkBounds(m.ink ?? [], m.width ?? 2.5) : m.rect ?? [0, 0, 0, 0];
+  return { key: m.id, pending: true, subtype: m.subtype, rect, text: m.text, color: m.color, deleted: false, changed: false, movable: true, hasText: m.subtype !== "Ink", recolor: true };
+}
+
+function existingItem(a: NoteData, change: PdfAnnotEdit | undefined): PageItem {
+  const subtype = a.subtype ?? "";
+  return {
+    key: a.id,
+    pending: false,
+    subtype,
+    rect: change?.rect ?? a.rect,
+    text: change?.contents ?? a.contentsObj?.str ?? "",
+    color: change?.color ?? rgbHex(a.color),
+    deleted: !!change?.delete,
+    changed: !!change,
+    movable: MOVABLE.includes(subtype),
+    hasText: TEXTUAL.includes(subtype),
+    recolor: RECOLOURABLE.includes(subtype),
+  };
+}
+
 interface PageCardProps {
   spec: PdfPageSpec;
   index: number;
@@ -182,10 +240,20 @@ interface PageCardProps {
   activeMatchSpans: ReadonlySet<number>;
   /** Text markup not yet saved on this page: drawn as an overlay until the file's own appearance stream takes over. */
   markups: PdfMarkup[];
+  /** Changes waiting to be saved to annotations already in the file, on this page. */
+  changes: PdfAnnotEdit[];
+  /** The file's own annotations can be selected and changed (Edit mode, and the file allows annotations). */
+  canEditExisting: boolean;
   /** A digital signature is on the file: form values would need a full rewrite. */
   formsLocked: boolean;
   registerMarkupSource: (pageId: string, source: MarkupSource | null) => void;
   onSelectAnn: (id: string | null) => void;
+  onAddMarkup: (m: PdfMarkup) => void;
+  onUpdateMarkup: (id: string, patch: Partial<PdfMarkup>, typing?: string) => void;
+  onRemoveMarkup: (id: string) => void;
+  onChangeExisting: (change: Omit<PdfAnnotEdit, "eid" | "created">, typing?: string) => void;
+  /** A one-shot tool (note, text box) has made its annotation: back to Select. */
+  onToolDone: () => void;
   onPageSize: (pageId: string, w: number, h: number) => void;
   onAddAnn: (ann: PdfAnnotation) => void;
   onUpdateAnn: (id: string, patch: Partial<PdfAnnotation>) => void;
@@ -195,8 +263,8 @@ interface PageCardProps {
 
 function PdfPageCard({
   spec, index, inWindow, baseDoc, mergedDocs, scale, displayScale, editing, tool, color, selectedAnn,
-  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, formsLocked, registerMarkupSource,
-  onSelectAnn, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
+  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, canEditExisting, formsLocked, registerMarkupSource,
+  onSelectAnn, onAddMarkup, onUpdateMarkup, onRemoveMarkup, onChangeExisting, onToolDone, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
 }: PageCardProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -212,7 +280,7 @@ function PdfPageCard({
   // What the pdf.js text layer is built from: the page, its text and the viewport (for its rotation and user unit).
   const [layerSrc, setLayerSrc] = useState<{ page: PDFPageProxy; text: Awaited<ReturnType<PDFPageProxy["getTextContent"]>>; vp: PageViewport } | null>(null);
   // The same for the annotation layer, which has its own request so the text does not wait for it.
-  const [annotSrc, setAnnotSrc] = useState<{ page: PDFPageProxy; vp: PageViewport; links: ReturnType<typeof annotationsForLayer>; notes: ReturnType<typeof noteAnnotations> } | null>(null);
+  const [annotSrc, setAnnotSrc] = useState<{ page: PDFPageProxy; vp: PageViewport; links: ReturnType<typeof annotationsForLayer>; notes: ReturnType<typeof noteAnnotations>; all: NoteData[] } | null>(null);
   const textHostRef = useRef<HTMLDivElement>(null);
   const annotHostRef = useRef<HTMLDivElement>(null);
   /** The text layer's elements in the numbering of the search: one for each item with text. */
@@ -222,8 +290,13 @@ function PdfPageCard({
   const [draftBox, setDraftBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [dragPreview, setDragPreview] = useState<PdfAnnotation | null>(null);
   const annGesture = useRef<AnnGesture | null>(null);
-  const latestRef = useRef({ mapper, onUpdateAnn, stretch });
-  latestRef.current = { mapper, onUpdateAnn, stretch };
+  // Moving a pending annotation or one that is in the file: the offset, in user space, from where the pointer went down.
+  const [itemDrag, setItemDrag] = useState<{ key: string; dx: number; dy: number } | null>(null);
+  const itemGesture = useRef<{ key: string; start: PdfPoint; dx: number; dy: number } | null>(null);
+  const latestRef = useRef({ mapper, onUpdateAnn, stretch, commitMove: (_k: string, _dx: number, _dy: number) => {} });
+  latestRef.current.mapper = mapper;
+  latestRef.current.onUpdateAnn = onUpdateAnn;
+  latestRef.current.stretch = stretch;
 
   // The viewer turns a text selection into markup by asking each page card for the part of it that lies on the card.
   useEffect(() => {
@@ -321,7 +394,7 @@ function PdfPageCard({
         // The page's annotations are asked for once (`annotationsOf` keeps the request), and the text layer does not wait for them.
         void Promise.race([annotationsOf(page), stopped]).then((raw) => {
           if (cancelled || !raw) return;
-          setAnnotSrc((prev) => (prev && prev.page === page && prev.vp.rotation === vp.rotation ? prev : { page, vp, links: annotationsForLayer(raw), notes: noteAnnotations(raw) }));
+          setAnnotSrc((prev) => (prev && prev.page === page && prev.vp.rotation === vp.rotation ? prev : { page, vp, links: annotationsForLayer(raw), notes: noteAnnotations(raw), all: raw }));
         });
       } catch {
         // Cancelled renders and transient page errors are handled cleanly.
@@ -403,6 +476,15 @@ function PdfPageCard({
   // Window-level pointer handling for dragging/resizing selected pre-save annotations.
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
+      const ig = itemGesture.current;
+      if (ig && wrapRef.current) {
+        const at = viewPosFromClient(e.clientX, e.clientY);
+        const cur = latestRef.current.mapper.toPdf(at.x, at.y);
+        ig.dx = cur.x - ig.start.x;
+        ig.dy = cur.y - ig.start.y;
+        setItemDrag({ key: ig.key, dx: ig.dx, dy: ig.dy });
+        return;
+      }
       const g = annGesture.current;
       if (!g || !wrapRef.current) return;
       const curMapper = latestRef.current.mapper;
@@ -442,6 +524,14 @@ function PdfPageCard({
       }
     };
     const onUp = () => {
+      const ig = itemGesture.current;
+      if (ig) {
+        itemGesture.current = null;
+        setItemDrag(null);
+        // A click that did not move more than a couple of pixels only selects.
+        if (Math.hypot(ig.dx, ig.dy) * latestRef.current.mapper.width / Math.max(1, latestRef.current.mapper.pageWidthPt) > 2) latestRef.current.commitMove(ig.key, ig.dx, ig.dy);
+        return;
+      }
       const g = annGesture.current;
       if (!g) return;
       annGesture.current = null;
@@ -498,26 +588,14 @@ function PdfPageCard({
     e.preventDefault();
     const vp = viewPosFromClient(e.clientX, e.clientY);
     if (tool === "note") {
+      // A sticky note is a /Text annotation: a 20 pt icon with its top-left corner at the click; its text is typed in the panel that opens.
       const pt = mapper.toPdf(vp.x, vp.y);
       const id = uid("note");
-      onAddAnn({ id, pageId: spec.id, kind: "note", x: pt.x, y: pt.y, text: "Note", color: "#fef08a" });
+      onAddMarkup({ id, pageId: spec.id, subtype: "Text", quads: [], color: "#fef08a", opacity: 1, text: "", created: new Date().toISOString(), rect: [pt.x, pt.y - NOTE_SIZE, pt.x + NOTE_SIZE, pt.y] });
       onSelectAnn(id);
+      onToolDone();
     } else if (tool === "textbox") {
-      const rect = viewBoxToPdfRect(vp.x, vp.y, vp.x + 170 * scale, vp.y + 42 * scale, mapper);
-      const id = uid("txt");
-      onAddAnn({
-        id,
-        pageId: spec.id,
-        kind: "textbox",
-        x: rect.x,
-        y: rect.y,
-        width: Math.max(40, rect.width),
-        height: Math.max(20, rect.height),
-        text: "Text",
-        fontSize: 13,
-        color: color === "#fef08a" ? "#111827" : color,
-      });
-      onSelectAnn(id);
+      setDraftBox({ x1: vp.x, y1: vp.y, x2: vp.x, y2: vp.y });
     } else if (tool === "ink") {
       setDraftInk([vp]);
     } else {
@@ -536,16 +614,26 @@ function PdfPageCard({
   const onOverlayUp = () => {
     if (draftInk) {
       if (draftInk.length >= 2) {
-        const pdfPts = draftInk.map((pt) => mapper.toPdf(pt.x, pt.y));
-        const id = uid("ink");
-        onAddAnn({ id, pageId: spec.id, kind: "ink", points: pdfPts, color: color === "#fef08a" ? "#dc2626" : color, width: 2.5 });
-        onSelectAnn(id);
+        // Freehand is an /Ink annotation: one stroke, in user space.
+        const stroke = draftInk.flatMap((pt) => { const p = mapper.toPdf(pt.x, pt.y); return [Math.round(p.x * 1000) / 1000, Math.round(p.y * 1000) / 1000]; });
+        onAddMarkup({ id: uid("ink"), pageId: spec.id, subtype: "Ink", quads: [], color: color === "#fef08a" ? "#dc2626" : color, opacity: 1, text: "", created: new Date().toISOString(), ink: [stroke], width: 2.5 });
       }
       setDraftInk(null);
     } else if (draftBox) {
       const vw = Math.abs(draftBox.x2 - draftBox.x1);
       const vh = Math.abs(draftBox.y2 - draftBox.y1);
-      if (vw > 4 || vh > 4) {
+      if (tool === "textbox") {
+        // A text box is a /FreeText annotation: the dragged box (a click makes a default one), typed into in place.
+        const dragged = vw > 4 || vh > 4;
+        const r = viewBoxToPdfRect(draftBox.x1, draftBox.y1, dragged ? draftBox.x2 : draftBox.x1 + 170 * scale, dragged ? draftBox.y2 : draftBox.y1 + 40 * scale, mapper);
+        const id = uid("txt");
+        onAddMarkup({
+          id, pageId: spec.id, subtype: "FreeText", quads: [], color: color === "#fef08a" ? "#111827" : color, opacity: 1, text: "", created: new Date().toISOString(),
+          rect: [r.x, r.y, r.x + Math.max(40, r.width), r.y + Math.max(20, r.height)], fontSize: 13,
+        });
+        onSelectAnn(id);
+        onToolDone();
+      } else if (vw > 4 || vh > 4) {
         const pdfRect = viewBoxToPdfRect(draftBox.x1, draftBox.y1, draftBox.x2, draftBox.y2, mapper);
         if (tool === "whiteout") {
           const bgColor = sampleCanvasBg(canvasRef.current, Math.min(draftBox.x1, draftBox.x2), Math.min(draftBox.y1, draftBox.y2), mapper.width, mapper.height);
@@ -584,6 +672,57 @@ function PdfPageCard({
   const selectedVectorAnn = canSelectVectors
     ? renderedAnns.find((a) => a.id === selectedAnn && (a.kind === "highlight" || a.kind === "underline" || a.kind === "strikeout" || a.kind === "ink" || a.kind === "shape")) ?? null
     : null;
+
+  // The annotations the user can select here: ours not yet saved, and (in Edit mode, on a file that allows annotations) the file's own.
+  const items = useMemo<PageItem[]>(() => {
+    const out: PageItem[] = [];
+    if (canEditExisting && spec.source === "base" && annotSrc) {
+      for (const a of selectableAnnotations(annotSrc.all) as NoteData[]) out.push(existingItem(a, changes.find((c) => c.id === a.id)));
+    }
+    for (const m of markups) {
+      const it = pendingItem(m);
+      if (it) out.push(it);
+    }
+    return out;
+  }, [annotSrc, markups, changes, canEditExisting, spec.source]);
+  const shownItems = itemDrag ? items.map((it) => (it.key === itemDrag.key ? { ...it, rect: shiftRect(it.rect, itemDrag.dx, itemDrag.dy) } : it)) : items;
+  const itemsLive = editing && tool === "select";
+  const selItem = itemsLive ? shownItems.find((it) => it.key === selectedAnn && !it.deleted) : undefined;
+  const round3 = (v: number) => Math.round(v * 1000) / 1000;
+  latestRef.current.commitMove = (key, dx, dy) => {
+    const it = items.find((x) => x.key === key);
+    if (!it) return;
+    const m = it.pending ? markups.find((x) => x.id === key) : undefined;
+    if (m) onUpdateMarkup(key, m.subtype === "Ink" ? { ink: shiftInk(m.ink ?? [], dx, dy).map((st) => st.map(round3)) } : { rect: shiftRect(m.rect ?? it.rect, dx, dy).map(round3) });
+    else if (!it.pending) onChangeExisting({ id: key, pageId: spec.id, subtype: it.subtype, rect: shiftRect(it.rect, dx, dy).map(round3) });
+  };
+  const itemBox = (it: PageItem) => {
+    const b = pdfRectToViewBox({ x: it.rect[0], y: it.rect[1], width: it.rect[2] - it.rect[0], height: it.rect[3] - it.rect[1] }, mapper);
+    return { left: b.left, top: b.top, width: Math.max(14, b.width), height: Math.max(14, b.height) };
+  };
+  const onItemDown = (it: PageItem, e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest("textarea, button, input")) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelectAnn(it.key);
+    (e.currentTarget as HTMLElement).focus();
+    if (!it.movable) return;
+    const at = viewPosFromClient(e.clientX, e.clientY);
+    itemGesture.current = { key: it.key, start: mapper.toPdf(at.x, at.y), dx: 0, dy: 0 };
+  };
+  const deleteItem = (it: PageItem) => {
+    if (it.pending) onRemoveMarkup(it.key);
+    else onChangeExisting({ id: it.key, pageId: spec.id, subtype: it.subtype, delete: true });
+    onSelectAnn(null);
+  };
+  const setItemText = (it: PageItem, text: string) => {
+    if (it.pending) onUpdateMarkup(it.key, { text }, `text:${it.key}`);
+    else onChangeExisting({ id: it.key, pageId: spec.id, subtype: it.subtype, contents: text }, `text:${it.key}`);
+  };
+  const setItemColor = (it: PageItem, hex: string) => {
+    if (it.pending) onUpdateMarkup(it.key, { color: hex });
+    else onChangeExisting({ id: it.key, pageId: spec.id, subtype: it.subtype, color: hex });
+  };
 
   return (
     <div
@@ -692,6 +831,15 @@ function PdfPageCard({
           return null;
         })}
         {markups.map((m) => {
+          if (m.subtype === "Text" || m.subtype === "FreeText") return null;
+          if (m.subtype === "Ink") {
+            const d = itemDrag?.key === m.id ? itemDrag : null;
+            return (m.ink ?? []).map((stroke, i) => {
+              const moved = d ? shiftInk([stroke], d.dx, d.dy)[0] : stroke;
+              const line = Array.from({ length: moved.length / 2 }, (_, k) => { const v = mapper.toView(moved[2 * k], moved[2 * k + 1]); return `${v.x},${v.y}`; }).join(" ");
+              return <polyline key={`${m.id}-${i}`} className="pdf-markup-pending" data-markup={m.id} points={line} fill="none" stroke={m.color} strokeWidth={(m.width ?? 2.5) * scale} strokeLinecap="round" strokeLinejoin="round" />;
+            });
+          }
           const pts = (i: number) => { const v = mapper.toView(m.quads[i], m.quads[i + 1]); return [v.x, v.y] as const; };
           return Array.from({ length: m.quads.length / 8 }, (_, q) => {
             const [tl, tr, bl, br] = [0, 2, 4, 6].map((o) => pts(q * 8 + o));
@@ -728,7 +876,7 @@ function PdfPageCard({
             y={Math.min(draftBox.y1, draftBox.y2)}
             width={Math.abs(draftBox.x2 - draftBox.x1)}
             height={Math.abs(draftBox.y2 - draftBox.y1)}
-            fill={tool === "whiteout" ? "#ffffff" : color}
+            fill={tool === "whiteout" ? "#ffffff" : tool === "textbox" ? "none" : color}
             fillOpacity={tool === "whiteout" ? 0.9 : 0.25}
             stroke="var(--accent)"
             strokeWidth={1.5}
@@ -857,6 +1005,65 @@ function PdfPageCard({
         }
         return null;
       })}
+
+      {/* Annotations that can be selected: a frame for each (pending sticky notes and text boxes are drawn in theirs), and a panel for the selected one. */}
+      {(editing || markups.length > 0) && shownItems.map((it) => {
+        const visual = it.pending && (it.subtype === "Text" || it.subtype === "FreeText");
+        if (!visual && !editing) return null;
+        const live = itemsLive && !it.deleted;
+        const pm = it.pending ? markups.find((m) => m.id === it.key) : undefined;
+        const b = itemBox(it);
+        return (
+          <div
+            key={it.key}
+            data-annot-item={it.key}
+            data-annot-kind={it.subtype}
+            className={`pdf-annot-item${selItem?.key === it.key ? " on" : ""}${it.deleted ? " deleted" : ""}${it.changed ? " changed" : ""}${it.pending ? " pending" : ""}`}
+            tabIndex={live ? 0 : -1}
+            title={it.deleted ? "Will be deleted when you save" : undefined}
+            style={{ ...b, pointerEvents: live ? "auto" : "none", cursor: it.movable ? "move" : "pointer" }}
+            onPointerDown={live ? (e) => onItemDown(it, e) : undefined}
+            onKeyDown={live ? (e) => {
+              if ((e.target as HTMLElement).closest("textarea, input")) return;
+              if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); e.stopPropagation(); deleteItem(it); }
+            } : undefined}
+          >
+            {it.pending && it.subtype === "Text" && <span className="pdf-annot-note-glyph" style={{ background: it.color ?? "#fef08a" }}><StickyNote size="1em" aria-hidden /></span>}
+            {it.pending && it.subtype === "FreeText" && (editing ? (
+              <textarea
+                aria-label="Text box text"
+                value={it.text}
+                placeholder="Type text..."
+                style={{ color: it.color ?? "#111827", fontSize: (pm?.fontSize ?? 13) * scale }}
+                onChange={(e) => onUpdateMarkup(it.key, { text: e.target.value }, `text:${it.key}`)}
+              />
+            ) : <span style={{ color: it.color ?? "#111827", fontSize: (pm?.fontSize ?? 13) * scale }}>{it.text}</span>)}
+          </div>
+        );
+      })}
+      {selItem && (() => {
+        const b = itemBox(selItem);
+        const bad = selItem.subtype === "FreeText" ? unsupportedChars(selItem.text) : [];
+        return (
+          <div className="pdf-ann-interactive pdf-annot-panel" role="group" aria-label="Annotation" style={{ left: b.left, top: b.top + b.height + 6 }}>
+            <div className="small muted">{annotKind(selItem.subtype)}{selItem.pending ? " (not saved)" : ""}</div>
+            {selItem.hasText && !(selItem.pending && selItem.subtype === "FreeText") && (
+              <textarea aria-label="Annotation text" rows={3} value={selItem.text} autoFocus={selItem.pending} onChange={(e) => setItemText(selItem, e.target.value)} />
+            )}
+            {bad.length > 0 && (
+              <div className="pdf-annot-warn small" role="alert">The text box cannot draw {bad.slice(0, 5).join(" ")}: its font covers Western European text. Saving is refused until they are removed.</div>
+            )}
+            {selItem.recolor && (
+              <div className="pdf-annot-swatches">
+                {COLORS.map((hex) => (
+                  <button key={hex} type="button" className={`canvas-swatch${selItem.color === hex ? " on" : ""}`} style={{ background: hex }} aria-label={`Annotation colour ${hex}`} onClick={() => setItemColor(selItem, hex)} />
+                ))}
+              </div>
+            )}
+            <button type="button" aria-label="Delete annotation" onClick={() => deleteItem(selItem)}><Trash2 size="0.9em" aria-hidden /> Delete</button>
+          </div>
+        );
+      })()}
 
       {/* Interactive AcroForm fields overlay in Edit mode */}
       {editing && spec.source === "base" && formFields.map((field) => {
@@ -1114,6 +1321,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
   const noMarkup = forbidsMarkup(session.certified);
   const lock = (title: string) => (signed ? SIGNED_REASON : title);
   const markups = session.edits.markups ?? [];
+  const annotEdits = session.edits.annotEdits ?? [];
 
   // Zoom (DOC-ZOOM). The document keeps its zoom; a fit mode follows the size of the scrolling area and page 1.
   const { zoom } = useDocZoom(tab);
@@ -1377,7 +1585,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
       return;
     }
     // The extracted copy is built from the flattened edits, which do not hold markup: it would be left out without a word.
-    if ((session.edits.markups ?? []).some((m) => specs.some((p) => p.id === m.pageId))) {
+    if ([...(session.edits.markups ?? []), ...(session.edits.annotEdits ?? [])].some((m) => specs.some((p) => p.id === m.pageId))) {
       toast("Save the markup on these pages first; an extracted copy would not include it.", "warn");
       return;
     }
@@ -1499,10 +1707,10 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           <button type="button" className={tool === "highlight" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("highlight")} title={noMarkup ? CERTIFIED_REASON : "Highlight"}><Highlighter size="1em" aria-hidden /></button>
           <button type="button" className={tool === "underline" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("underline")} title={noMarkup ? CERTIFIED_REASON : "Underline"}><Underline size="1em" aria-hidden /></button>
           <button type="button" className={tool === "strikeout" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("strikeout")} title={noMarkup ? CERTIFIED_REASON : "Strikethrough"}><Strikethrough size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "note" ? "on" : ""} disabled={signed} onClick={() => setTool("note")} title={lock("Sticky note")}><StickyNote size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "textbox" ? "on" : ""} disabled={signed} onClick={() => setTool("textbox")} title={lock("Text box")}><Type size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "note" ? "on" : ""} disabled={noMarkup} onClick={() => setTool("note")} title={noMarkup ? CERTIFIED_REASON : "Sticky note"}><StickyNote size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "textbox" ? "on" : ""} disabled={noMarkup} onClick={() => setTool("textbox")} title={noMarkup ? CERTIFIED_REASON : "Text box"}><Type size="1em" aria-hidden /></button>
           <button type="button" className={tool === "whiteout" ? "on" : ""} disabled={signed} onClick={() => setTool("whiteout")} title={lock("Cover with white box: hides text on screen and in print, but does not remove the text underneath; it can still be selected or extracted from the file")} aria-label="Cover with white box. The text underneath is not removed."><Eraser size="1em" aria-hidden /> Cover with white box</button>
-          <button type="button" className={tool === "ink" ? "on" : ""} disabled={signed} onClick={() => setTool("ink")} title={lock("Freehand draw")}><PenTool size="1em" aria-hidden /></button>
+          <button type="button" className={tool === "ink" ? "on" : ""} disabled={noMarkup} onClick={() => setTool("ink")} title={noMarkup ? CERTIFIED_REASON : "Freehand draw"}><PenTool size="1em" aria-hidden /></button>
           <button type="button" className={tool === "rect" ? "on" : ""} disabled={signed} onClick={() => setTool("rect")} title={lock("Rectangle")}><Square size="1em" aria-hidden /></button>
           <button type="button" className={tool === "line" ? "on" : ""} disabled={signed} onClick={() => setTool("line")} title={lock("Line")}><Slash size="1em" aria-hidden /> Line</button>
           <button type="button" className={tool === "arrow" ? "on" : ""} disabled={signed} onClick={() => setTool("arrow")} title={signed ? SIGNED_REASON : undefined}>Arrow</button>
@@ -1526,11 +1734,12 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           <button type="button" onClick={() => void handleExtractPages()} title="Extract selected/current pages to a new PDF">Extract…</button>
         </div>
       )}
-      {editing && markups.length > 0 && (
+      {editing && markups.length + annotEdits.length > 0 && (
         <details className="pdf-unsaved small" open>
-          <summary>{markups.length} unsaved markup {markups.length === 1 ? "annotation" : "annotations"}</summary>
+          <summary>{markups.length + annotEdits.length} unsaved annotation {markups.length + annotEdits.length === 1 ? "change" : "changes"}</summary>
           <ul aria-label="Unsaved markup">
             {markups.map((m) => <li key={m.id}>{markupLabel(m, pages.findIndex((p) => p.id === m.pageId) + 1)}</li>)}
+            {annotEdits.map((c) => <li key={c.id}>{editLabel(c, pages.findIndex((p) => p.id === c.pageId) + 1)}</li>)}
           </ul>
         </details>
       )}
@@ -1604,9 +1813,16 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
                 matchedSpans={matchMaps.allByPage.get(spec.id) ?? emptySet}
                 activeMatchSpans={matchMaps.activeByPage.get(spec.id) ?? emptySet}
                 markups={markups.filter((m) => m.pageId === spec.id)}
+                changes={annotEdits.filter((c) => c.pageId === spec.id)}
+                canEditExisting={editing && !noMarkup}
                 formsLocked={signed}
                 registerMarkupSource={registerMarkupSource}
                 onSelectAnn={setSelectedAnn}
+                onAddMarkup={(m) => addPdfMarkup(key, m)}
+                onUpdateMarkup={(id, patch, typing) => updatePdfMarkup(key, id, patch, typing)}
+                onRemoveMarkup={(id) => removePdfMarkup(key, id)}
+                onChangeExisting={(change, typing) => changePdfAnnotation(key, change, typing)}
+                onToolDone={() => setTool("select")}
                 onPageSize={recordPageSize}
                 onAddAnn={(ann) => addPdfAnnotation(key, ann)}
                 onUpdateAnn={(id, patch) => updatePdfAnnotation(key, id, patch)}

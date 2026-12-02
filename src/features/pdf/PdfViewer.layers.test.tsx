@@ -405,7 +405,7 @@ describe("text markup", () => {
   it("is refused by a certified file that allows no changes, with the reason, and allowed when the permission is 3", async () => {
     certifiedFile = 2;
     await mount("edit");
-    expect([...el.querySelectorAll<HTMLButtonElement>(`.pdf-edit-bar button[title="${CERTIFIED}"]`)].filter((b) => b.disabled)).toHaveLength(3);
+    expect([...el.querySelectorAll<HTMLButtonElement>(`.pdf-edit-bar button[title="${CERTIFIED}"]`)].filter((b) => b.disabled)).toHaveLength(6); // highlight, underline, strikethrough, sticky note, text box, freehand
     const { savePdfSession, addPdfMarkup } = await import("./store");
     const key = Object.keys(usePdfStore.getState().sessions)[0];
     act(() => addPdfMarkup(key, { id: "m1", pageId: "base-0", subtype: "Highlight", quads: [0, 0, 0, 0, 0, 0, 0, 0], color: "#fef08a", opacity: 1, text: "", created: "" }));
@@ -430,10 +430,11 @@ describe("a PDF with a digital signature", () => {
   it("keeps the markup tools and disables the tools that need a full rewrite, each with the reason", async () => {
     signedFile = true;
     await mount("edit");
-    for (const t of ["Highlight", "Underline", "Strikethrough"]) expect(button(t).disabled).toBe(false);
+    // Annotations are appended, so every annotation tool stays on, freehand, sticky note and text box included.
+    for (const t of ["Highlight", "Underline", "Strikethrough", "Sticky note", "Text box", "Freehand draw"]) expect(button(t).disabled).toBe(false);
     const locked = [...el.querySelectorAll<HTMLButtonElement>(".pdf-edit-bar button")].filter((b) => b.disabled && b.title !== "Undo (Ctrl+Z)" && b.title !== "Redo (Ctrl+Y)");
-    // note, text box, cover, freehand, rectangle, line, arrow, signature, image, rotate left and right, +page, merge
-    expect(locked).toHaveLength(13);
+    // cover, rectangle, line, arrow, signature, image, rotate left and right, +page, merge
+    expect(locked).toHaveLength(10);
     for (const b of locked) expect(b.title).toContain(REASON);
     expect([...el.querySelectorAll<HTMLButtonElement>(".pdf-edit-bar button")].find((b) => b.textContent?.startsWith("Extract"))!.disabled).toBe(false);
     expect(el.textContent).toContain("This PDF has a digital signature.");

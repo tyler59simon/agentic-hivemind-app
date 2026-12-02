@@ -74,6 +74,7 @@ describe("forced colours: focus", () => {
     ".pdf-note-box textarea": "a text box inside a bordered annotation: the caret shows where the focus is",
     ".pdf-text-box textarea": "a text box inside a bordered annotation: the caret shows where the focus is",
     ".pdf-whiteout-box textarea": "a text box inside a bordered annotation: the caret shows where the focus is",
+    ".pdf-annot-item textarea": "a text box inside a bordered annotation: the caret shows where the focus is",
   };
   it("is never removed without a replacement", () => {
     const removed = normal.filter((r) => /^(none|0)$/.test(r.decls.get("outline") ?? "")).flatMap((r) => r.selectors);

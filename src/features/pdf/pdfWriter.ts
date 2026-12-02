@@ -41,19 +41,42 @@ export interface PdfFormFieldInfo {
   rect: PdfRect;
 }
 
-/** Text markup waiting to be saved as a real `/Highlight`, `/Underline` or `/StrikeOut` annotation (an incremental append in Rust, never
- *  flattened into the page). `quads` are in the page's default user space, 8 numbers per quad: top-left, top-right, bottom-left,
- *  bottom-right as the reader sees them. */
+/** An annotation waiting to be saved as a real annotation (an incremental append in Rust, never flattened into the page): text markup
+ *  (`/Highlight`, `/Underline`, `/StrikeOut`), freehand ink (`/Ink`), a sticky note (`/Text`) or a text box (`/FreeText`). Geometry is in the
+ *  page's default user space. `quads` (8 numbers per quad: top-left, top-right, bottom-left, bottom-right as the reader sees them) belong
+ *  to text markup; `ink` to `Ink`; `rect` ([x1, y1, x2, y2]) to `Text` (a 20 pt icon at its top-left corner) and `FreeText`. */
 export interface PdfMarkup {
   id: string;
   pageId: string;
-  subtype: "Highlight" | "Underline" | "StrikeOut";
+  subtype: "Highlight" | "Underline" | "StrikeOut" | "Ink" | "Text" | "FreeText";
   quads: number[];
   color: string;
   opacity: number;
-  /** The selected text, for the list of unsaved changes; not written to the file. */
+  /** The selected text of a markup (for the list of unsaved changes; not written), or the contents of a note or text box. */
   text: string;
   /** ISO timestamp. */
+  created: string;
+  /** `Ink`: one list of x, y pairs per stroke. */
+  ink?: number[][];
+  /** `Ink`: line width in points. */
+  width?: number;
+  rect?: number[];
+  /** `FreeText`: size in points. */
+  fontSize?: number;
+}
+
+/** A change to an annotation already in the file, saved by appending its new version (or, for a delete, a page `/Annots` without it).
+ *  `id` is the pdf.js annotation id (`12R`: object 12). There is one entry per annotation; a later change merges into it. */
+export interface PdfAnnotEdit {
+  /** Names this version of the entry, so a save that overlapped an edit does not append it twice. */
+  eid: string;
+  id: string;
+  pageId: string;
+  subtype: string;
+  delete?: boolean;
+  contents?: string;
+  color?: string;
+  rect?: number[];
   created: string;
 }
 
@@ -62,6 +85,8 @@ export interface PdfEdits {
   annotations: PdfAnnotation[];
   /** Absent in a session made before markup existed. */
   markups?: PdfMarkup[];
+  /** Changes to annotations already in the file; absent in a session made before they existed. */
+  annotEdits?: PdfAnnotEdit[];
   /** Only fields explicitly edited by the user (unchanged fields are never rewritten). */
   formValues: Record<string, string | boolean | string[]>;
   flattenForm?: boolean;
