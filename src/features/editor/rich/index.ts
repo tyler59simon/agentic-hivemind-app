@@ -5,6 +5,8 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { Prec, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { linkClick } from "../../../lib/platform";
+import { livePreview } from "../livePreview";
 import { toolbarKeys } from "../toolbar";
 import { attaching, pastePictures } from "./attach";
 import { richBlocks } from "./blocks";
@@ -39,8 +41,20 @@ export function richEditing(ctx: RichContext): Extension[] {
   ];
 }
 
+/** Ctrl+click (Cmd+click on macOS) on a rendered `[[link]]` opens the page; the main editor does this in `CodeEditor`. */
+const wikiLinks = EditorView.domEventHandlers({
+  mousedown: (e, view) => {
+    const link = (e.target as HTMLElement).closest<HTMLElement>("[data-wikilink]");
+    const ctx = view.state.facet(richContext);
+    if (!link || !ctx || !linkClick(e)) return false;
+    e.preventDefault();
+    ctx.openPage(link.dataset.wikilink!, e.shiftKey);
+    return true;
+  },
+});
+
 /** What one column of a multi-column layout is made of: the same preview over its own text (MD-1 stage D). */
-const columnExtensions = (): Extension[] => [richLanguage(), richBlocks, richInline, richColumns.of(columnExtensions)];
+const columnExtensions = (): Extension[] => [richLanguage(), livePreview, richBlocks, richInline, richLinks, wikiLinks, richColumns.of(columnExtensions)];
 
 /** What Live adds: rendered blocks and inline marks. */
 export const richPreview: Extension = [richBlocks, richInline, richColumns.of(columnExtensions)];

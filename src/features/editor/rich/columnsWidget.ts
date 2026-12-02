@@ -12,7 +12,7 @@ import { richColumns, richContext, richDark, type RichContext } from "./context"
 export interface ColumnSource { text: string; cursor: number }
 
 /** What a click on these puts to its own use instead of opening the source. */
-const OWN_CLICK = ".cm-callout-fold, a, button, input, textarea, select";
+const OWN_CLICK = ".cm-callout-fold, a, button, input, textarea, select, [data-href], [data-wikilink]";
 
 const views = new WeakMap<HTMLElement, { views: EditorView[]; watch: ResizeObserver | null }>();
 

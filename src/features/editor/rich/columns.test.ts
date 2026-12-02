@@ -197,6 +197,34 @@ describe("multi-column in Live", () => {
   });
 });
 
+describe("links in a drawn column", () => {
+  const ctrl = { bubbles: true, cancelable: true, ctrlKey: true, metaKey: true };
+
+  it("follows a Markdown link and a wiki link on Ctrl+click and leaves the layout drawn", async () => {
+    const c = ctx();
+    const doc = layout(col("note", "A", "See [the site](https://example.com/a) and [[Plan]]."), col("tip", "B", "y")) + "\n\nEnd";
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const view = new EditorView({ parent, state: EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [richLanguage(), ...richEditing(c), richPreview] }) });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5000);
+    view.dispatch({ effects: [] });
+    views.push(view);
+    await settle();
+    const web = view.dom.querySelector<HTMLElement>(".cm-columns-col [data-href]")!;
+    web.dispatchEvent(new MouseEvent("mousedown", ctrl));
+    expect(c.openHref).toHaveBeenCalledWith("https://example.com/a", false);
+    const wiki = view.dom.querySelector<HTMLElement>(".cm-columns-col [data-wikilink]")!;
+    wiki.dispatchEvent(new MouseEvent("mousedown", ctrl));
+    expect(c.openPage).toHaveBeenCalledWith("Plan", false);
+    // The click did not open the source: the cursor is where it was and the grid is still there.
+    expect(view.state.selection.main.head).toBe(doc.length);
+    expect(view.dom.querySelector(".cm-columns")).not.toBeNull();
+    // A plain click on a link does not open the source either.
+    web.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    expect(view.dom.querySelector(".cm-columns")).not.toBeNull();
+  });
+});
+
 describe("the Columns slash entry", () => {
   it("inserts a two-column template with the cursor in the first column's body", () => {
     const item = SLASH_ITEMS.find((i) => i.label === "Columns")!;

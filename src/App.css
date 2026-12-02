@@ -757,11 +757,14 @@ input[type="checkbox"] { accent-color: var(--success); }
 .callout-columns-grid[data-columns="3"], .cm-columns-grid[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .callout-columns-grid[data-columns="4"], .cm-columns-grid[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .markdown .callout-columns-grid > .callout { margin: 0; }
+/* A grid item may be narrower than its content, so a wide table scrolls inside its column and does not cover the next one. */
+.callout-columns-grid > *, .cm-columns-grid > * { min-width: 0; }
+.callout-columns-grid table { display: block; overflow-x: auto; max-width: 100%; }
 @container (max-width: 559px) {
   .callout-columns-grid[data-columns], .cm-columns-grid[data-columns] { grid-template-columns: minmax(0, 1fr); }
 }
-.md-editor .cm-columns-col .cm-editor { background: transparent; }
-.md-editor .cm-columns-col .cm-scroller { overflow: visible; font: inherit; line-height: inherit; }
+.md-editor .cm-columns-col > .cm-editor { background: transparent; }
+.md-editor .cm-columns-col > .cm-editor > .cm-scroller { overflow: visible; font: inherit; line-height: inherit; }
 .md-editor .cm-columns-col .md-embed-bar { display: none; }
 .markdown details { margin: .5rem 0; }
 .markdown details > summary { cursor: pointer; }
@@ -2360,6 +2363,8 @@ button.owner-chip { cursor: pointer; }
   .print-root pre, .print-root tr, .print-root img, .print-root .mermaid-diagram, .print-root .math-display, .print-root .callout, .print-root .page-embed { break-inside: avoid; }
   .print-root h1, .print-root h2, .print-root h3, .print-root h4, .print-root h5, .print-root h6 { break-after: avoid; }
   .print-root .page-embed-head button { display: none; }
+  /* On paper a table in a column wraps its cells (no sideways scroll). */
+  .print-root .callout-columns-grid table { display: table; overflow: visible; width: 100%; overflow-wrap: anywhere; }
   /* What scrolls sideways on screen wraps on paper (Codex review of f38e4c3, P2). */
   .print-root .query-board { overflow: visible; flex-wrap: wrap; }
   .print-root pre { white-space: pre-wrap; overflow-wrap: anywhere; }
