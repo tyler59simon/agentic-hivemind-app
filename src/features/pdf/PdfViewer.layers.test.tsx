@@ -5,13 +5,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { pdfWithAnnotations } from "./annotatedPdf.testutil";
+import { pdfWithAnnotations, pdfWithBareNote } from "./annotatedPdf.testutil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PAGE_W = 612, PAGE_H = 792, PX = 96 / 72;
 let pdfBytes: Uint8Array;
 let pageAnnotations: unknown[] = [];
+// Each test opens its own document, whose pages are new objects.
+let docEpoch = 0;
+let userUnit = 1;
+let annotationCalls = 0;
+let annotationsHang = false;
 const renderArgs: { annotationMode?: number }[] = [];
 const textLayers: { container: HTMLElement; rotation: number; text: unknown }[] = [];
 const annotationRenders: { annotations: { subtype: string }[]; linkService: unknown }[] = [];
@@ -53,7 +58,7 @@ vi.mock("../../lib/pdfjs", () => {
     rotate: 0,
     getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => {
       const vp = {
-        scale, rotation, width: PAGE_W * scale, height: PAGE_H * scale, transform: [scale, 0, 0, -scale, 0, PAGE_H * scale],
+        scale, rotation, userUnit, width: PAGE_W * scale, height: PAGE_H * scale, transform: [scale, 0, 0, -scale, 0, PAGE_H * scale],
         convertToPdfPoint: (vx: number, vy: number) => [vx / scale, PAGE_H - vy / scale],
         convertToViewportPoint: (px: number, py: number) => [px * scale, (PAGE_H - py) * scale],
         clone: () => vp,
@@ -62,12 +67,13 @@ vi.mock("../../lib/pdfjs", () => {
     },
     render: (args: { annotationMode?: number }) => { renderArgs.push(args); return { promise: Promise.resolve(), cancel: () => {} }; },
     getTextContent: async () => TEXT,
-    getAnnotations: async () => pageAnnotations,
+    getAnnotations: () => { annotationCalls++; return annotationsHang ? new Promise(() => {}) : Promise.resolve(pageAnnotations); },
   });
-  const cached = makePage();
+  let cached: ReturnType<typeof makePage> | null = null;
+  let cachedFor = -1;
   return {
     loadPdfjs: vi.fn(async () => ({ PDFDataRangeTransport: class {}, TextLayer: FakeTextLayer, AnnotationLayer: FakeAnnotationLayer })),
-    openPdfJsDocument: vi.fn(async () => ({ promise: Promise.resolve({ numPages: 1, getOutline: async () => null, getPage: async () => cached }), destroy: async () => {} })),
+    openPdfJsDocument: vi.fn(async () => ({ promise: Promise.resolve({ numPages: 1, getOutline: async () => null, getPage: async () => { if (!cached || cachedFor !== docEpoch) { cached = makePage(); cachedFor = docEpoch; } return cached; } }), destroy: async () => {} })),
   };
 });
 vi.mock("@tauri-apps/api/core", () => ({
@@ -116,6 +122,10 @@ beforeEach(async () => {
   const task = pdfjs.getDocument({ data: pdfBytes.slice(), useWorkerFetch: false, disableFontFace: true });
   pageAnnotations = await (await (await task.promise).getPage(1)).getAnnotations({ intent: "display" });
   await task.destroy();
+  docEpoch++;
+  userUnit = 1;
+  annotationCalls = 0;
+  annotationsHang = false;
   renderArgs.length = 0;
   textLayers.length = 0;
   annotationRenders.length = 0;
@@ -201,5 +211,46 @@ describe("annotations from other apps", () => {
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     el.querySelector(".pdf-annot-layer a")!.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(true);
+  });
+});
+
+describe("the layers on a page with a /UserUnit", () => {
+  it("use the scale pdf.js draws the canvas at, the drawn scale times the user unit", async () => {
+    userUnit = 2;
+    await mount("preview");
+    await until(() => el.querySelector(".pdf-annot-layer section"));
+    expect(layers()[0].style.getPropertyValue("--total-scale-factor")).toBe(String(PX * 2));
+    expect(el.querySelector<HTMLElement>(".pdf-annot-layer")!.style.getPropertyValue("--total-scale-factor")).toBe(String(PX * 2));
+  });
+});
+
+describe("a sticky note with no appearance stream", () => {
+  it("shows an icon whose title is the note text", async () => {
+    const bytes = await pdfWithBareNote();
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = pdfjs.getDocument({ data: bytes.slice(), useWorkerFetch: false, disableFontFace: true });
+    pageAnnotations = await (await (await task.promise).getPage(1)).getAnnotations({ intent: "display" });
+    await task.destroy();
+    await mount("preview");
+    await until(() => el.querySelector(".pdf-note-icon"));
+    expect(el.querySelector(".pdf-note-icon")!.getAttribute("title")).toBe("Reviewer: remember this");
+    expect(el.querySelector(".pdf-annot-layer section")).toBeNull();
+  });
+});
+
+describe("the annotation request", () => {
+  it("is made once for the page however often it is drawn again", async () => {
+    await mount("preview");
+    await until(() => annotationCalls > 0);
+    await act(async () => setDocZoomOf(tab(), 2));
+    await until(() => layers()[0].style.getPropertyValue("--total-scale-factor") === String(2 * PX));
+    await settle(50);
+    expect(annotationCalls).toBe(1);
+  });
+
+  it("does not hold up the text layer", async () => {
+    annotationsHang = true;
+    await mount("preview");
+    expect(layers()[0].textContent).toBe("Helloworld");
   });
 });

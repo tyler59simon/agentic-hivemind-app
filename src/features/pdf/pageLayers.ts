@@ -9,9 +9,41 @@ export const ANNOTATION_MODE_ENABLE = 1;
 /** pdf.js `AnnotationType.LINK`. */
 const ANNOTATION_TYPE_LINK = 2;
 
+const ANNOTATION_TYPE_TEXT = 1;
+
 interface AnnotationData {
   annotationType?: number;
   hidden?: boolean;
+}
+
+/** A sticky note (`/Text`) as pdf.js reports it. */
+export interface NoteData extends AnnotationData {
+  id: string;
+  rect: number[];
+  hasAppearance?: boolean;
+  titleObj?: { str?: string };
+  contentsObj?: { str?: string };
+}
+
+const asked = new WeakMap<object, Promise<NoteData[]>>();
+/** The annotations of a page, asked of pdf.js once: a redraw at a new zoom reuses the request. pdf.js hands out one page object per
+ *  document and page, so the page is the key. */
+export function annotationsOf(page: { getAnnotations?: (o: { intent: string }) => Promise<unknown[]> }): Promise<NoteData[]> {
+  let p = asked.get(page);
+  if (!p) {
+    p = page.getAnnotations ? (page.getAnnotations({ intent: "display" }).catch(() => []) as Promise<NoteData[]>) : Promise.resolve([]);
+    asked.set(page, p);
+  }
+  return p;
+}
+
+/** Sticky notes with no appearance stream: pdf.js draws nothing for them in the canvas, so the viewer draws an icon. */
+export function noteAnnotations(all: readonly NoteData[]): NoteData[] {
+  return all.filter((a) => a.annotationType === ANNOTATION_TYPE_TEXT && !a.hasAppearance && !a.hidden && a.rect);
+}
+
+export function noteTitle(n: NoteData): string {
+  return [n.titleObj?.str, n.contentsObj?.str].filter(Boolean).join(": ") || "Note";
 }
 
 /** The annotations handed to the annotation layer. Highlights, notes, ink and the rest are already in the canvas, form widgets are drawn

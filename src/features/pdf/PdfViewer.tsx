@@ -21,7 +21,7 @@ import { toast } from "../../ui/toast";
 import { TabZoomControl } from "../../ui/ZoomControl";
 import type { Tab } from "../../workspace/store";
 import { extractPdfPageSpecs, type PdfAnnotation, type PdfFormFieldInfo, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
-import { ANNOTATION_MODE_ENABLE, annotationsForLayer, inertLinkService, nonEmptyDivs } from "./pageLayers";
+import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, inertLinkService, noteAnnotations, nonEmptyDivs, noteTitle } from "./pageLayers";
 import { SignatureModal } from "./SignatureModal";
 import {
   addPdfAnnotation, clearPdfPage, deletePdfPage, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
@@ -197,8 +197,10 @@ function PdfPageCard({
   // The scale `mapper` was made at: everything inside the card is in its coordinates, stretched to the display scale.
   const [drawnScale, setDrawnScale] = useState(scale);
   const stretch = displayScale / drawnScale;
-  // What the pdf.js text and annotation layers are built from: the page, its text, the viewport (for its rotation) and its link annotations.
-  const [layerSrc, setLayerSrc] = useState<{ page: PDFPageProxy; text: Awaited<ReturnType<PDFPageProxy["getTextContent"]>>; vp: PageViewport; links: ReturnType<typeof annotationsForLayer> } | null>(null);
+  // What the pdf.js text layer is built from: the page, its text and the viewport (for its rotation and user unit).
+  const [layerSrc, setLayerSrc] = useState<{ page: PDFPageProxy; text: Awaited<ReturnType<PDFPageProxy["getTextContent"]>>; vp: PageViewport } | null>(null);
+  // The same for the annotation layer, which has its own request so the text does not wait for it.
+  const [annotSrc, setAnnotSrc] = useState<{ page: PDFPageProxy; vp: PageViewport; links: ReturnType<typeof annotationsForLayer>; notes: ReturnType<typeof noteAnnotations> } | null>(null);
   const textHostRef = useRef<HTMLDivElement>(null);
   const annotHostRef = useRef<HTMLDivElement>(null);
   /** The text layer's elements in the numbering of the search: one for each item with text. */
@@ -223,6 +225,7 @@ function PdfPageCard({
         c.height = 0;
       }
       setLayerSrc(null);
+      setAnnotSrc(null);
       textRef.current = null;
       return;
     }
@@ -233,6 +236,7 @@ function PdfPageCard({
       setDrawnScale(scale);
       onPageSize(spec.id, next.pageWidthPt, next.pageHeightPt);
       setLayerSrc(null);
+      setAnnotSrc(null);
       const c = canvasRef.current;
       if (c) {
         c.width = next.width;
@@ -288,11 +292,13 @@ function PdfPageCard({
         }
         const tc = await Promise.race([text, stopped]);
         if (cancelled || !tc) return;
-        const raw = page.getAnnotations ? await Promise.race([page.getAnnotations({ intent: "display" }).catch(() => []), stopped]) : [];
-        if (cancelled || !raw) return;
-        const links = annotationsForLayer(raw);
         // A redraw at a new zoom keeps the layers it has: their sizes follow the zoom through CSS, so selection and links survive it.
-        setLayerSrc((prev) => (prev && prev.page === page && prev.text === tc && prev.vp.rotation === vp.rotation ? prev : { page, text: tc, vp, links }));
+        setLayerSrc((prev) => (prev && prev.page === page && prev.text === tc && prev.vp.rotation === vp.rotation ? prev : { page, text: tc, vp }));
+        // The page's annotations are asked for once (`annotationsOf` keeps the request), and the text layer does not wait for them.
+        void Promise.race([annotationsOf(page), stopped]).then((raw) => {
+          if (cancelled || !raw) return;
+          setAnnotSrc((prev) => (prev && prev.page === page && prev.vp.rotation === vp.rotation ? prev : { page, vp, links: annotationsForLayer(raw), notes: noteAnnotations(raw) }));
+        });
       } catch {
         // Cancelled renders and transient page errors are handled cleanly.
       }
@@ -340,15 +346,15 @@ function PdfPageCard({
   // The annotation layer: the page's link rectangles. They follow nothing yet (Stage D).
   useEffect(() => {
     const host = annotHostRef.current;
-    if (!host || !layerSrc || !layerSrc.links.length) return;
+    if (!host || !annotSrc || !annotSrc.links.length) return;
     let cancelled = false;
     void (async () => {
       const pdfjs = await loadPdfjs();
       if (cancelled || !pdfjs.AnnotationLayer) return;
       const layer = new pdfjs.AnnotationLayer({
-        div: host, page: layerSrc.page, viewport: layerSrc.vp.clone({ dontFlip: true }), linkService: inertLinkService,
+        div: host, page: annotSrc.page, viewport: annotSrc.vp.clone({ dontFlip: true }), linkService: inertLinkService,
       } as never);
-      try { await layer.render({ annotations: layerSrc.links, renderForms: false } as never); } catch { return; }
+      try { await layer.render({ annotations: annotSrc.links, renderForms: false } as never); } catch { return; }
       if (cancelled) return;
       host.querySelectorAll("a").forEach((a) => a.setAttribute("tabindex", "-1"));
     })();
@@ -356,7 +362,10 @@ function PdfPageCard({
       cancelled = true;
       host.replaceChildren();
     };
-  }, [layerSrc]);
+  }, [annotSrc]);
+
+  // pdf.js multiplies the scale by the page's /UserUnit, so the layers need the same factor as the canvas.
+  const layerScale = drawnScale * (layerSrc?.vp.userUnit ?? annotSrc?.vp.userUnit ?? 1);
 
   const viewPosFromClient = (clientX: number, clientY: number) => {
     const r = wrapRef.current!.getBoundingClientRect();
@@ -579,16 +588,25 @@ function PdfPageCard({
       <div
         ref={textHostRef}
         className="pdf-text-layer textLayer"
-        style={{ pointerEvents: editing && tool !== "select" ? "none" : "auto", "--total-scale-factor": drawnScale } as React.CSSProperties}
+        style={{ pointerEvents: editing && tool !== "select" ? "none" : "auto", "--total-scale-factor": layerScale } as React.CSSProperties}
       />
 
       {/* Link rectangles from the file's annotations (pdf.js AnnotationLayer); inert until Stage D. */}
       <div
         ref={annotHostRef}
         className="pdf-annot-layer annotationLayer"
-        style={{ "--total-scale-factor": drawnScale } as React.CSSProperties}
+        style={{ "--total-scale-factor": layerScale } as React.CSSProperties}
         onClickCapture={(e) => e.preventDefault()}
       />
+
+      {/* Sticky notes from other apps that came without an appearance stream: a read-only icon, the note text as its title (popup in Stage D). */}
+      {annotSrc?.notes.map((n) => {
+        const a = mapper.toView(n.rect[0], n.rect[1]), b = mapper.toView(n.rect[2], n.rect[3]);
+        return (
+          <span key={n.id} className="pdf-note-icon" tabIndex={0} role="img" title={noteTitle(n)} aria-label={noteTitle(n)}
+            style={{ left: Math.min(a.x, b.x), top: Math.min(a.y, b.y) }}><StickyNote size="1em" aria-hidden /></span>
+        );
+      })}
 
       {/* Vector annotations (projected from PDF user-space points through current viewport transform) */}
       <svg className="pdf-ann-svg" viewBox={`0 0 ${Math.max(1, mapper.width)} ${Math.max(1, mapper.height)}`}>

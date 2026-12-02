@@ -2032,6 +2032,7 @@ button.owner-chip { cursor: pointer; }
 .pdf-text-layer span.hit { background: rgba(250, 204, 21, .45); border-radius: 2px; }
 .pdf-text-layer span.hit.active { background: rgba(234, 88, 12, .55); outline: 1px solid #ea580c; }
 .pdf-text-layer ::selection { background: rgba(0, 100, 255, .3); color: transparent; }
+.pdf-note-icon { position: absolute; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; font-size: 14px; color: #92400e; background: #fde68a; border: 1px solid #ca8a04; border-radius: 3px; cursor: default; }
 /* Links are inert until Stage D: the layer takes no pointer and its rectangles are not drawn. */
 .pdf-annot-layer { pointer-events: none; }
 .pdf-annot-layer section { position: absolute; box-sizing: border-box; transform-origin: 0 0; }
