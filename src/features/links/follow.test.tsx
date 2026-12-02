@@ -31,6 +31,7 @@ const { useApp } = await import("../../store");
 
 const from = { notebook: "nb-1", path: "Inbox.md" };
 const opened: { tab: Record<string, unknown>; split: boolean }[] = [];
+const pagesAsked: (number | undefined)[] = [];
 let root: Root | null = null;
 let go: (target: string, split?: boolean) => Promise<void> = async () => {};
 
@@ -47,10 +48,11 @@ const choices = () => [...document.querySelectorAll<HTMLElement>("[role=dialog] 
 
 beforeEach(async () => {
   opened.length = 0;
+  pagesAsked.length = 0;
   files.set("Inbox.md", "Go to [[Plan]] and [[Plan#Part|the plan]], not [[Plan2]] or `[[Plan]]`.\n");
   useWorkspace.setState({
     panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {},
-    openTab: ((tab: Record<string, unknown>, opts?: { split?: boolean }) => { opened.push({ tab, split: !!opts?.split }); }) as never,
+    openTab: ((tab: Record<string, unknown>, opts?: { split?: boolean; page?: number }) => { pagesAsked.push(opts?.page); opened.push({ tab, split: !!opts?.split }); }) as never,
     openNote: ((ref: string, opts?: { split?: boolean }) => { opened.push({ tab: { kind: "note", ref }, split: !!opts?.split }); }) as never,
   });
   useApp.setState({ domain: "other" });
@@ -93,16 +95,12 @@ describe("following a link", () => {
   });
 
   it("opens a PDF at the page its link names, and ignores other fragments", async () => {
-    const { usePdfStore } = await import("../pdf/store");
-    usePdfStore.setState({ goto: {} });
     await act(async () => { await go("Scan.pdf#page=3|the scan"); });
-    expect(opened).toHaveLength(1);
-    expect(usePdfStore.getState().goto).toEqual({ [Object.keys(usePdfStore.getState().goto)[0]]: 3 });
-    usePdfStore.setState({ goto: {} });
     await act(async () => { await go("Scan.pdf#section"); });
     await act(async () => { await go("Scan.pdf#page=0"); });
-    expect(opened).toHaveLength(3);
-    expect(usePdfStore.getState().goto).toEqual({});
+    await act(async () => { await go("Scan.pdf"); });
+    expect(opened).toHaveLength(4);
+    expect(pagesAsked).toEqual([3, undefined, undefined, undefined]);
   });
 
   it("a missing page offers to create it, where a new page would go", async () => {

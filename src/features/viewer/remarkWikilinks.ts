@@ -1,6 +1,6 @@
 // Turn [[Title]], [[Title|alias]] and [[Title#heading]] in text into links the reading view can resolve.
 // Code spans and code blocks are left alone (their text is not a `text` node).
-import { wikilinks } from "../../lib/note";
+import { clickTarget, wikilinks } from "../../lib/note";
 
 interface MdNode { type: string; value?: string; url?: string; children?: MdNode[]; data?: Record<string, unknown> }
 
@@ -15,7 +15,7 @@ function splitText(node: MdNode): MdNode[] {
   for (const link of found) {
     if (link.from > at) out.push({ type: "text", value: text.slice(at, link.from) });
     const label = link.alias ?? (link.heading ? `${link.target} › ${link.heading}` : link.target);
-    out.push({ type: "link", url: WIKI_PREFIX + encodeURIComponent(link.target), children: [{ type: "text", value: label }] });
+    out.push({ type: "link", url: WIKI_PREFIX + encodeURIComponent(clickTarget(link)), children: [{ type: "text", value: label }] });
     at = link.to;
   }
   if (at < text.length) out.push({ type: "text", value: text.slice(at) });

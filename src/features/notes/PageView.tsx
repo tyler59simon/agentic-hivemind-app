@@ -13,6 +13,7 @@ import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
 import { QueryBlock } from "./QueryView";
 import { folderOf, isMarkdown } from "../../lib/notebooks";
+import { tickAnyLine } from "./tasks";
 import { scrollBehavior } from "../../lib/motion";
 import { webImageNote } from "../../lib/webImage";
 
@@ -63,15 +64,34 @@ function Embed({ target, heading, blockId, read, watch, onLink, pictures, eager 
   );
 }
 
-/** The line (from 1, in the text Reading parses) of the task item being drawn. */
-const TaskLine = createContext<number | null>(null);
+/** The line (from 1, in the text Reading parses) and the words of the task item being drawn. */
+const TaskLine = createContext<{ line: number; label: string } | null>(null);
 
-function TaskBox({ checked, type, onTask, sourceLine, ...rest }: {
-  checked?: boolean; type?: string; onTask?: (line: number, done: boolean) => void; sourceLine: { current: (line: number) => number };
-}) {
-  const line = useContext(TaskLine);
-  if (type !== "checkbox" || !onTask || line === null) return <input type={type} checked={checked} disabled readOnly {...rest} />;
-  return <input type="checkbox" checked={!!checked} onChange={() => onTask(sourceLine.current(line - 1), !checked)} {...rest} />;
+interface HastNode { type: string; value?: string; tagName?: string; children?: HastNode[] }
+/** The words of a list item, without its nested lists and its box. */
+function itemText(node: HastNode): string {
+  if (node.type === "text") return node.value ?? "";
+  if (node.type === "element" && (node.tagName === "ul" || node.tagName === "ol" || node.tagName === "input")) return "";
+  return (node.children ?? []).map(itemText).join("");
+}
+
+/** What a box needs, read through refs so that the renderers keep their identity from one render to the next (a new one
+ *  would remount the boxes and drop their focus). */
+interface TaskHooks {
+  sourceLine: { current: (line: number) => number };
+  toggle: { current: ((line: number, done: boolean) => void) | undefined };
+  lines: { current: string[] };
+}
+
+function TaskBox({ checked, type, hooks, nested, ...rest }: { checked?: boolean; type?: string; hooks: TaskHooks; nested?: boolean }) {
+  const item = useContext(TaskLine);
+  const at = item ? hooks.sourceLine.current(item.line - 1) : -1;
+  const line = hooks.lines.current[at];
+  // Only a box whose source line can be ticked is enabled; any other stays as drawn.
+  if (type !== "checkbox" || nested || !hooks.toggle.current || !item || line === undefined || tickAnyLine(line, !checked) === null) {
+    return <input type={type} checked={checked} disabled readOnly {...rest} />;
+  }
+  return <input type="checkbox" checked={!!checked} aria-label={item.label.trim() || "Task"} onChange={() => hooks.toggle.current?.(at, !checked)} {...rest} />;
 }
 
 /** A Markdown page as it reads. `[[links]]` call `onLink`; web links open in the browser; nothing else navigates the app.
@@ -94,6 +114,11 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
   // every embed (Codex re-review of fd7109e).
   const sourceLine = useRef(prepared.sourceLine);
   sourceLine.current = prepared.sourceLine;
+  const toggle = useRef(onToggleTask);
+  toggle.current = onToggleTask;
+  const lines = useRef<string[]>([]);
+  lines.current = useMemo(() => (onToggleTask ? text.split("\n").map((l) => l.replace(/\r$/, "")) : []), [text, !!onToggleTask]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hooks = useMemo<TaskHooks>(() => ({ sourceLine, toggle, lines }), []);
   const { base, folder = "", files } = pictures ?? {};
   const components = useMemo<Components>(() => {
     const pictures: Pictures = { base, folder, files };
@@ -134,9 +159,9 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
       li: ({ node, children, ...rest }) => {
         const line = node?.position?.start.line;
         const task = (rest.className ?? "").split(" ").includes("task-list-item") && line !== undefined;
-        return task ? <TaskLine.Provider value={line}><li {...rest}>{children}</li></TaskLine.Provider> : <li {...rest}>{children}</li>;
+        return task ? <TaskLine.Provider value={{ line, label: itemText(node as unknown as HastNode) }}><li {...rest}>{children}</li></TaskLine.Provider> : <li {...rest}>{children}</li>;
       },
-      input: ({ node: _node, checked, type, disabled: _disabled, ...rest }) => <TaskBox checked={checked} type={type} onTask={nested ? undefined : onToggleTask} sourceLine={sourceLine} {...rest} />,
+      input: ({ node: _node, checked, type, disabled: _disabled, ...rest }) => <TaskBox checked={checked} type={type} hooks={hooks} nested={nested} {...rest} />,
       code: ({ node: _node, className, children, ...rest }) => {
         const source = String(children ?? "");
         if (source.startsWith(MATH_MARK)) return <MathView tex={source.slice(MATH_MARK.length)} display={false} />;
@@ -166,7 +191,7 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
       },
       h1: heading("h1"), h2: heading("h2"), h3: heading("h3"), h4: heading("h4"), h5: heading("h5"), h6: heading("h6"),
     };
-  }, [tabId, onLink, base, folder, files, embed, watch, nested, eager, onToggleTask]);
+  }, [tabId, onLink, base, folder, files, embed, watch, nested, eager, hooks]);
   const body = text.trim()
     ? <Markdown remarkPlugins={PLUGINS} components={components} urlTransform={keepUrl}>{prepared.text}</Markdown>
     : nested ? null : <p className="muted">This page is empty. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> to write.</p>;

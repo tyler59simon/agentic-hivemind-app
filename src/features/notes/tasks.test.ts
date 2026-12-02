@@ -97,3 +97,14 @@ describe("tickTextLine", () => {
     expect(tickTextLine("a", 5, true)).toBeNull();
   });
 });
+
+describe("tickTextLine in quotes", () => {
+  it("ticks a task behind any number of > marks, with or without a space", async () => {
+    const { tickTextLine } = await import("./tasks");
+    expect(tickTextLine("> - [ ] a", 0, true)).toBe("> - [x] a");
+    expect(tickTextLine(">- [ ] a", 0, true)).toBe(">- [x] a");
+    expect(tickTextLine("> > 1. [x] a\r\nb", 0, false)).toBe("> > 1. [ ] a\r\nb");
+    expect(tickTextLine(">> - [ ] a", 0, true)).toBe(">> - [x] a");
+    expect(tickTextLine("> plain", 0, true)).toBeNull();
+  });
+});

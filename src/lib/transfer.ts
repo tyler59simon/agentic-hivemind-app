@@ -20,7 +20,7 @@ import { toast } from "../ui/toast";
 import { paneAtPoint } from "../workspace/dropSpot";
 import { showTab, useWorkspace, type Tab } from "../workspace/store";
 import { adoptDocxSession, docxKey, exportDocxSession, releaseDocx, useDocxStore, waitDocxSave, type DocxMoved } from "../features/docx/store";
-import { adoptPdfSession, exportPdfSession, pdfKey, releasePdf, usePdfStore, waitPdfSave, type PdfMoved } from "../features/pdf/store";
+import { adoptPdfSession, exportPdfSession, pdfKey, releasePdf, showPdfPage, usePdfStore, waitPdfSave, type PdfMoved } from "../features/pdf/store";
 import { forgetDrafts, primeDraft, type FileDraft, type NoteDraft } from "./drafts";
 import { fileName, isDocx, isPdf } from "./notebooks";
 import { docKeysOfTab, listenHere, windowFocus, windowLabel, windowName, windowOpen, windowsList, MAIN_WINDOW, type Point } from "./windows";
@@ -462,11 +462,16 @@ async function takeMove(id: string): Promise<void> {
 }
 
 /** Show the tab in this window that holds one of `keys`. */
-export function focusTab(keys: string[]): void {
+export function focusTab(keys: string[], page?: number): void {
   const ws = useWorkspace.getState();
   for (const pane of ws.panes) {
     const tab = pane.tabs.find((t) => docKeysOfTab(t).some((k) => keys.includes(k)));
-    if (tab) { ws.activate(pane.id, tab.id); showTab(); return; } // the main window may be on another page
+    if (tab) {
+      ws.activate(pane.id, tab.id);
+      showTab();
+      if (page && tab.file && isPdf(tab.file.path)) showPdfPage(tab, page); // a PDF link followed in another window
+      return;
+    } // the main window may be on another page
   }
 }
 
@@ -476,7 +481,7 @@ export function focusTab(keys: string[]): void {
 export async function listenTransfers(): Promise<() => void> {
   const stops = await Promise.all([
     listenHere<{ id: string }>("tab-transfer", (e) => void receiveTransfer(e.payload.id)),
-    listenHere<{ keys: string[] }>("focus-tab", (e) => focusTab(e.payload.keys ?? [])),
+    listenHere<{ keys: string[]; page?: number }>("focus-tab", (e) => focusTab(e.payload.keys ?? [], e.payload.page)),
   ]);
   return () => stops.forEach((stop) => stop());
 }

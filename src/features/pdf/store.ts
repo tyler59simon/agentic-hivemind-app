@@ -62,6 +62,13 @@ export function requestPdfPage(ref: FileRef, page: number) {
   usePdfStore.setState((s) => ({ goto: { ...s.goto, [pdfKey(ref)]: page } }));
 }
 
+/** Show page `page` of the PDF tab `tab`: History and Hex do not draw pages, so such a tab goes back to View first. */
+export function showPdfPage(tab: { id: string; file?: FileRef; mode?: string }, page: number) {
+  if (!tab.file) return;
+  if (tab.mode === "history" || tab.mode === "hex") useWorkspace.getState().updateTab(tab.id, { mode: "preview" });
+  requestPdfPage(tab.file, page);
+}
+
 /** The viewer has acted on the request for `key`. */
 export function clearPdfPage(key: string) {
   usePdfStore.setState((s) => {

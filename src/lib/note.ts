@@ -187,6 +187,12 @@ export function actionItems(body: string): ActionItem[] {
 export interface WikiLink { target: string; from: number; to: number; alias?: string; heading?: string }
 const WIKILINK_FULL = /\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]*))?\]\]/g;
 
+/** What a click on a rendered link hands on: the target, plus a PDF's `#page=N` (a heading is not carried: it only names a
+ *  place in the page, which opening it does not use). */
+export function clickTarget(link: WikiLink): string {
+  return link.heading && /^page=[1-9]\d*$/.test(link.heading.trim()) ? `${link.target}#${link.heading.trim()}` : link.target;
+}
+
 export function wikilinks(text: string): WikiLink[] {
   return [...text.matchAll(WIKILINK_FULL)].map((m) => ({
     target: m[1].trim(), from: m.index!, to: m.index! + m[0].length,

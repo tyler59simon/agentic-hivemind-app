@@ -2,7 +2,7 @@
 // NS-3A: Reading mode renders what Live renders: callouts, highlights, comments hidden, math, picture widths and
 // `![[embeds]]`.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 vi.mock("../../ui/Math", () => ({
@@ -223,5 +223,45 @@ describe("MD-0 reading fixes", () => {
     await act(async () => root?.unmount());
     const off = await render("- [ ] one");
     expect(off.querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
+  });
+});
+
+describe("MD-0 review fixes in Reading", () => {
+  it("hands a clicked PDF link its page, and a page link no heading", async () => {
+    const opened: string[] = [];
+    const el = await render("[[Scan.pdf#page=3|scan]] [[Plan#Part]] [[Plan#^id]] [[Scan.pdf#Chapter]]", { onLink: (t) => { opened.push(t); } });
+    for (const a of el.querySelectorAll<HTMLAnchorElement>("a.wikilink")) await act(async () => a.click());
+    expect(opened).toEqual(["Scan.pdf#page=3", "Plan", "Plan", "Scan.pdf"]);
+  });
+
+  it("toggles tasks inside quotes and callouts, and names each box by its task", async () => {
+    const calls: [number, boolean][] = [];
+    const text = "> - [ ] quoted\n>- [x] tight\n\n> [!todo] Chores\n> - [ ] in callout\n>\n> > - [ ] deep";
+    const el = await render(text, { onToggleTask: (l, d) => calls.push([l, d]) });
+    const boxes = [...el.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect(boxes.map((b) => b.disabled)).toEqual([false, false, false, false]);
+    expect(boxes.map((b) => b.getAttribute("aria-label"))).toEqual(["quoted", "tight", "in callout", "deep"]);
+    for (const b of boxes) await act(async () => b.click());
+    expect(calls).toEqual([[0, true], [1, false], [4, true], [6, true]]);
+  });
+
+  it("keeps the same box, with its focus, when the page changes after a toggle", async () => {
+    const follow = () => {};
+    function Page() {
+      const [text, setText] = useState("- [ ] one\n- [ ] two");
+      // A new handler every render, as the page tab passes one.
+      return <PageView text={text} tabId="t" onLink={follow} onToggleTask={(line, done) => setText((t) => t.split("\n").map((l, i) => (i === line ? l.replace(done ? "[ ]" : "[x]", done ? "[x]" : "[ ]") : l)).join("\n"))} />;
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<Page />));
+    const box = host.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    box.focus();
+    await act(async () => box.click());
+    const after = host.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    expect(after).toBe(box);
+    expect(after.checked).toBe(true);
+    expect(document.activeElement).toBe(box);
   });
 });

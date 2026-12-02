@@ -115,14 +115,22 @@ export function tickLine(line: string, done: boolean): string | null {
   return `${m[1]}${done ? "x" : " "}${m[3]}${done ? m[4] : m[4].replace(DONE_DATE, "")}`;
 }
 
-/** `text` with the box of the task on line `line` (from 0) ticked or cleared, as `tickLine` does; null when that line is not a
- *  task line. A line ending keeps the form it had. */
+/** `line` (one line of a page, a task inside any number of `>` quotes included) with its box ticked or cleared, keeping a line
+ *  ending as it was; null when it is not a task line. */
+export function tickAnyLine(line: string, done: boolean): string | null {
+  const cr = line.endsWith("\r") ? "\r" : "";
+  const body = line.slice(0, line.length - cr.length);
+  const quote = /^(?:[ \t]*>)*/.exec(body)![0];
+  const next = tickLine(body.slice(quote.length), done);
+  return next === null ? null : quote + next + cr;
+}
+
+/** `text` with the box of the task on line `line` (from 0) ticked or cleared; null when that line is not a task line. */
 export function tickTextLine(text: string, line: number, done: boolean): string | null {
   const lines = text.split("\n");
   if (line < 0 || line >= lines.length) return null;
-  const cr = lines[line].endsWith("\r") ? "\r" : "";
-  const next = tickLine(lines[line].slice(0, lines[line].length - cr.length), done);
+  const next = tickAnyLine(lines[line], done);
   if (next === null) return null;
-  lines[line] = next + cr;
+  lines[line] = next;
   return lines.join("\n");
 }

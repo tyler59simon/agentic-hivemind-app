@@ -12,7 +12,6 @@ import { Confirm, Modal } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
 import { createMissingPage, openPage } from "../notes/actions";
-import { requestPdfPage } from "../pdf/store";
 import { mapLinks } from "./rewrite";
 import { loadEnv } from "./env";
 import { pdfPageOf, resolveLink, samePage, type Choice, type Linked, type MemoryNote, type PageEnv } from "./resolve";
@@ -31,9 +30,7 @@ export function openChoice(choice: Choice, split: boolean) {
 
 /** Open a page a link named; a PDF link with `#page=N` opens that page. */
 function openLinked(ref: FileRef, target: string, split: boolean) {
-  openPage(ref, { split });
-  const page = isPdf(ref.path) ? pdfPageOf(target) : null;
-  if (page) requestPdfPage(ref, page);
+  openPage(ref, { split, page: (isPdf(ref.path) ? pdfPageOf(target) : null) ?? undefined });
 }
 
 /** Write the explicit form into the page where the link was followed from: every `[[target]]` there that names the same
