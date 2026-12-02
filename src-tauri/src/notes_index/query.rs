@@ -2,8 +2,11 @@
 //! search by meaning and related pages.
 use super::links::page_key;
 use super::matrix::{ranked, Best};
+use super::scan::{self, LineMatch, Post};
 use super::semantic::{Semantic, MIN_SIMILARITY};
+use super::syntax::{self, Node};
 use rusqlite::types::Value as Sql;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -87,7 +90,19 @@ pub struct Hit {
     pub mtime_ms: i64,
     /// A few words of the page around the match, marked the same way; empty without a query.
     pub snippet: String,
+    /// Where `line:`, `section:` or a `/regex/` of the query matched in the page (at most three), for the results.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<LineMatch>,
 }
+
+/// The tag as the index keeps it: no `#`, lowercase.
+fn tag_key(tag: &str) -> String {
+    tag.trim().trim_start_matches('#').trim_end_matches('/').to_lowercase()
+}
+
+/// A tag row (`t.tag`) is the tag in the one `?` argument or one below it: `a` finds `a` and `a/b`, not `ab`. Every `?` in it
+/// is the same argument (`apply_filters` and `Build::arg` number them alike).
+const TAG_MATCH: &str = "(t.tag = ? OR substr(t.tag, 1, length(?) + 1) = ? || '/')";
 
 fn like_escape(text: &str) -> String {
     text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
@@ -109,7 +124,7 @@ fn apply_filters(filters: &Filters, sql: &mut String, args: &mut Vec<Sql>) {
         add(" AND p.path LIKE ? ESCAPE '\\'", Sql::Text(format!("{}/%", like_escape(v))));
     }
     if let Some(v) = &filters.tag {
-        add(" AND EXISTS (SELECT 1 FROM tags t WHERE t.page = p.id AND t.tag = ?)", Sql::Text(v.trim_start_matches('#').to_lowercase()));
+        add(&format!(" AND EXISTS (SELECT 1 FROM tags t WHERE t.page = p.id AND {})", TAG_MATCH), Sql::Text(tag_key(v)));
     }
     if let Some(v) = &filters.kind {
         add(" AND p.kind = ?", Sql::Text(v.clone()));
@@ -119,38 +134,215 @@ fn apply_filters(filters: &Filters, sql: &mut String, args: &mut Vec<Sql>) {
     }
 }
 
+/// What a search found.
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// Set (to the cap) when `line:`, `section:` or a `/regex/` needed to read more pages than `scan::MAX_SCANNED`. The pages
+    /// it did not read are left out of the results.
+    pub scan_capped: Option<usize>,
+}
+
+/// True when `input` uses anything beyond plain words and phrases.
+pub fn uses_operators(input: &str) -> bool {
+    syntax::parse(input).is_some_and(|n| syntax::has_operators(&n))
+}
+
+/// The SQL of one search: its arguments, and the `line:`, `section:` and regex tests its `hm_post` calls run.
+struct Build {
+    args: Vec<Sql>,
+    posts: Vec<Post>,
+}
+
+impl Build {
+    /// Add an argument; the result is its placeholder.
+    fn arg(&mut self, value: impl Into<String>) -> String {
+        self.args.push(Sql::Text(value.into()));
+        format!("?{}", self.args.len())
+    }
+
+    /// An SQL condition that is true for the pages `node` matches. Words and phrases go to the full-text index, one lookup for
+    /// each run of them joined by AND and OR; path, file, tag and property tests are SQL; `line:`, `section:` and regexes call
+    /// `hm_post`, which reads the page's text.
+    fn predicate(&mut self, node: &Node) -> String {
+        if syntax::fts_pure(node) {
+            let a = self.arg(syntax::fts_expr(node));
+            return format!("p.id IN (SELECT rowid FROM fts WHERE fts MATCH {a})");
+        }
+        match node {
+            Node::Not(inner) => format!("NOT ({})", self.predicate(inner)),
+            Node::And(v) | Node::Or(v) => {
+                let mut kids: Vec<&Node> = v.iter().collect();
+                // The pages are read only by the tests that come last, so they read the pages the others let through.
+                kids.sort_by_key(|n| syntax::needs_scan(n));
+                let joiner = if matches!(node, Node::And(_)) { " AND " } else { " OR " };
+                format!("({})", kids.into_iter().map(|n| self.predicate(n)).collect::<Vec<_>>().join(joiner))
+            }
+            Node::Path(text) => {
+                let a = self.arg(format!("%{}%", like_escape(&text.replace('\\', "/"))));
+                format!("p.path LIKE {a} ESCAPE '\\'")
+            }
+            Node::File(text) => {
+                let a = self.arg(format!("%{}%", like_escape(text)));
+                format!("replace(p.path, rtrim(p.path, replace(p.path, '/', '')), '') LIKE {a} ESCAPE '\\'")
+            }
+            Node::Tag(text) => {
+                let key = tag_key(text);
+                if key.is_empty() {
+                    return "1".into();
+                }
+                let a = self.arg(key);
+                format!("EXISTS (SELECT 1 FROM tags t WHERE t.page = p.id AND {})", TAG_MATCH.replace('?', &a))
+            }
+            Node::Prop { key, value } => {
+                let k = self.arg(key.trim());
+                let mut sql = format!("EXISTS (SELECT 1 FROM props r WHERE r.page = p.id AND r.key = {k} COLLATE NOCASE");
+                if let Some(v) = value {
+                    let v = self.arg(format!("%{}%", like_escape(v)));
+                    sql.push_str(&format!(" AND r.value LIKE {v} ESCAPE '\\'"));
+                }
+                sql.push(')');
+                sql
+            }
+            Node::Regex(_) | Node::Line(_) | Node::Section(_) => {
+                self.posts.push(Post::compile(node));
+                format!("hm_post(p.id, {}, (SELECT body FROM fts WHERE rowid = p.id), (SELECT headings FROM fts WHERE rowid = p.id))", self.posts.len() - 1)
+            }
+            Node::Word { .. } | Node::Phrase { .. } => "1".into(),
+        }
+    }
+}
+
 /// Pages matching `input` (best first) under `filters`; with no query, the pages the filters keep, newest first.
 pub fn search(conn: &Connection, input: &str, filters: &Filters, limit: usize) -> rusqlite::Result<Vec<Hit>> {
-    let query = fts_query(input);
-    if query.is_none() && !input.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut args: Vec<Sql> = Vec::new();
-    let mut sql = if let Some(q) = &query {
-        args.push(Sql::Text(q.clone()));
-        format!(
-            "SELECT p.notebook, p.path, p.kind, p.title, p.mtime_ms, highlight(fts, 0, '{MARK_OPEN}', '{MARK_CLOSE}'), snippet(fts, 2, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) \
-             FROM fts JOIN pages p ON p.id = fts.rowid WHERE fts MATCH ?1"
-        )
+    Ok(search_found(conn, input, filters, limit)?.hits)
+}
+
+const HIT_FIELDS: &str = "p.id, p.notebook, p.path, p.kind, p.title, p.mtime_ms";
+
+fn hit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Hit)> {
+    Ok((
+        row.get(0)?,
+        Hit { notebook: row.get(1)?, path: row.get(2)?, kind: row.get(3)?, title: row.get(4)?, mtime_ms: row.get(5)?, title_marked: row.get(6)?, snippet: row.get(7)?, matches: Vec::new() },
+    ))
+}
+
+/// `search`, and whether the scan of page text hit its cap. `input` is read with the syntax of `syntax.rs`; whatever it holds
+/// that is not valid syntax is read as words, so a query is never an error.
+pub fn search_found(conn: &Connection, input: &str, filters: &Filters, limit: usize) -> rusqlite::Result<Found> {
+    search_capped(conn, input, filters, limit, scan::MAX_SCANNED)
+}
+
+/// `search_found` reading the text of at most `cap` pages for `line:`, `section:` and regexes.
+pub fn search_capped(conn: &Connection, input: &str, filters: &Filters, limit: usize, cap: usize) -> rusqlite::Result<Found> {
+    let limit = limit.clamp(1, 200);
+    let mut b = Build { args: Vec::new(), posts: Vec::new() };
+    let mut sql;
+    let mut order = " ORDER BY p.mtime_ms DESC, p.path";
+    let mut joined = false;
+    let mut root = None;
+    if input.trim().is_empty() {
+        sql = format!("SELECT {HIT_FIELDS}, p.title, '' FROM pages p WHERE 1 = 1");
+        apply_filters(filters, &mut sql, &mut b.args);
     } else {
-        "SELECT p.notebook, p.path, p.kind, p.title, p.mtime_ms, p.title, '' FROM pages p WHERE 1 = 1".to_string()
-    };
-    apply_filters(filters, &mut sql, &mut args);
-    sql.push_str(if query.is_some() { " ORDER BY bm25(fts, 8.0, 3.0, 1.0, 4.0), p.path" } else { " ORDER BY p.mtime_ms DESC, p.path" });
-    sql.push_str(&format!(" LIMIT {}", limit.clamp(1, 200)));
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(args), |row| {
-        Ok(Hit {
-            notebook: row.get(0)?,
-            path: row.get(1)?,
-            kind: row.get(2)?,
-            title: row.get(3)?,
-            mtime_ms: row.get(4)?,
-            title_marked: row.get(5)?,
-            snippet: row.get(6)?,
-        })
-    })?;
-    rows.collect()
+        let Some(node) = syntax::parse(input) else { return Ok(Found { hits: Vec::new(), scan_capped: None }) };
+        let kids: Vec<&Node> = match &node {
+            Node::And(v) => v.iter().collect(),
+            n => vec![n],
+        };
+        // Words and phrases joined by AND (and by OR inside parentheses) are one MATCH on the joined index: that is what ranks
+        // the results and marks the words. Everything else is a condition on the pages it finds.
+        let (pure, mut rest): (Vec<&Node>, Vec<&Node>) = kids.into_iter().partition(|n| syntax::fts_pure(n));
+        if pure.is_empty() {
+            sql = format!("SELECT {HIT_FIELDS}, p.title, '' FROM pages p WHERE 1 = 1");
+        } else {
+            let a = b.arg(pure.iter().map(|n| syntax::fts_expr(n)).collect::<Vec<_>>().join(" AND "));
+            sql = format!(
+                "SELECT {HIT_FIELDS}, highlight(fts, 0, '{MARK_OPEN}', '{MARK_CLOSE}'), snippet(fts, 2, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) \
+                 FROM fts JOIN pages p ON p.id = fts.rowid WHERE fts MATCH {a}"
+            );
+            order = " ORDER BY bm25(fts, 8.0, 3.0, 1.0, 4.0), p.path";
+            joined = true;
+        }
+        apply_filters(filters, &mut sql, &mut b.args);
+        rest.sort_by_key(|n| syntax::needs_scan(n));
+        for n in rest {
+            let condition = b.predicate(n);
+            sql.push_str(" AND ");
+            sql.push_str(&condition);
+        }
+        root = Some(node);
+    }
+    sql.push_str(order);
+    let scanning = !b.posts.is_empty();
+    // A search that reads page text drops pages past the cap after the fact, so the limit is applied after that.
+    sql.push_str(&format!(" LIMIT {}", if scanning { 5000 } else { limit }));
+
+    let shared: scan::Shared = std::sync::Arc::new(std::sync::Mutex::new(scan::Scan::new(cap)));
+    if scanning {
+        let (posts, state) = (std::sync::Arc::new(std::mem::take(&mut b.posts)), shared.clone());
+        conn.create_scalar_function("hm_post", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
+            let (page, at): (i64, i64) = (ctx.get(0)?, ctx.get(1)?);
+            let (body, headings): (Option<String>, Option<String>) = (ctx.get(2)?, ctx.get(3)?);
+            let Some(post) = usize::try_from(at).ok().and_then(|i| posts.get(i)) else { return Ok(false) };
+            if !state.lock().unwrap_or_else(|e| e.into_inner()).admit(page) {
+                return Ok(false);
+            }
+            let found = post.find(&body.unwrap_or_default(), &headings.unwrap_or_default());
+            let hit = found.is_some();
+            if let Some(found) = found {
+                state.lock().unwrap_or_else(|e| e.into_inner()).note(page, found);
+            }
+            Ok(hit)
+        })?;
+    }
+    let rows = (|| -> rusqlite::Result<Vec<(i64, Hit)>> {
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(b.args), hit_row)?;
+        rows.collect()
+    })();
+    if scanning {
+        let _ = conn.remove_function("hm_post", 4);
+    }
+    let mut rows = rows?;
+    let mut scan_capped = None;
+    if scanning {
+        let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+        rows.retain(|(id, _)| !state.skipped.contains(id));
+        for (id, hit) in &mut rows {
+            hit.matches = state.matches.get(id).cloned().unwrap_or_default();
+        }
+        scan_capped = (!state.skipped.is_empty()).then_some(cap);
+    }
+    rows.truncate(limit);
+    if let (false, Some(node)) = (joined, &root) {
+        mark_words(conn, node, &mut rows)?;
+    }
+    Ok(Found { hits: rows.into_iter().map(|(_, h)| h).collect(), scan_capped })
+}
+
+/// Mark the words of the query in the title and snippet of hits that were not found through one MATCH (the query has an
+/// operator that is not a word, or the words sit beside an `OR` of them). Pages the words did not match keep a plain title.
+fn mark_words(conn: &Connection, node: &Node, rows: &mut [(i64, Hit)]) -> rusqlite::Result<()> {
+    let mut words = Vec::new();
+    syntax::positive_words(node, &mut words);
+    let expr = words.iter().map(syntax::fts_expr).filter(|e| !e.is_empty()).collect::<Vec<_>>().join(" OR ");
+    if expr.is_empty() || rows.is_empty() {
+        return Ok(());
+    }
+    let marks = vec!["?"; rows.len()].join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT rowid, highlight(fts, 0, '{MARK_OPEN}', '{MARK_CLOSE}'), snippet(fts, 2, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) FROM fts WHERE fts MATCH ? AND rowid IN ({marks})"
+    ))?;
+    let mut args = vec![Sql::Text(expr)];
+    args.extend(rows.iter().map(|(id, _)| Sql::Integer(*id)));
+    let found = stmt.query_map(params_from_iter(args), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, title, snippet) in found {
+        if let Some((_, hit)) = rows.iter_mut().find(|(i, _)| *i == id) {
+            hit.title_marked = title;
+            hit.snippet = snippet;
+        }
+    }
+    Ok(())
 }
 
 // ---- search by meaning -----------------------------------------------------------------------------------------------
@@ -200,6 +392,7 @@ fn hit_of(info: &PageInfo, snippet: String) -> Hit {
         title_marked: info.title.clone(),
         mtime_ms: info.mtime_ms,
         snippet,
+        matches: Vec::new(),
     }
 }
 

@@ -15,7 +15,9 @@ pub mod links;
 mod matrix;
 pub mod props;
 pub mod query;
+mod scan;
 mod schema;
+pub mod syntax;
 pub mod semantic;
 pub mod structured;
 pub mod units;
@@ -631,9 +633,145 @@ mod tests {
         let mut prefixed = all(&index, "quart*");
         prefixed.sort();
         assert_eq!(prefixed, ["nb-1:Archive/Old plan.md", "nb-1:Roadmap.md", "nb-1:log.txt", "nb-2:Notes.md"]);
-        assert_eq!(all(&index, "-quarterly").len(), 4, "a dash is text, not a minus");
+        assert_eq!(all(&index, "-quarterly").len(), 2, "a dash in front of a word excludes it (OBS-1 B): the 2 pages without it");
+        assert_eq!(all(&index, "quarterly-goals"), ["nb-1:Roadmap.md"], "a dash inside a word is text, here the phrase 'quarterly goals'");
         assert!(all(&index, "*").is_empty());
         assert_eq!(index.read(|c| query::pages(c, None)).unwrap().len(), 6, "the table is still there");
+        finish(index, &dir);
+    }
+
+    fn ops(dir: &Path) -> Index {
+        let nb = root(dir, "nb-1");
+        write(&nb.path, "Projects/Roadmap.md", "---\nstatus: In Progress\ntags: [plan/q1]\n---\n# Roadmap\nShip the beta in March.\nBudget is tight and the beta may slip.\n## Risks\nthe beta may slip badly\nstaffing gap\n## Notes\nRelease 2.0 candidate");
+        write(&nb.path, "Projects/Inbox.md", "---\nStatus: done\ntags: [planning]\n---\n# Inbox\nCall Ana about budget\nbeta later");
+        write(&nb.path, "Archive/Old.md", "# Old\nbudget numbers\nstaffing and more #plan");
+        write(&nb.path, "Beta plan.md", "# Beta plan\nunrelated words");
+        let index = started(dir);
+        index.sync(vec![nb]);
+        index.flush();
+        index
+    }
+
+    fn ask(index: &Index, text: &str) -> Vec<String> {
+        let mut found = index.read(|c| query::search_found(c, text, &Filters::default(), 50)).unwrap().hits.into_iter().map(|h| h.path).collect::<Vec<_>>();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn operators_path_file_tag_property_and_exclusion_and_or() {
+        let dir = scratch();
+        let index = ops(&dir);
+        assert_eq!(ask(&index, "path:projects"), ["Projects/Inbox.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "path:\"projects/road\""), ["Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "file:inbox"), ["Projects/Inbox.md"]);
+        assert!(ask(&index, "file:Projects").is_empty(), "file: looks at the file name only");
+        // tag: matches the tag and the tags below it, not a longer name.
+        assert_eq!(ask(&index, "tag:plan"), ["Archive/Old.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "tag:#plan/q1"), ["Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "tag:#Plan"), ["Archive/Old.md", "Projects/Roadmap.md"]);
+        assert!(ask(&index, "tag:plan/q").is_empty());
+        assert_eq!(ask(&index, "tag:planning"), ["Projects/Inbox.md"]);
+        // The tag filter of the filter row finds nested tags too.
+        assert_eq!(found(&index, "budget", &Filters { tag: Some("plan".into()), ..Default::default() }).len(), 2);
+        // Properties: key in any letter case, value a substring.
+        assert_eq!(ask(&index, "[status]"), ["Projects/Inbox.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "[STATUS:progress]"), ["Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "[status:done]"), ["Projects/Inbox.md"]);
+        assert!(ask(&index, "[status:blocked]").is_empty());
+        assert!(ask(&index, "[owner]").is_empty());
+        // Exclusion and OR, with parentheses.
+        assert_eq!(ask(&index, "budget -beta"), ["Archive/Old.md"]);
+        assert_eq!(ask(&index, "budget -\"beta later\""), ["Archive/Old.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "budget -tag:plan"), ["Projects/Inbox.md"]);
+        assert_eq!(ask(&index, "budget -path:projects"), ["Archive/Old.md"]);
+        assert_eq!(ask(&index, "-budget"), ["Beta plan.md"]);
+        assert_eq!(ask(&index, "staffing OR ana"), ["Archive/Old.md", "Projects/Inbox.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "(staffing OR ana) -beta"), ["Archive/Old.md"]);
+        assert_eq!(ask(&index, "tag:planning OR staffing"), ["Archive/Old.md", "Projects/Inbox.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "budget OR [status:done]"), ["Archive/Old.md", "Projects/Inbox.md", "Projects/Roadmap.md"]);
+        // content: is the body only; the file name (here the title) does not count.
+        assert_eq!(ask(&index, "q1"), ["Projects/Roadmap.md"], "q1 is only in the page's tags");
+        assert!(ask(&index, "content:q1").is_empty());
+        assert_eq!(ask(&index, "content:ana"), ["Projects/Inbox.md"]);
+        assert_eq!(ask(&index, "content:(ana OR numbers)"), ["Archive/Old.md", "Projects/Inbox.md"]);
+        // Operators and the filter row combine.
+        let mut folder = found(&index, "budget", &Filters { folder: Some("Projects".into()), ..Default::default() });
+        folder.sort();
+        assert_eq!(folder, ["nb-1:Projects/Inbox.md", "nb-1:Projects/Roadmap.md"]);
+        assert_eq!(found(&index, "budget -beta", &Filters { folder: Some("Projects".into()), ..Default::default() }), Vec::<String>::new());
+        assert_eq!(found(&index, "tag:plan", &Filters { notebook: Some("nb-9".into()), ..Default::default() }), Vec::<String>::new());
+        // Words still rank and mark; the title match comes first.
+        let hits = index.read(|c| query::search(c, "beta tag:plan", &Filters::default(), 5)).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.contains(query::MARK_OPEN), "{:?}", hits[0].snippet);
+        let or_hits = index.read(|c| query::search(c, "staffing OR [status:done]", &Filters::default(), 5)).unwrap();
+        assert!(or_hits.iter().any(|h| h.snippet.contains(query::MARK_OPEN)), "an OR with an operator still marks the words");
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn line_section_and_regex_read_the_pages_the_rest_of_the_query_lets_through() {
+        let dir = scratch();
+        let index = ops(&dir);
+        let hits = |q: &str| index.read(|c| query::search_found(c, q, &Filters::default(), 50)).unwrap();
+        // line: all terms on one line.
+        assert_eq!(ask(&index, "line:(beta slip)"), ["Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "line:(beta budget)"), ["Projects/Roadmap.md"], "Inbox has both words on two lines");
+        assert!(ask(&index, "line:(beta ana)").is_empty());
+        let l = hits("line:(beta march)").hits;
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].matches[0].kind, l[0].matches[0].text.replace([query::MARK_OPEN, query::MARK_CLOSE], "|")), ("line", "Ship the |beta| in |March|.".to_string()));
+        // section: all terms under one heading.
+        assert_eq!(ask(&index, "section:(beta staffing)"), ["Projects/Roadmap.md"]);
+        assert!(ask(&index, "section:(march staffing)").is_empty(), "March is above the Risks heading");
+        assert_eq!(ask(&index, "section:(march beta)"), ["Projects/Roadmap.md"]);
+        let s = hits("section:(beta staffing)").hits;
+        assert_eq!((s[0].matches[0].kind, s[0].matches[0].heading.as_str()), ("section", "Risks"));
+        assert_eq!(ask(&index, "section:(staffing -gap)"), ["Archive/Old.md"]);
+        // /regex/ on the text, per line, any letter case.
+        assert_eq!(ask(&index, "/release \\d\\.\\d/"), ["Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "/^budget/"), ["Archive/Old.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "/BUDGET$/"), ["Projects/Inbox.md"]);
+        let r = hits("/release \\d\\.\\d/").hits;
+        assert_eq!((r[0].matches[0].kind, r[0].matches[0].text.replace([query::MARK_OPEN, query::MARK_CLOSE], "|")), ("regex", "|Release 2.0| candidate".to_string()));
+        // With the rest of the query, and inside groups, OR and exclusions.
+        assert_eq!(ask(&index, "numbers /^budget/"), ["Archive/Old.md"]);
+        assert_eq!(ask(&index, "path:projects /budget/"), ["Projects/Inbox.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "path:projects -/budget/"), Vec::<String>::new());
+        assert_eq!(ask(&index, "tag:plan -line:(beta slip)"), ["Archive/Old.md"]);
+        assert_eq!(ask(&index, "staffing OR /ana/"), ["Archive/Old.md", "Projects/Inbox.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "(/^budget/ OR line:(beta later)) -tag:planning"), ["Archive/Old.md", "Projects/Roadmap.md"]);
+        assert_eq!(ask(&index, "(/^budget/ OR line:(beta later)) tag:planning"), ["Projects/Inbox.md"]);
+        assert_eq!(ask(&index, "-/budget/"), ["Beta plan.md"]);
+        // Words in the same query are marked as usual.
+        let mixed = hits("budget line:(beta slip)").hits;
+        assert_eq!(mixed.len(), 1);
+        assert!(mixed[0].snippet.contains(query::MARK_OPEN) && !mixed[0].matches.is_empty());
+        // A regex the engine refuses is read as words and is not an error.
+        assert!(index.read(|c| query::search_found(c, "/(unclosed/ x", &Filters::default(), 5)).is_ok());
+        assert!(index.read(|c| query::search_found(c, "/(?=look)ahead/", &Filters::default(), 5)).is_ok());
+        assert!(hits("line:(beta slip)").scan_capped.is_none());
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn the_scan_of_page_text_is_capped_and_says_so() {
+        let dir = scratch();
+        let index = ops(&dir);
+        // Four pages, a cap of two: only two are read, the rest are left out (even by an exclusion) and the result says so.
+        let run = |q: &str, cap: usize| index.read(|c| query::search_capped(c, q, &Filters::default(), 50, cap)).unwrap();
+        let some = run("/e/", 2);
+        assert_eq!((some.hits.len(), some.scan_capped), (2, Some(2)));
+        let none = run("-/zzzz/", 2);
+        assert_eq!((none.hits.len(), none.scan_capped), (2, Some(2)), "pages not read are not 'without the match'");
+        // Pages the other terms rule out are not read, so they do not use the cap.
+        let narrow = run("path:archive /budget/", 1);
+        assert_eq!((narrow.hits.len(), narrow.scan_capped), (1, None));
+        let all = run("/e/", 4);
+        assert_eq!((all.hits.len(), all.scan_capped), (4, None));
+        // A query with no text operators never reads pages.
+        assert_eq!(run("budget", 0).scan_capped, None);
         finish(index, &dir);
     }
 

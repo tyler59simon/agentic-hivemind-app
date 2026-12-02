@@ -4,7 +4,7 @@
 // Scores of different origins are never compared: each group keeps the order its own source gave.
 import type { FileRef } from "../../documents/keys";
 import type { SearchHit } from "../../lib/lm";
-import { markWords, type IndexHit } from "../../lib/noteindex";
+import { markWords, type IndexHit, type LineMatch } from "../../lib/noteindex";
 import { fromSearchHit, memoryProjectLabel, type MemoryItem } from "./memory";
 
 /** The cosine at which a result found by meaning counts: `min_similarity` of Living Memory's model. */
@@ -37,6 +37,8 @@ export interface ResultRow {
   marked?: string;
   detail: string;
   snippet?: string;
+  /** Where `line:`, `section:` or a regex of the query matched in the page. */
+  matches?: LineMatch[];
   open: Target;
 }
 
@@ -64,6 +66,7 @@ function pageRow(hit: IndexHit, group: GroupId, titles: Map<string, string>, sho
   const detail = [showNotebook ? titles.get(hit.notebook) ?? hit.notebook : "", folderOf(hit.path)].filter(Boolean).join(" · ");
   return {
     key: `page:${hit.notebook}:${hit.path}`, group, title: hit.title, marked: hit.titleMarked, detail, snippet: hit.snippet || undefined,
+    matches: hit.matches?.length ? hit.matches : undefined,
     open: { page: { notebook: hit.notebook, path: hit.path } },
   };
 }

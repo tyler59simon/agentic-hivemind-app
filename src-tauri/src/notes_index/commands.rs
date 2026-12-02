@@ -18,6 +18,9 @@ pub struct SearchResult {
     /// How meaning search stands: `off` when the search was not asked to use it, else `ready`, `building` (the pages are
     /// still being read, so meaning finds only some), `missing` (no model installed) or `error`.
     pub meaning: &'static str,
+    /// Set to the cap when `line:`, `section:` or a regex needed to read more pages than a search reads; the pages past it are
+    /// not in `hits`.
+    pub scan_cap: Option<usize>,
 }
 
 /// Pages matching `query` under `filters`, best first. With no words, the pages the filters keep. With `meaning`, pages
@@ -31,8 +34,16 @@ pub async fn index_search(state: State<'_, AppState>, query: String, filters: Op
         let limit = limit.unwrap_or(30);
         let by_meaning = meaning.unwrap_or(false);
         let how = if by_meaning { index.semantic_status().state } else { "off" };
-        let hits = index.read(|c| if by_meaning { query::search_meaning(c, index.semantic(), &query, &filters, limit) } else { query::search(c, &query, &filters, limit) })?;
-        Ok(SearchResult { hits, ms: started.elapsed().as_millis() as u64, state: index.state(), meaning: how })
+        // A query with operators is exact: pages found by meaning would ignore them, so those are not fused in.
+        let fused = by_meaning && !query::uses_operators(&query);
+        let found = index.read(|c| {
+            if fused {
+                query::search_meaning(c, index.semantic(), &query, &filters, limit).map(|hits| query::Found { hits, scan_capped: None })
+            } else {
+                query::search_found(c, &query, &filters, limit)
+            }
+        })?;
+        Ok(SearchResult { hits: found.hits, ms: started.elapsed().as_millis() as u64, state: index.state(), meaning: how, scan_cap: found.scan_capped })
     })
     .await
 }

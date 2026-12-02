@@ -1750,6 +1750,16 @@ button.icon { border: none; padding: var(--sp-5); }
 .search-group li button.on { background: var(--accent-soft); }
 .search-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-snippet { max-width: 100%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.search-tools { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-7); }
+.search-help { position: relative; margin-left: auto; }
+.search-help-body { padding: var(--sp-7) var(--sp-8); border: 1px solid var(--border); border-radius: .4rem; background: var(--bg); margin: var(--sp-4) 0; }
+.search-help-body dl { margin: 0; display: grid; gap: var(--sp-2); }
+.search-help-body dl > div { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-8); align-items: baseline; }
+.search-help-body dt { flex: none; }
+.search-help-body dd { margin: 0; }
+.search-match { display: flex; gap: var(--sp-6); max-width: 100%; align-items: baseline; }
+.search-match-kind { flex: none; font-variant: all-small-caps; letter-spacing: .03em; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-match-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .search-panel mark, .back-context mark { background: var(--accent-soft); color: inherit; border-radius: .15rem; }
 /* The selected row is drawn in --accent-soft too, so its matches lose that background and take the accent colour. */
 .search-group li button.on mark { background: none; color: var(--accent); font-weight: 700; text-decoration: underline; }

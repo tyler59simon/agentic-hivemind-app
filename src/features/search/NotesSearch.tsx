@@ -17,6 +17,7 @@ import { openPage } from "../notes/actions";
 import { searchBookmark, toggleBookmark } from "../notes/bookmarkActions";
 import { projectsQuery, useCurrentProject } from "../projects/useProject";
 import { SemanticHint } from "./SemanticHint";
+import { SyntaxHelp } from "./SyntaxHelp";
 import { buildGroups, flatRows, MODIFIED, moveActive, type ResultRow } from "./groups";
 import {
   byUpdatedDesc, filterMemoryItems, fromNoteRow, fromSearchHit, MEMORY_DISPLAY_LIMIT, memorySearchOptions,
@@ -235,6 +236,7 @@ export function NotesSearchBox({ inputRef }: { inputRef: RefObject<HTMLInputElem
   useEffect(() => setActive(rows.length ? 0 : -1), [rows]);
 
   const scanning = (here.data?.state ?? other.data?.state) === "scanning";
+  const scanCap = here.data?.scanCap ?? other.data?.scanCap ?? null;
   const how = meaning ? here.data?.meaning ?? other.data?.meaning : undefined;
   const busy = here.isFetching || other.isFetching || memSearch.isFetching || memBrowse.isFetching;
   const choose = (row: ResultRow | undefined, split: boolean) => { if (!row) return; close(); inputRef.current?.blur(); openRow(row, split); };
@@ -261,9 +263,10 @@ export function NotesSearchBox({ inputRef }: { inputRef: RefObject<HTMLInputElem
       {open && (
         <div className="search-panel" id="notes-search-results" onMouseDown={(e) => { if (!(e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement)) e.preventDefault(); }}>
           <Filters notebooks={notebooks.data ?? []} projectName={project?.name} />
-          <BookmarkSearch query={query} />
+          <div className="search-tools"><BookmarkSearch query={query} /><SyntaxHelp /></div>
           {scanning && <p className="muted small pad">Still indexing, so some pages may be missing.</p>}
           {meaning && <SemanticHint state={how ?? "off"} />}
+          {scanCap !== null && <p className="muted small pad" role="status">line:, section: and regex searches read only the first {scanCap} pages the other terms found, so some pages may be missing. Add words, path: or tag: to narrow the search.</p>}
           {!asked && <p className="muted small pad">Type to search memory notes and notebook pages, or pick a filter.</p>}
           {asked && !rows.length && !busy && <p className="muted pad">No matches.</p>}
           <div role="listbox" aria-label="Results">
@@ -279,6 +282,12 @@ export function NotesSearchBox({ inputRef }: { inputRef: RefObject<HTMLInputElem
                           onClick={(e) => choose(row, e.ctrlKey || e.metaKey)} onAuxClick={(e) => { if (e.button === 1) choose(row, true); }}>
                           <span className="search-title"><Marked text={row.marked ?? row.title} />{row.detail && <span className="muted small"> · {row.detail}</span>}</span>
                           {row.snippet && <span className="search-snippet muted small"><Marked text={row.snippet} /></span>}
+                          {row.matches?.map((m, i) => (
+                            <span key={i} className="search-match small">
+                              <span className="search-match-kind muted">{m.kind === "section" ? (m.heading ? `section ${m.heading}` : "section start") : m.kind}</span>
+                              <span className="search-match-text"><Marked text={m.text} /></span>
+                            </span>
+                          ))}
                         </button>
                       </li>
                     );

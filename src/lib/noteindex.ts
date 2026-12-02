@@ -8,8 +8,12 @@ export const MARK_CLOSE = "\u0002";
 
 export type PageKind = "md" | "canvas" | "txt";
 
+/** Where `line:`, `section:` or a `/regex/` of the query matched in a page. `text` carries the index's marks; `heading` is the
+ *  section's heading (empty for text before the first one, and for `line` and `regex`). */
+export interface LineMatch { kind: "line" | "section" | "regex"; heading: string; text: string }
 export interface IndexHit {
   notebook: string; path: string; kind: PageKind; title: string; titleMarked: string; mtimeMs: number; snippet: string;
+  matches?: LineMatch[];
 }
 export interface IndexFilters {
   notebook?: string;
@@ -23,7 +27,9 @@ export interface IndexFilters {
 /** How meaning search stood for a search: `off` when it was not asked for, `missing` when the Living Memory model is not
  *  installed, `building` while the pages are still being read into the index, `error` when the model cannot be read. */
 export type MeaningState = "off" | "ready" | "building" | "missing" | "error";
-export interface IndexSearch { hits: IndexHit[]; ms: number; state: "idle" | "scanning"; meaning?: MeaningState }
+/** `scanCap` is set (to the number of pages) when `line:`, `section:` or a regex could not read every page the rest of the query
+ *  let through; the pages past the cap are not in `hits`. */
+export interface IndexSearch { hits: IndexHit[]; ms: number; state: "idle" | "scanning"; meaning?: MeaningState; scanCap?: number | null }
 /** The pages nearest in meaning to a page, and the words to look for related memory notes with. */
 export interface RelatedPages { pages: IndexHit[]; query: string; meaning: MeaningState }
 

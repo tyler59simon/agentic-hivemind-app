@@ -6,7 +6,7 @@ Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md) and [phase-4a-index-sear
 
 1. Hover preview of `[[links]]`, reusing `HoverPreview.tsx`.
 2. Front matter `aliases` in link resolution, completion, the quick switcher and unlinked mentions.
-3. Search operators in `src-tauri/src/notes_index/query.rs` `fts_query`: `path:`, `file:`, `tag:`, `line:`, `section:`, `[prop:value]`, `-`, `OR` and `/regex/`.
+3. Search operators (stage B, built; `fts_query` still serves unlinked mentions): `path:`, `file:`, `tag:`, `line:`, `section:`, `[prop:value]`, `-`, `OR` and `/regex/`.
 4. A quick switcher that creates pages, jumps to headings and blocks, and lists recent pages first.
 5. Nested tags and page tag rename.
 6. Word, character and selection counts in the status line.
@@ -78,7 +78,7 @@ Read on 2026-12-02 against `main` at `f8dc5cf`.
 | Stage | Contents | Why here |
 | --- | --- | --- |
 | A | Hover preview of `[[links]]`; aliases in resolution, completion, the switcher, unlinked mentions and backlinks. | Done in this commit. Aliases touch the index schema, so they go first, before B changes the same query file. |
-| B | Search operators in `fts_query`, and the nested-tag match for `tag:`. | One Rust area (`query.rs`) and the search UI. `tag:a` must include `a/b`, so the nested-tag rule is fixed here and D reuses it. |
+| B | Search operators for notebook pages, and the nested-tag match for `tag:`. | Done, see "Stage B design". One Rust area (`syntax.rs`, `scan.rs`, `query.rs`) and the search UI. `tag:a` includes `a/b`, so the nested-tag rule is fixed here and D reuses it. |
 | C | Quick switcher (create, headings and blocks, recent first) and the Link button on unlinked mentions. | Both are small UI over data that exists. The Link button needs the position of the mention, which the switcher does not. |
 | D | Tags drawn and clickable in Live and Reading, the nested tag tree, tag rename, and the word, character and selection counts. | Tag rename is the largest piece (it writes many pages) and may become its own stage D2 after the review of D1 (tags drawn, clickable and nested). The counts are independent and small, so they ride with D1. |
 
@@ -113,3 +113,51 @@ The plan's order for B to D is kept. One change: the nested-tag rule moves from 
 ### Needs the running app
 
 The delay and placement of the card against a real pointer, Ctrl held while the pointer is already over a link, the card's scrolling and its links, pictures inside a preview (they load through the page's `hmfile` grant), and the index rebuild on first start after the version bump.
+
+## Stage B design
+
+Built on 2026-12-02. Only notebook page search changed. Living Memory note search has its own syntax and still gets the text as typed; when the top bar searches both, the operators apply to the notebook part only (the help says so).
+
+### Grammar as built
+
+- **Words:** all words must match (AND). The last positive word still matches as a prefix, as before. A word ending in `*` is a prefix. Stemming and accents work as before, because plain words stay in the full-text index.
+- **Phrase:** `"exact phrase"`. An unclosed quote runs to the end.
+- **Exclusion:** `-word`, `-"phrase"`, `-tag:x`, `-path:x`, `-[prop:v]`, `-line:(a b)`, `-/re/`, `-(a b)`. A `-` inside a word (`a-b`) is text, and a `-` followed by a space is dropped. A query of only exclusions lists the pages without the term.
+- **OR:** upper case `OR` between terms. AND binds tighter than OR, so `a b OR c` is `(a b) OR c`. An `OR` with nothing on one side is dropped; lower case `or` is a word.
+- **Groups:** parentheses, nested up to 6 levels (`MAX_DEPTH` in `syntax.rs`). A `(` deeper than that is ignored and its words join the enclosing group. An unclosed `(` runs to the end and a stray `)` is dropped.
+- **`path:`** substring of the page path (folders and file name), `/` or `\` as separator. **`file:`** substring of the file name only. Both ignore ASCII letter case (SQLite `LIKE`); a value with spaces is quoted.
+- **`tag:`** `tag:#a` or `tag:a`, case-insensitive, matches `a` and `a/b` but not `ab`. The same nested rule now applies to the tag filter of the filter row (`TAG_MATCH` in `query.rs`), so stage D can reuse it. The tag list in the filter row and the Tags view are still flat.
+- **`[prop:value]` and `[prop]`:** front matter property with a case-insensitive key; the value is a substring (ASCII case-insensitive). `[prop]` needs only the key. Properties come from the `props` table, so the 50-per-page cap of that table applies. `[[wikilink]]` text is not read as a property.
+- **`content:`** `content:word`, `content:"a phrase"` or `content:(a OR b)`: the page text (the `body` column, which includes heading lines) and not the title, front matter tags or file name.
+- **`line:(a b)`:** all terms on one line of the page text; also `line:word` and `line:"a phrase"`. Inside the parentheses there are words, phrases, `-`, `OR`, groups and `/regex/`; other operators are plain text there. Terms match as case-insensitive substrings (not stemmed), as Obsidian does.
+- **`section:(a b)`:** the same, over the text under one heading up to the next heading of any level. Text before the first heading is its own section.
+- **`/regex/`:** case-insensitive, `^` and `$` at every line, run over the page text. The closing `/` is the first unescaped one followed by a space, `)` or the end, so `/usr/bin` is words, not a regex.
+- **Degrading:** `parse` in `syntax.rs` never fails. An unknown operator (`a:b`, `match-case:`), an operator with no value (`tag:`), an unclosed bracket and a regex the engine refuses are read as plain words. Every word and phrase reaches FTS5 inside double quotes, so `"`, `*`, `:`, `^`, `NEAR`, `AND`, `OR` and `-` in user text can never be FTS syntax.
+
+### How a search runs
+
+- `src-tauri/src/notes_index/syntax.rs`: `parse` (text to `Node` tree), `fts_pure`, `fts_expr` (the safe MATCH expression), `positive_words`, `has_operators`, `needs_scan`.
+- `src-tauri/src/notes_index/query.rs`: `search_found` and `search_capped` build one SQL statement. Words and phrases joined by AND at the top level are one `MATCH` on the joined index, which keeps bm25 ranking and the marked snippet as before. Every other term is a condition: an `OR` or group of words is one `fts MATCH` subselect, `path:`, `file:`, `tag:` and `[prop]` are SQL, `NOT (...)` is exclusion. The `Filters` of the filter row are ANDed in as before. When the words are not one top-level `MATCH` (an `OR` beside a `tag:`, say), results are ordered newest first and `mark_words` marks the words in a second query.
+- `src-tauri/src/notes_index/scan.rs`: `line:`, `section:` and `/regex/` are the SQL function `hm_post`, registered for the one query (this needed the `functions` feature of the `rusqlite` crate already in use, no new crate). It reads the page's `body` and `headings` from the index, not from disk, and is placed after the other conditions so it reads only the pages they let through. The index stores the body as lines and the headings as the lines that are headings, in order, so a body line equal to the next heading starts a section.
+- **Scan cap:** 5000 pages per search (`MAX_SCANNED`). A page past the cap is left out of the results, even for an exclusion (`-/re/` never lists a page it did not read), and `SearchResult.scan_cap` carries the cap so the panel says "read only the first 5000 pages" and suggests `path:`, `tag:` or more words. A query made only of these operators is not refused: it reads the first 5000 pages in index order and says so when it hits the cap. This replaces the "refuse" idea from the audit.
+- **Regex engine:** the `regex` crate (1.13, already a dependency). It is linear time with no look-around or back-references, so a pattern like `(?=a)` is not a regex here and is read as words. A pattern over 1 MB compiled is refused the same way.
+- **Meaning search:** a query with any operator skips the meaning fusion (pages found by meaning would ignore the operators). Plain word queries fuse as before.
+- **Results:** `Hit.matches` (up to 3 per page) carries `line`, `section` (with its heading) or `regex` matches, the matched words marked with the index's marks and the line cut to about 160 characters. The panel shows them under the snippet (`NotesSearch.tsx`, `ResultRow.matches` in `groups.ts`).
+- **UI:** a "?" button in the search panel (`src/features/search/SyntaxHelp.tsx`) lists the operators and says Memory notes keep their own syntax.
+
+### Tests
+
+- Rust: parser tests in `syntax.rs` (each operator, negation, OR, groups and the depth limit, quotes, malformed input, FTS quoting of `"`, `*`, `:`, `^`, `NEAR`, `AND`); `scan.rs` (line, section, regex, marks, the cap); `notes_index/mod.rs` `operators_path_file_tag_property_and_exclusion_and_or`, `line_section_and_regex_read_the_pages_the_rest_of_the_query_lets_through`, `the_scan_of_page_text_is_capped_and_says_so`. `-word` now excludes, so `nothing_the_user_types_can_break_the_query` was updated.
+- Vitest: `src/features/search/NotesSearch.operators.test.tsx` (the help, matches drawn, the cap note).
+
+### Not done
+
+- `match-case:` and `ignore-case:`: skipped. FTS is always case-insensitive, so honouring them would need a second pass over every candidate; they are read as plain words.
+- Regex flags and look-around; `/regex/` is case-insensitive only.
+- Non-ASCII case folding in `path:`, `file:` and property values (SQLite `LIKE` folds ASCII only).
+- Operator autocompletion (out of scope), and `tag:` in the filter row's list as a tree (stage D).
+- Memory notes: they get the query as typed, so `tag:x` or `-word` are plain text to Living Memory and its results are not filtered by the operators.
+
+### Needs the running app
+
+The "?" popover layout in the real panel, the feel of `line:`, `section:` and `/regex/` on a large notebook (the cap is 5000 pages; timing is untested above the test corpus), the cap note, and that typing a half-written operator (`line:(a`, `/(`, `[st`) never shows an error toast.
