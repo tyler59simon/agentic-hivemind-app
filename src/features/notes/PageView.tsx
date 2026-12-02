@@ -207,7 +207,7 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.startsWith("language-")
           && (typeof children.props.children === "string" || children.props.children === undefined)) {
           const { className, children: body } = children.props;
-          return <Fence lang={/^language-(\S+)/.exec(className)?.[1]} className={className} source={String(body ?? "").replace(/\n$/, "")} />;
+          return <Fence lang={/^language-(\S+)/.exec(className)?.[1]} className={className} source={String(body ?? "")} />;
         }
         return <pre {...rest}>{children}</pre>;
       },

@@ -24,13 +24,13 @@ const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 30
 describe("code highlighting in Reading", () => {
   it("colours a ts fence with Live's tokens and keeps the text", async () => {
     const el = await show('```ts\nconst a: string = "x"; // note\n```');
-    expect(el.querySelector("pre")?.textContent).toBe('const a: string = "x"; // note');
+    expect(el.querySelector("pre")?.textContent).toBe('const a: string = "x"; // note' + String.fromCharCode(10));
     await settle();
     const spans = [...el.querySelectorAll<HTMLElement>("pre code span")];
     expect(spans.find((s) => s.textContent === "const")?.style.color).toBe("var(--accent)");
     expect(spans.find((s) => s.textContent === '"x"')?.style.color).toBe("var(--syntax-string)");
     expect(spans.find((s) => s.textContent === "// note")?.style.color).toBe("var(--muted)");
-    expect(el.querySelector("pre")?.textContent).toBe('const a: string = "x"; // note');
+    expect(el.querySelector("pre")?.textContent).toBe('const a: string = "x"; // note' + String.fromCharCode(10));
     expect(el.querySelector("pre")?.hasAttribute("data-highlight")).toBe(false);
   });
 
@@ -39,6 +39,7 @@ describe("code highlighting in Reading", () => {
     await settle();
     expect(el.querySelectorAll("pre code span")).toHaveLength(0);
     expect(el.querySelectorAll("pre")).toHaveLength(2);
+    expect(el.querySelector("pre")?.textContent).toBe("const a = 1" + String.fromCharCode(10));
   });
 
   it("leaves a fence over the cap plain", async () => {

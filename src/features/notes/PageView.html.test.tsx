@@ -82,3 +82,33 @@ describe("safe HTML in Reading", () => {
     expect(el.textContent).not.toContain("hidden");
   });
 });
+
+describe("safe HTML edge cases (Codex review of fb7f550)", () => {
+  it("treats inherited property names as ordinary text, not tags", async () => {
+    const el = await show("a <constructor x=\"1\"> b <toString a> c <hasOwnProperty>d</hasOwnProperty>");
+    expect(el.textContent).toContain("<constructor x=\"1\">");
+    expect(el.textContent).toContain("<toString a>");
+    expect(el.textContent).toContain("</hasOwnProperty>");
+  });
+
+  it("keeps an outer toggle's body when an inner opener is rejected", async () => {
+    const el = await show("<details>\n<summary>S</summary>\n\n<details class=\"x\">\n\ninner\n\n</details>\n\nafter\n\n</details>");
+    expect(el.querySelectorAll("details")).toHaveLength(1);
+    expect(el.querySelector("details")?.textContent).toContain("after");
+    expect(el.querySelector("details")?.textContent).toContain("</details>");
+  });
+
+  it("does not close a tag with a closing token that has attributes or a slash", async () => {
+    const el = await show("<div>\n<kbd>a</kbd note> and <kbd>b</kbd/>\n</div>");
+    expect(el.querySelector("kbd")).toBeNull();
+    expect(el.textContent).toContain("</kbd note>");
+    expect(el.textContent).toContain("</kbd/>");
+  });
+
+  it("keeps one space between inline tags split by a line break", async () => {
+    const el = await show("<div>\n<kbd>Ctrl</kbd>\n<kbd>C</kbd>\n</div>");
+    expect(el.querySelector(".markdown > div")?.textContent).toBe("Ctrl C");
+    const block = await show("<details>\n<summary>S</summary>\n</details>");
+    expect(block.querySelector("details")?.textContent).toBe("S");
+  });
+});
