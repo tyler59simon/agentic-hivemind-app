@@ -2033,8 +2033,35 @@ button.owner-chip { cursor: pointer; }
 .pdf-text-layer span.hit.active { background: rgba(234, 88, 12, .55); outline: 1px solid #ea580c; }
 .pdf-text-layer ::selection { background: rgba(0, 100, 255, .3); color: transparent; }
 .pdf-note-icon { position: absolute; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; font-size: 14px; color: #92400e; background: #fde68a; border: 1px solid #ca8a04; border-radius: 3px; cursor: default; }
-/* Links are inert until Stage D: the layer takes no pointer and its rectangles are not drawn. */
+button.pdf-note-icon { padding: 0; cursor: pointer; }
+.pdf-note-hit { position: absolute; z-index: 2; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 3px; cursor: pointer; }
+.pdf-note-hit:hover, .pdf-note-hit:focus-visible { border-color: #ca8a04; background: rgba(250, 204, 21, .25); }
+.pdf-note-popover { position: absolute; z-index: 7; box-sizing: border-box; width: 15rem; max-height: 12rem; overflow: auto; padding: .45rem .55rem; display: flex; flex-direction: column; gap: .25rem; background: var(--bg); color: var(--fg); border: 1px solid var(--border-strong); border-radius: .4rem; box-shadow: 0 2px 10px rgba(0, 0, 0, .25); font-size: .85rem; }
+.pdf-note-popover-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.pdf-flash { position: absolute; z-index: 6; pointer-events: none; box-sizing: border-box; border: 2px solid var(--accent); border-radius: 3px; animation: pdf-flash 1.5s ease-out forwards; }
+@keyframes pdf-flash { 0% { opacity: 1; box-shadow: 0 0 0 5px rgba(26, 115, 232, .35); } 100% { opacity: 0; box-shadow: 0 0 0 0 rgba(26, 115, 232, 0); } }
+@media (prefers-reduced-motion: reduce) { .pdf-flash { animation: none; } }
+.pdf-sidebar.wide { flex-basis: 20rem; }
+.pdf-annots { display: flex; flex-direction: column; gap: var(--sp-6); }
+.pdf-annots-search { width: 100%; box-sizing: border-box; font-size: .84rem; padding: .18rem var(--sp-9); }
+.pdf-annots-filters { display: flex; gap: var(--sp-5); }
+.pdf-annots-filters select { flex: 1; min-width: 0; font-size: .8rem; }
+.pdf-annots-page { margin: var(--sp-8) 0 var(--sp-4); font-size: .8rem; font-weight: 600; text-transform: none; color: var(--muted); }
+.pdf-annots-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+.pdf-annots-entry { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: var(--sp-5) var(--sp-7); font-size: .82rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--bg); }
+.pdf-annots-entry.on { border-color: var(--accent); background: var(--accent-soft); }
+.pdf-annots-entry.deleted { text-decoration: line-through; }
+.pdf-annots-head { display: inline-flex; align-items: center; gap: var(--sp-5); }
+.pdf-annots-swatch { width: .8rem; height: .8rem; border-radius: 50%; border: 1px solid var(--border-strong); flex: none; }
+.pdf-annots-kind { font-weight: 600; }
+.pdf-annots-badge { font-size: .8rem; padding: 0 .35rem; border-radius: .6rem; border: 1px dashed var(--accent); }
+.pdf-annots-marked { font-style: italic; overflow-wrap: anywhere; }
+.pdf-annots-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+/* The layer takes no pointer, so the editing frames keep working; its links do while they are live (View mode, or Ctrl or Cmd held in Edit mode). */
 .pdf-annot-layer { pointer-events: none; }
+.pdf-annot-layer.links-live a { pointer-events: auto; cursor: pointer; }
+.pdf-annot-layer.links-live a:hover { background: rgba(26, 115, 232, .12); outline: 1px solid rgba(26, 115, 232, .55); }
+.pdf-annot-layer a:focus-visible { outline: 2px solid var(--accent); background: rgba(26, 115, 232, .12); }
 .pdf-annot-layer section { position: absolute; box-sizing: border-box; transform-origin: 0 0; }
 .pdf-annot-layer .linkAnnotation > a { position: absolute; inset: 0; font-size: 1em; }
 .pdf-ann-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }

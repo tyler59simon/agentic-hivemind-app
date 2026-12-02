@@ -1,12 +1,18 @@
 // Pure helpers for PdfViewer: nested outline extraction, cross-span full-document search,
 // PDF user-space annotation transforms (move/resize), arrowhead geometry, and page placement.
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { resolveDest } from "./pdfLinks";
 import type { PdfAnnotation, PdfRect } from "./pdfWriter";
 
 export interface OutlineItem {
   title: string;
   pageIndex: number;
   depth: number;
+  /** The point the bookmark names on its page, in user space, when it names one. */
+  x?: number;
+  y?: number;
+  /** A bookmark that opens an address instead of a place in the file. */
+  url?: string;
 }
 
 export interface SearchMatch {
@@ -18,6 +24,8 @@ export interface SearchMatch {
 interface RawOutlineNode {
   title: string;
   dest?: string | unknown[] | null;
+  url?: string | null;
+  unsafeUrl?: string | null;
   items?: RawOutlineNode[];
 }
 
@@ -29,28 +37,13 @@ export async function extractNestedOutline(doc: PDFDocumentProxy): Promise<Outli
   if (!raw?.length) return [];
   const out: OutlineItem[] = [];
 
-  const resolvePage = async (dest: RawOutlineNode["dest"]): Promise<number> => {
-    try {
-      let arr: unknown[] | null = null;
-      if (typeof dest === "string") {
-        arr = (await doc.getDestination(dest)) as unknown[] | null;
-      } else if (Array.isArray(dest)) {
-        arr = dest;
-      }
-      if (arr?.[0]) {
-        return await doc.getPageIndex(arr[0] as Parameters<PDFDocumentProxy["getPageIndex"]>[0]);
-      }
-    } catch {
-      // Unresolvable destination falls back to page 0.
-    }
-    return 0;
-  };
-
   const walk = async (nodes: RawOutlineNode[], depth: number) => {
     if (depth > MAX_OUTLINE_DEPTH) return;
     for (const node of nodes) {
-      const pageIndex = await resolvePage(node.dest);
-      out.push({ title: node.title || "(untitled)", pageIndex, depth });
+      // An unresolvable destination falls back to page 0.
+      const at = node.dest ? await resolveDest(doc, node.dest) : null;
+      const url = node.url || node.unsafeUrl || undefined;
+      out.push({ title: node.title || "(untitled)", pageIndex: at?.pageIndex ?? 0, depth, ...(at?.x !== undefined && { x: at.x }), ...(at?.y !== undefined && { y: at.y }), ...(!node.dest && url && { url }) });
       if (node.items?.length) {
         await walk(node.items, depth + 1);
       }

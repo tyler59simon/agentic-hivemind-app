@@ -215,8 +215,8 @@ describe("annotations from other apps", () => {
     expect(el.querySelectorAll(".pdf-annot-layer .highlightAnnotation")).toHaveLength(0);
   });
 
-  it("leave the links inert: no pointer, no tab stop, no navigation", async () => {
-    await mount("preview");
+  it("leave the links out of the way in Edit mode: no tab stop, no navigation (links work in View mode, see PdfViewer.links.test.tsx)", async () => {
+    await mount("edit");
     await until(() => el.querySelector(".pdf-annot-layer a"));
     await settle(30);
     expect(el.querySelector(".pdf-annot-layer a")!.getAttribute("tabindex")).toBe("-1");
@@ -237,13 +237,13 @@ describe("the layers on a page with a /UserUnit", () => {
 });
 
 describe("a sticky note with no appearance stream", () => {
-  it("shows an icon whose title is the note text", async () => {
+  it("shows an icon whose title is the note text in Edit mode (View mode opens a popover instead, see PdfViewer.links.test.tsx)", async () => {
     const bytes = await pdfWithBareNote();
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const task = pdfjs.getDocument({ data: bytes.slice(), useWorkerFetch: false, disableFontFace: true });
     pageAnnotations = await (await (await task.promise).getPage(1)).getAnnotations({ intent: "display" });
     await task.destroy();
-    await mount("preview");
+    await mount("edit");
     await until(() => el.querySelector(".pdf-note-icon"));
     expect(el.querySelector(".pdf-note-icon")!.getAttribute("title")).toBe("Reviewer: remember this");
     expect(el.querySelector(".pdf-annot-layer section")).toBeNull();

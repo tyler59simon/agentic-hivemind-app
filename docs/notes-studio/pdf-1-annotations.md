@@ -1,6 +1,6 @@
 # PDF-1: real PDF annotations
 
-Status: Stages A, B and C built (2026-12-02). Stage D planned.
+Status: Stages A, B, C and D built (2026-12-02). PDF-1 is complete.
 
 The user set the priority on 2026-12-02: Obsidian parity plus a Markdown and PDF suite, with a notes-centred PDF workflow. PDF-1 makes the PDF tab write standard ISO 32000 annotations that other readers show and edit, and read the ones other apps wrote. References: Acrobat (what users expect from highlight, comment and link behaviour) and Obsidian PDF++ (annotations that live in the notes workflow).
 
@@ -125,7 +125,7 @@ The requested split (A text layer and read-only existing annotations, B writer p
 | A | pdf.js `TextLayer` per page, selection and copy, drawing tools disable it; explicit `annotationMode`; read-only `AnnotationLayer` with inert links; search highlights on the layer | tests below pass; running-app checks below |
 | B | `lopdf` dependency, `pdf_annotate`, signed-file detection and refusal, highlight, underline and strikeout from a text selection, written as `/Highlight`, `/Underline`, `/StrikeOut` with `/AP` | Hivemind writes, reloads and shows them; PDFium and pdf.js load the saved file; a signed fixture keeps its signature |
 | C | `/Ink`, `/Text`, `/FreeText`; move, recolour, edit text and delete for annotations including those from other apps (append rewrite) | each kind round-trips through Rust and back through the viewer |
-| D | annotation sidebar; internal and external links with back and forward; `Alt+Left` and `Alt+Right` | a link jump can be undone with Back; external link opens the system browser |
+| D | annotation sidebar; internal and external links with back and forward; `Alt+Left` and `Alt+Right` | built: a link jump can be undone with Back; external link opens the system browser |
 
 ## Stage A: what was built
 
@@ -204,10 +204,40 @@ Not done in Stage C:
 - Text outside WinAnsi (Greek, Cyrillic, CJK, emoji) cannot be drawn in a text box; a CID font would be needed.
 - Editing the `/DA` font of a text box from another app that uses an embedded font: it is drawn again in Helvetica.
 
+## Stage D: what was built
+
+Files: `src/features/pdf/pdfLinks.ts` (link rules, destinations, the back and forward stack), `src/features/pdf/annotationEntries.ts` (the list model), `src/features/pdf/AnnotationList.tsx` (the sidebar list), `PdfViewer.tsx`, `pageLayers.ts`, `viewerModel.ts` (outline), `src/App.css`.
+
+Annotation sidebar (toolbar button "Annotations", next to Pages and Outline):
+
+- Lists every annotation of the document by page, in reading order (top of the box first, then left), for all pages, not only the ones near the reader: while the tab is open the viewer reads each page's annotations once (`annotationsOf`) and its text content for pages that have text markup. Links, form widgets and popups are not listed. Each entry has the type icon and name, the author (`/T`, "(no author)" when empty), the date (`/M`, else `/CreationDate`), the marked text for a text markup, the annotation's own contents, and its colour as a swatch.
+- Marked text (`markedText`): the text items of the page whose box overlaps a quad on the same line (height overlap of at least half the smaller height). An item the quad covers in part is cut where its characters would fall if all were equally wide, then moved to the nearest word edge, so a part-word selection comes out as the whole word. Rotated text is read as if upright. Best effort.
+- Pending items are in the list: pending markup (author "You", badge "Unsaved"), and a saved annotation with a change waiting shows the changed text, colour and box with the badge "Edited, unsaved" or, for a delete, "Will be deleted" and a strike-through. The old flattened edits (white boxes, shapes, images) are not annotations and are not listed.
+- Filters: a type select, an author select, and a search box over contents, marked text and author, with a count ("2 of 3 annotations"). The list is keyboard navigable: one tab stop, Up, Down, Home and End move the focus, Enter or Space picks.
+- Click: scrolls the annotation to 60 px under the top of the area and flashes a frame on it (`.pdf-flash`, 1.5 s; no animation with reduced motion). In Edit mode it also switches to the Select tool and selects it, so the frame and the panel open; a pending delete is only flashed. Clicks do not touch the back stack.
+- Note popover: in View mode every `/Text` annotation has a button on its icon (the viewer's icon for a note with no appearance, a transparent hit box over the drawn icon for one with an appearance). It opens a small dialog with author, date and text; Escape closes it and returns the focus to the icon, and so does a press elsewhere. In Edit mode the Stage A icon with its title stays and the editing frame takes the click.
+
+Links (`PdfViewer.tsx` `followLink`, `pdfLinks.ts`):
+
+- pdf.js still draws the link rectangles (`AnnotationLayer`), but the viewer replaces each anchor's click handler with its own, built from the annotation data (`linkActionOf`): a destination (`/Dest` or a GoTo action, explicit or named) wins over a named action (`NextPage`, `PrevPage`, `FirstPage`, `LastPage`, `GoBack`, `GoForward`), which wins over an address. Every anchor has `href="#"` and its default is always prevented, so a link never navigates the app webview.
+- When links work: always in View mode; in Edit mode only with the Select tool and Ctrl or Cmd held. Without the key the layer takes no pointer (the editing frames and the text layer under it keep working), its anchors are not tab stops, and the handler does nothing even if a click arrives. In View mode the anchors are tab stops, show a pointer cursor and a hover outline, and have a title with the target ("Go to page 2", "Open https://example.com/", "Write to a@b.c", "javascript:... (Hivemind does not open this)"). The Select button's title says to hold Ctrl or Cmd.
+- Internal: the destination is resolved with `getDestination` (named) and `getPageIndex`; `XYZ`, `FitH`, `FitBH` and `FitR` give a point, the others the top of the page. The viewer finds the page in the document as shown (a page deleted or reordered in the session is looked up by source page; a page that is gone gives the toast "The page this link points at is no longer in the document."), converts the point with the page's viewport (rotation included) to a fraction of the page height and scrolls there with 8 px of margin. A second placement runs 300 ms later because a page far from the reader is laid out at its real size only after it was drawn.
+- External (`classifyUrl`): `http:` and `https:` open at once through `openUrl` of the opener plugin (the same path as Markdown links); `mailto:` asks in a dialog first ("Open email link"); everything else is refused with a toast: `javascript:`, `file:`, `data:`, `ftp:`, `tel:`, other schemes ("Links that start with javascript: are not opened."), and an address with no scheme or a drive letter ("This link opens a file or program, which Hivemind does not do."). pdf.js gives a Launch action's file and a GoToR action's file and destination as an address with no scheme, so both fall in the last rule; the viewer cannot tell them from a relative URI, and refuses all three. A URI link is never history.
+- Back and forward (`NavStack`, per open PDF tab): a link jump, a named page action or an outline jump pushes the position the reader was at (page, how far down the page, and the sideways position) and drops the forward stack; the same position twice in a row is pushed once. Buttons "Back" and "Forward" before the page arrows, `Alt+Left` and `Alt+Right` in the PDF shell (not inside a text field, not with Ctrl, Cmd or Shift; the key's default is prevented so the webview does not go back). The stack is lost when the tab closes or the file is opened again; it is not saved. `[[file.pdf#page=N]]` jumps from notes and clicks in the sidebar do not push.
+- Outline: the existing Outline tab now jumps to the page and the point of the bookmark (`extractNestedOutline` keeps `x`, `y` and an address for a bookmark with a URL) and pushes onto the back stack; a bookmark with an address goes through the same URL rules.
+
+Not done in Stage D:
+
+- Links to other PDFs (GoToR) and Launch are refused, not opened; no "open the other file" path exists.
+- Named actions other than the six above (`Print`, `Find`, `GoToPage`, and so on), JavaScript actions, `SetOCGState`, `ResetForm` and attachments links do nothing (a toast says so for an unknown named action).
+- The sidebar has no delete button on an entry (delete is in the panel, in Edit mode), no reply threads, no sort order other than reading order, and no live update while a save is running (it reads again when the pages change).
+- Reading order is by the unrotated user-space box, so a rotated page lists top to bottom of the unrotated page. Annotations of pages merged from another file are listed; nothing else about them was tested.
+- Back and forward are not kept per window across a tab move.
+
 ## Tests
 
 - `src/features/pdf/pageLayers.test.ts`: a PDF generated with pdf-lib with a `/Highlight` (with an `/AP` stream) and a `/Link` is read by the real pdf.js; the layer takes only the link. `src/features/pdf/annotatedPdf.testutil.ts` builds the file.
-- `src/features/pdf/PdfViewer.layers.test.tsx`: the text layer is built per page, scaled by `--total-scale-factor` with the zoom and not rebuilt by it; the pointer is taken with no tool active and given up while a drawing tool is active and taken back by Select; search hits land on the right element; `annotationMode` is `ENABLE`; the annotation layer gets the link and not the highlight; links are inert.
+- `src/features/pdf/PdfViewer.layers.test.tsx`: the text layer is built per page, scaled by `--total-scale-factor` with the zoom and not rebuilt by it; the pointer is taken with no tool active and given up while a drawing tool is active and taken back by Select; search hits land on the right element; `annotationMode` is `ENABLE`; the annotation layer gets the link and not the highlight; links are inert in Edit mode (Stage D made them work in View mode).
 - Existing PDF tests (`PdfViewer.render.test.tsx`, `PdfViewer.zoom.test.tsx`, `pdfWriter.test.ts`, `PdfTab.test.tsx`, `PdfDialog.test.tsx`) keep passing.
 
 Stage B tests:
@@ -216,6 +246,12 @@ Stage B tests:
 - `src/features/pdf/savedAnnotations.test.ts`: the committed fixtures are read by the real pdf.js `getAnnotations()`: the Highlight with its QuadPoints, rectangle, colour, contents, author and appearance.
 - `src/features/pdf/markup.test.ts`: the selection to QuadPoints rule at zoom 1 and 2, rotation 0 and 90, with a crop box offset, a `/UserUnit` and a card stretch, through a real pdf.js viewport; line merging.
 - `src/features/pdf/PdfViewer.layers.test.tsx`: markup from a selection, the pending overlay, the unsaved list and undo; save order (`pdf_save` then `pdf_annotate` on the returned stamp); markup alone calls only `pdf_annotate` and the file is opened again; a signed file disables the rewrite tools with the reason and refuses to save a rewrite.
+
+Stage D tests:
+
+- `src/features/pdf/annotatedPdf.testutil.ts` `pdfWithLinks()`: a two-page file made with pdf-lib: a highlight (Reviewer) over "beta" on page 1, a bare note (Ann), nine links (`/Dest`, a named GoTo, https, mailto, javascript, file, Launch, GoToR, NextPage), a strike-out (Bob) on page 2, a name tree of named destinations and an outline with a named child. The viewer test reads it with the real pdf.js, with only drawing and the pdf.js layers faked.
+- `src/features/pdf/pdfLinks.test.ts`: URL verdicts, link actions, destination resolution, the fraction down a page, the back and forward stack. `src/features/pdf/annotationEntries.test.ts`: PDF dates, marked text, building and ordering the list with pending items and changes, grouping, filters and search.
+- `src/features/pdf/PdfViewer.links.test.tsx`: the list by page with author, date, contents, marked text and colour; filters and search; arrow-key navigation; a click scrolls (position checked against fixed card boxes) and flashes in View mode and selects with frame and panel in Edit mode; pending markup is listed as unsaved; the note popover opens, closes on Escape and on a click elsewhere, and is absent in Edit mode; internal, named and NextPage links jump to the page and position and enable Back; Back and Forward by buttons and Alt+arrows; https opens through the opener and is not history; mailto asks (Cancel and Open); javascript, file, Launch and GoToR are refused with a toast; a link to a deleted page says so; links are inert in Edit mode without the modifier and followed with Ctrl or Cmd, and not with another tool; the outline lists three bookmarks and a jump (with a named destination) goes to the point and can be undone with Back.
 
 The external reader check: LibreOffice (`soffice.com --headless --convert-to png`) opened both fixtures and drew the page with the highlight. No `qpdf` is installed here.
 
@@ -236,5 +272,7 @@ jsdom lays nothing out and the pdf.js layers are replaced by fakes in the viewer
 - Rotated pages with a non-zero `/Rotate` and a crop box: the quad points must be converted through the viewport (`convertToPdfPoint`), as the existing tools do.
 
 What needs the running app for Stage C: dragging a frame by mouse at 50%, 100% and 200% and on a rotated page; the dashed frame and the panel sitting where the annotation is; typing into a pending text box and its size against the saved appearance; a sticky note, text box and drawing from this app opened in Acrobat or Edge (appearance, the Comments list, editing the note there); an Acrobat-made note, text box, ink and highlight selected, edited and deleted here and the saved file opened in Acrobat; the focus after a click on a frame (Delete key); saving into a signed file with Acrobat still showing the signature valid.
+
+What needs the running app for Stage D: the sidebar in a real long document (time to read all pages, the list while a save runs); marked text against real text of several fonts, ligatures and rotated pages; the flash and the 60 px offset on a zoomed and on a rotated page; a link jump to a far page (the second placement after the page is drawn) and Back returning to the exact spot; a real https link opening the system browser and a mailto link opening the mail app (the opener plugin's scope allows both); `Alt+Left` not triggering the webview's own back navigation in the Tauri window; the Ctrl-held hover cursor in Edit mode; a note popover over a note from Acrobat that has an appearance.
 
 Stage B needs the running app for: selecting real text in a text PDF and checking that the pending overlay sits on the glyphs at 50%, 100% and 200% and at rotations 90, 180 and 270; a highlight saved to a real file opening in Acrobat or Edge with the highlight in the Comments list; saving into a signed file (Acrobat still shows the signature valid for the signed revision); the file reload after Save keeping the scroll position.

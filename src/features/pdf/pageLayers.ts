@@ -31,6 +31,7 @@ export interface SelectableData extends AnnotationData {
 export interface NoteData extends SelectableData {
   hasAppearance?: boolean;
   titleObj?: { str?: string };
+  modificationDate?: string | null;
 }
 
 const asked = new WeakMap<object, Promise<NoteData[]>>();
@@ -50,6 +51,11 @@ export function noteAnnotations(all: readonly NoteData[]): NoteData[] {
   return all.filter((a) => a.annotationType === ANNOTATION_TYPE_TEXT && !a.hasAppearance && !a.hidden && a.rect);
 }
 
+/** Every sticky note the viewer shows a popover for, with or without an appearance stream. */
+export function textNotes(all: readonly NoteData[]): NoteData[] {
+  return all.filter((a) => a.annotationType === ANNOTATION_TYPE_TEXT && !a.hidden && a.rect?.length === 4);
+}
+
 export function noteTitle(n: NoteData): string {
   return [n.titleObj?.str, n.contentsObj?.str].filter(Boolean).join(": ") || "Note";
 }
@@ -60,11 +66,13 @@ export function annotationsForLayer<T extends AnnotationData>(all: readonly T[])
   return all.filter((a) => a.annotationType === ANNOTATION_TYPE_LINK && !a.hidden);
 }
 
-/** A link service that follows nothing: a link in the layer must never navigate the app's own webview. */
-export const inertLinkService = {
+/** The link service the annotation layer is given. It follows nothing itself: a link in the layer must never navigate the app's own
+ *  webview, so every anchor gets `href="#"` (which keeps it a tab stop) and the viewer puts its own click handler on it (`linkActionOf`
+ *  and `PdfViewer`'s `followLink` decide what the click does). */
+export const pageLinkService = {
   eventBus: { dispatch() {}, _on() {}, _off() {} },
   externalLinkEnabled: false,
-  addLinkAttributes() {},
+  addLinkAttributes(link: HTMLAnchorElement) { link.href = "#"; },
   getDestinationHash: () => "#",
   getAnchorUrl: () => "#",
   goToDestination() {},

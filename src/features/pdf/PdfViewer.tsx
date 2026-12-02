@@ -2,9 +2,10 @@
 // Annotations and form overlays use PDF.js viewport transforms (`convertToPdfPoint` / `convertToViewportPoint`) so
 // coordinates stay exact across rotated pages, non-default crop boxes, and zoom levels.
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport, RenderTask } from "pdfjs-dist";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Eraser, FilePlus, Files, Highlighter, ImagePlus,
-  Layers, Move, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, ChevronRight, Eraser, FilePlus, Files, Highlighter, ImagePlus,
+  Layers, MessageSquare, Move, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
   Trash2, Type, Underline, Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -17,12 +18,16 @@ import { fileName, folderOf } from "../../lib/notebooks";
 import { isLoose } from "../../lib/opens";
 import { createPdfBytes, pdfRange, pickPdfForMerge } from "../../lib/pdf";
 import { loadPdfjs, openPdfJsDocument } from "../../lib/pdfjs";
+import { Confirm } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
 import { TabZoomControl } from "../../ui/ZoomControl";
 import type { Tab } from "../../workspace/store";
 import { extractPdfPageSpecs, type PdfAnnotEdit, type PdfAnnotation, type PdfFormFieldInfo, type PdfMarkup, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
 import { annotKind, editLabel, markupLabel, markupOpacity, rectsToQuads, selectionInLayer, unsupportedChars } from "./markup";
-import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, inertLinkService, noteAnnotations, nonEmptyDivs, noteTitle, selectableAnnotations, type NoteData } from "./pageLayers";
+import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, noteAnnotations, nonEmptyDivs, noteTitle, pageLinkService, selectableAnnotations, textNotes, type NoteData } from "./pageLayers";
+import { AnnotationList } from "./AnnotationList";
+import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex, type FileAnnot, type ListEntry, type PageAnnots } from "./annotationEntries";
+import { classifyUrl, describeAction, destFraction, linkActionOf, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
 import { SignatureModal } from "./SignatureModal";
 import {
   addPdfAnnotation, addPdfMarkup, changePdfAnnotation, clearPdfPage, deletePdfPage, removePdfMarkup, updatePdfMarkup, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
@@ -184,9 +189,6 @@ const TEXTUAL = ["Text", "FreeText", "Highlight", "Underline", "StrikeOut"];
 const RECOLOURABLE = ["Highlight", "Underline", "StrikeOut", "Ink", "Text", "FreeText"];
 const NOTE_SIZE = 20;
 
-const hex2 = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
-const rgbHex = (c?: ArrayLike<number> | null) => (c && c.length >= 3 ? `#${hex2(c[0])}${hex2(c[1])}${hex2(c[2])}` : null);
-
 function inkBounds(ink: number[][], width: number): number[] {
   const xs = ink.flatMap((s) => s.filter((_, i) => i % 2 === 0)), ys = ink.flatMap((s) => s.filter((_, i) => i % 2 === 1));
   const pad = width / 2;
@@ -248,6 +250,12 @@ interface PageCardProps {
   canEditExisting: boolean;
   /** A digital signature is on the file: form values would need a full rewrite. */
   formsLocked: boolean;
+  /** Links are followed: always in View mode, in Edit mode with the Select tool while Ctrl or Cmd is held (so the editing frames still work). */
+  linksLive: boolean;
+  /** A link in the page was clicked; `doc` is the document the page came from, which its destinations name pages of. */
+  onLink: (action: LinkAction, doc: PDFDocumentProxy | null) => void;
+  /** The annotation the sidebar just pointed at: it flashes briefly. */
+  flash: { key: string; pageId: string; rect: number[]; rev: number } | null;
   registerMarkupSource: (pageId: string, source: MarkupSource | null) => void;
   onSelectAnn: (id: string | null) => void;
   onAddMarkup: (m: PdfMarkup) => void;
@@ -265,7 +273,7 @@ interface PageCardProps {
 
 function PdfPageCard({
   spec, index, inWindow, baseDoc, mergedDocs, scale, displayScale, editing, tool, color, selectedAnn,
-  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, locked, canEditExisting, formsLocked, registerMarkupSource,
+  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, locked, canEditExisting, formsLocked, linksLive, onLink, flash, registerMarkupSource,
   onSelectAnn, onAddMarkup, onUpdateMarkup, onRemoveMarkup, onChangeExisting, onToolDone, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
 }: PageCardProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -313,6 +321,10 @@ function PdfPageCard({
   }, [spec.id, registerMarkupSource]);
 
   const srcDoc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
+  // What a click on a link needs to know, read when it happens.
+  const linkRef = useRef({ onLink, editing, srcDoc });
+  linkRef.current = { onLink, editing, srcDoc };
+  const [openNote, setOpenNote] = useState<string | null>(null);
 
   useEffect(() => {
     // Sliding-window eviction: release canvas memory and text DOM spans when scrolled far off-screen.
@@ -442,7 +454,8 @@ function PdfPageCard({
     });
   }, [matchedSpans, activeMatchSpans, textRev]);
 
-  // The annotation layer: the page's link rectangles. They follow nothing yet (Stage D).
+  // The annotation layer: the page's link rectangles. pdf.js binds each anchor to its own idea of the link; the viewer replaces that with
+  // a click handler of its own (`linkActionOf`), which acts only when links are live: in View mode, or in Edit mode with Ctrl or Cmd held.
   useEffect(() => {
     const host = annotHostRef.current;
     if (!host || !annotSrc || !annotSrc.links.length) return;
@@ -451,17 +464,51 @@ function PdfPageCard({
       const pdfjs = await loadPdfjs();
       if (cancelled || !pdfjs.AnnotationLayer) return;
       const layer = new pdfjs.AnnotationLayer({
-        div: host, page: annotSrc.page, viewport: annotSrc.vp.clone({ dontFlip: true }), linkService: inertLinkService,
+        div: host, page: annotSrc.page, viewport: annotSrc.vp.clone({ dontFlip: true }), linkService: pageLinkService,
       } as never);
       try { await layer.render({ annotations: annotSrc.links, renderForms: false } as never); } catch { return; }
       if (cancelled) return;
-      host.querySelectorAll("a").forEach((a) => a.setAttribute("tabindex", "-1"));
+      for (const data of annotSrc.links as unknown as LinkData[]) {
+        const a = host.querySelector<HTMLAnchorElement>(`section[data-annotation-id="${data.id}"] a`);
+        if (!a) continue;
+        const action = linkActionOf(data);
+        a.href = "#";
+        a.onclick = (ev) => {
+          ev.preventDefault();
+          const { onLink: follow, editing: ed, srcDoc: doc } = linkRef.current;
+          if (action.kind !== "none" && (!ed || ev.ctrlKey || ev.metaKey)) follow(action, doc);
+          return false;
+        };
+        void describeAction(linkRef.current.srcDoc, action).then((t) => { if (!cancelled && t) a.title = t; });
+      }
+      host.querySelectorAll("a").forEach((a) => a.setAttribute("tabindex", linkRef.current.editing ? "-1" : "0"));
     })();
     return () => {
       cancelled = true;
       host.replaceChildren();
     };
   }, [annotSrc]);
+  // Links are tab stops in View mode only; in Edit mode they would sit between the editing frames.
+  useEffect(() => {
+    annotHostRef.current?.querySelectorAll("a").forEach((a) => a.setAttribute("tabindex", editing ? "-1" : "0"));
+  }, [editing, annotSrc]);
+
+  // A note's popover closes on Escape and on a press anywhere else.
+  useEffect(() => {
+    if (!openNote) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setOpenNote(null);
+      wrapRef.current?.querySelector<HTMLElement>(`[data-note-id="${openNote}"]`)?.focus();
+    };
+    const onDown = (e: PointerEvent) => { if (!(e.target as HTMLElement | null)?.closest?.(".pdf-note-popover, [data-note-id]")) setOpenNote(null); };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onDown, true);
+    return () => { window.removeEventListener("keydown", onKey, true); window.removeEventListener("pointerdown", onDown, true); };
+  }, [openNote]);
+  // The popover belongs to View mode.
+  useEffect(() => { if (editing) setOpenNote(null); }, [editing]);
 
   // pdf.js multiplies the scale by the page's /UserUnit, so the layers need the same factor as the canvas.
   const layerScale = drawnScale * (layerSrc?.vp.userUnit ?? annotSrc?.vp.userUnit ?? 1);
@@ -747,22 +794,57 @@ function PdfPageCard({
         style={{ pointerEvents: editing && tool !== "select" && !isMarkupTool(tool) ? "none" : "auto", "--total-scale-factor": layerScale } as React.CSSProperties}
       />
 
-      {/* Link rectangles from the file's annotations (pdf.js AnnotationLayer); inert until Stage D. */}
+      {/* Link rectangles from the file's annotations (pdf.js AnnotationLayer). They take the pointer only while links are live. */}
       <div
         ref={annotHostRef}
-        className="pdf-annot-layer annotationLayer"
+        className={`pdf-annot-layer annotationLayer${linksLive ? " links-live" : ""}`}
         style={{ "--total-scale-factor": layerScale } as React.CSSProperties}
         onClickCapture={(e) => e.preventDefault()}
       />
 
-      {/* Sticky notes from other apps that came without an appearance stream: a read-only icon, the note text as its title (popup in Stage D). */}
-      {annotSrc?.notes.map((n) => {
+      {/* Sticky notes. One with no appearance stream gets an icon (pdf.js draws nothing for it); in View mode every note, drawn or not,
+          opens a popover with its text. In Edit mode the icon is as in Stage A and the editing frame takes the click. */}
+      {(annotSrc ? textNotes(annotSrc.all) : []).map((n) => {
         const a = mapper.toView(n.rect[0], n.rect[1]), b = mapper.toView(n.rect[2], n.rect[3]);
+        const bare = !n.hasAppearance;
+        if (editing && !bare) return null;
+        const pos = { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y) };
+        if (editing) {
+          return (
+            <span key={n.id} className="pdf-note-icon" tabIndex={0} role="img" title={noteTitle(n)} aria-label={noteTitle(n)} style={pos}><StickyNote size="1em" aria-hidden /></span>
+          );
+        }
+        const size = { width: Math.max(14, Math.abs(b.x - a.x)), height: Math.max(14, Math.abs(b.y - a.y)) };
+        const label = `Note by ${n.titleObj?.str || "unknown author"}: open`;
         return (
-          <span key={n.id} className="pdf-note-icon" tabIndex={0} role="img" title={noteTitle(n)} aria-label={noteTitle(n)}
-            style={{ left: Math.min(a.x, b.x), top: Math.min(a.y, b.y) }}><StickyNote size="1em" aria-hidden /></span>
+          <button
+            key={n.id} type="button" data-note-id={n.id} className={bare ? "pdf-note-icon" : "pdf-note-hit"} aria-label={label} title="Open note"
+            aria-haspopup="dialog" aria-expanded={openNote === n.id} style={bare ? pos : { ...pos, ...size }}
+            onClick={() => setOpenNote(openNote === n.id ? null : n.id)}
+          >{bare && <StickyNote size="1em" aria-hidden />}</button>
         );
       })}
+      {!editing && openNote && (() => {
+        const n = annotSrc ? textNotes(annotSrc.all).find((x) => x.id === openNote) : undefined;
+        if (!n) return null;
+        const a = mapper.toView(n.rect[0], n.rect[1]), b = mapper.toView(n.rect[2], n.rect[3]);
+        const box = { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y), width: Math.max(14, Math.abs(b.x - a.x)), height: Math.max(14, Math.abs(b.y - a.y)) };
+        const date = parsePdfDate(n.modificationDate);
+        return (
+          <div
+            className="pdf-note-popover" role="dialog" aria-label="Note" tabIndex={-1} ref={(el) => el?.focus({ preventScroll: true })}
+            style={panelPlacement(box, { width: mapper.width, height: mapper.height }, { width: 240, height: 140 })}
+          >
+            <div className="pdf-note-popover-head small muted">{n.titleObj?.str || "Unknown author"}{date && ` · ${date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`}</div>
+            <div className="pdf-note-popover-text">{n.contentsObj?.str || "(empty note)"}</div>
+          </div>
+        );
+      })()}
+
+      {flash && flash.pageId === spec.id && (() => {
+        const box = pdfRectToViewBox({ x: flash.rect[0], y: flash.rect[1], width: flash.rect[2] - flash.rect[0], height: flash.rect[3] - flash.rect[1] }, mapper);
+        return <div key={flash.rev} className="pdf-flash" aria-hidden style={{ left: box.left - 3, top: box.top - 3, width: Math.max(14, box.width) + 6, height: Math.max(14, box.height) + 6 }} />;
+      })()}
 
       {/* Vector annotations (projected from PDF user-space points through current viewport transform) */}
       <svg className="pdf-ann-svg" viewBox={`0 0 ${Math.max(1, mapper.width)} ${Math.max(1, mapper.height)}`}>
@@ -1195,7 +1277,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
   const [password, setPassword] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activePage, setActivePage] = useState(0);
-  const [sidebar, setSidebar] = useState<"thumbs" | "outline" | null>("thumbs");
+  const [sidebar, setSidebar] = useState<"thumbs" | "outline" | "comments" | null>("thumbs");
   // Focus mode gives the pages the room: the sidebar is not drawn while it is on, and `sidebar` stays as it was, so it comes back.
   const focusMode = useLayout((s) => s.focusMode);
   const shownSidebar = focusMode ? null : sidebar;
@@ -1468,6 +1550,175 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     clearPdfPage(key);
   }, [wantedPage, baseDoc, pages.length, jumpToPage, key]);
 
+  // Links, back and forward, and the annotation sidebar (PDF-1 Stage D).
+  const nav = useRef(new NavStack());
+  const [, bumpNav] = useState(0);
+  const [modHeld, setModHeld] = useState(false);
+  const [askUrl, setAskUrl] = useState<string | null>(null);
+  const [flash, setFlash] = useState<{ key: string; pageId: string; rect: number[]; rev: number } | null>(null);
+  const [pickedKey, setPickedKey] = useState<string | null>(null);
+  const [fileAnnots, setFileAnnots] = useState<PageAnnots[]>([]);
+  const [listLoading, setListLoading] = useState(false);
+
+  // Ctrl or Cmd held: in Edit mode with the Select tool that is what makes a link followable.
+  useEffect(() => {
+    const track = (e: KeyboardEvent) => setModHeld(e.ctrlKey || e.metaKey);
+    const clear = () => setModHeld(false);
+    window.addEventListener("keydown", track);
+    window.addEventListener("keyup", track);
+    window.addEventListener("blur", clear);
+    return () => { window.removeEventListener("keydown", track); window.removeEventListener("keyup", track); window.removeEventListener("blur", clear); };
+  }, []);
+
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 1600);
+    return () => clearTimeout(t);
+  }, [flash]);
+
+  const currentPos = (): ReadingAnchor => readAnchor(scrollRef.current) ?? { page: activePage, frac: 0, across: 0.5 };
+
+  /** Scroll so that `frac` of the way down page `page` is `margin` pixels under the top of the area (and the sideways position, if given). */
+  const scrollToPos = useCallback((page: number, frac: number, margin = 0, across?: number) => {
+    jumpSuppressUntil.current = Date.now() + 450;
+    setActivePage(page);
+    const place = () => {
+      const area = scrollRef.current;
+      const card = area?.querySelector<HTMLElement>(`[data-pdf-index="${page}"]`);
+      if (!area || !card) return;
+      const r = card.getBoundingClientRect();
+      area.scrollTop = Math.max(0, r.top - area.getBoundingClientRect().top + area.scrollTop + frac * r.height - margin);
+      if (across !== undefined) area.scrollLeft = Math.max(0, across * area.scrollWidth - area.clientWidth / 2);
+    };
+    place();
+    // A page far from the reader is laid out at its real size only once it has been drawn: place it again then.
+    setTimeout(place, 300);
+  }, []);
+
+  /** A jump by a link or the outline: where the reader was goes on the Back stack. */
+  const jumpTo = (idx: number, frac: number) => {
+    nav.current.push(currentPos());
+    bumpNav((n) => n + 1);
+    scrollToPos(idx, frac, 8);
+  };
+
+  const navigate = (dir: -1 | 1) => {
+    const now = currentPos();
+    const to = dir < 0 ? nav.current.goBack(now) : nav.current.goForward(now);
+    if (!to) return;
+    bumpNav((n) => n + 1);
+    scrollToPos(Math.max(0, Math.min(to.page, pages.length - 1)), to.frac, 0, to.across);
+  };
+
+  /** The place in `pages` of page `pageIndex` of `doc`, or -1 when the page is not in the document as it is now (deleted). */
+  const specIndexOf = (doc: PDFDocumentProxy | null, pageIndex: number) => (doc ? pages.findIndex((p) => p.sourcePageIndex === pageIndex
+    && (doc === baseDoc ? p.source === "base" : p.source === "merged" && p.mergedIndex !== undefined && mergedDocs[p.mergedIndex] === doc)) : -1);
+
+  /** How far down its page a point is, for the page as shown (rotation included). */
+  const fractionIn = async (doc: PDFDocumentProxy, spec: PdfPageSpec, at: { x?: number; y?: number }): Promise<number> => {
+    try {
+      const page = await doc.getPage((spec.sourcePageIndex ?? 0) + 1);
+      return destFraction(page.getViewport({ scale: 1, rotation: (page.rotate + spec.rotation) % 360 }), at);
+    } catch {
+      return 0;
+    }
+  };
+
+  /** An address in a link: http and https open in the system browser, mailto asks first, every other kind is refused. */
+  const openAddress = (raw: string) => {
+    const v = classifyUrl(raw);
+    if (v.verdict === "open") openUrl(v.url).catch(() => toast("The link could not be opened.", "error"));
+    else if (v.verdict === "ask") setAskUrl(v.url);
+    else toast(v.reason, "warn");
+  };
+
+  const followLink = async (action: LinkAction, doc: PDFDocumentProxy | null) => {
+    if (action.kind === "url") { openAddress(action.url); return; }
+    if (action.kind === "named") {
+      const last = pages.length - 1;
+      switch (action.action) {
+        case "NextPage": jumpTo(Math.min(last, activePage + 1), 0); break;
+        case "PrevPage": jumpTo(Math.max(0, activePage - 1), 0); break;
+        case "FirstPage": jumpTo(0, 0); break;
+        case "LastPage": jumpTo(Math.max(0, last), 0); break;
+        case "GoBack": navigate(-1); break;
+        case "GoForward": navigate(1); break;
+        default: toast(`This PDF asked for "${action.action}", which the viewer does not do.`, "warn");
+      }
+      return;
+    }
+    if (action.kind !== "dest" || !doc) return;
+    const at = await resolveDest(doc, action.dest);
+    if (!at) { toast("The place this link points at is not in the document.", "warn"); return; }
+    const idx = specIndexOf(doc, at.pageIndex);
+    if (idx < 0) { toast("The page this link points at is no longer in the document.", "warn"); return; }
+    jumpTo(idx, await fractionIn(doc, pages[idx], at));
+  };
+
+  const openOutline = async (item: OutlineItem) => {
+    if (item.url) { openAddress(item.url); return; }
+    const idx = specIndexOf(baseDoc, item.pageIndex);
+    if (idx < 0 || !baseDoc) { toast("The page this bookmark points at is no longer in the document.", "warn"); return; }
+    jumpTo(idx, await fractionIn(baseDoc, pages[idx], item));
+  };
+
+  // Every annotation of every page, read while the annotation sidebar is open (the cards read only the pages near the reader).
+  const sideShown = focusMode ? null : sidebar;
+  useEffect(() => {
+    if (sideShown !== "comments" || !baseDoc) return;
+    let live = true;
+    setListLoading(true);
+    void (async () => {
+      const out: PageAnnots[] = [];
+      for (let i = 0; i < pages.length; i++) {
+        const spec = pages[i];
+        const doc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
+        if (!doc || spec.sourcePageIndex === undefined) continue;
+        const page = await doc.getPage(spec.sourcePageIndex + 1).catch(() => null);
+        if (!live) return;
+        if (!page) continue;
+        const annots = (await annotationsOf(page)) as FileAnnot[];
+        if (!live) return;
+        const marked = new Map<string, string>();
+        let items: Awaited<ReturnType<PDFPageProxy["getTextContent"]>>["items"] | null = null;
+        for (const a of annots) {
+          if (!isListed(a) || !isTextMarkup(a.subtype) || !a.quadPoints?.length) continue;
+          items ??= (await page.getTextContent().catch(() => null))?.items ?? [];
+          if (!live) return;
+          const text = markedText(a.quadPoints, items.filter((it): it is Extract<typeof it, { str: string }> => "str" in it));
+          if (text) marked.set(a.id, text);
+        }
+        out.push({ pageId: spec.id, pageIndex: i, annots, marked });
+      }
+      if (live) { setFileAnnots(out); setListLoading(false); }
+    })();
+    return () => { live = false; };
+  }, [sideShown, baseDoc, mergedDocs, pages]);
+
+  const listEntries = useMemo(
+    () => buildEntries(fileAnnots, session.edits.markups ?? [], session.edits.annotEdits ?? [], (id) => pages.findIndex((p) => p.id === id)),
+    [fileAnnots, session.edits.markups, session.edits.annotEdits, pages],
+  );
+
+  /** A click in the sidebar: scroll to the annotation, select it (Edit mode) and flash it. */
+  const pickEntry = async (e: ListEntry) => {
+    setPickedKey(e.key);
+    if (editing) { setTool("select"); setSelectedAnn(e.deleted ? null : e.key); }
+    const idx = pages.findIndex((p) => p.id === e.pageId);
+    if (idx < 0) return;
+    const spec = pages[idx];
+    const doc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
+    let frac = 0;
+    if (spec.source === "blank") {
+      const m = makeBlankMapper(1, spec.rotation);
+      frac = m.toView(e.rect[0], e.rect[3]).y / m.height;
+    } else if (doc) {
+      frac = await fractionIn(doc, spec, { x: e.rect[0], y: e.rect[3] });
+    }
+    scrollToPos(idx, frac, 60);
+    setFlash({ key: e.key, pageId: e.pageId, rect: e.rect, rev: Date.now() });
+  };
+
   // Full-document asynchronous text search across all pages (including unrendered pages).
   useEffect(() => {
     const q = searchQuery.trim();
@@ -1615,7 +1866,11 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     const inInput = !!(e.target as HTMLElement)?.closest?.("input, textarea, select");
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    if (!inInput && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      // Back and forward through the link jumps, as in Acrobat; the webview's own history must not take the key.
+      e.preventDefault();
+      navigate(e.key === "ArrowLeft" ? -1 : 1);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
       e.preventDefault();
       setSearchOpen(true);
     } else if (editing && !inInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -1663,12 +1918,18 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
             <button type="button" className={sidebar === "thumbs" ? "on" : ""} onClick={() => setSidebar(sidebar === "thumbs" ? null : "thumbs")} title="Pages">
               <Layers size="1em" aria-hidden /> Pages
             </button>
+            <button type="button" className={sidebar === "comments" ? "on" : ""} onClick={() => setSidebar(sidebar === "comments" ? null : "comments")} title="Annotations: every comment and markup, by page">
+              <MessageSquare size="1em" aria-hidden /> Annotations
+            </button>
             {outline.length > 0 && (
               <button type="button" className={sidebar === "outline" ? "on" : ""} onClick={() => setSidebar(sidebar === "outline" ? null : "outline")}>Outline</button>
             )}
             <span className="canvas-sep" aria-hidden />
           </>
         )}
+        <button type="button" onClick={() => navigate(-1)} disabled={!nav.current.canBack} aria-label="Back" title="Back to where you followed a link from (Alt+Left)"><ArrowLeft size="1em" aria-hidden /></button>
+        <button type="button" onClick={() => navigate(1)} disabled={!nav.current.canForward} aria-label="Forward" title="Forward (Alt+Right)"><ArrowRight size="1em" aria-hidden /></button>
+        <span className="canvas-sep" aria-hidden />
         <button type="button" onClick={() => jumpToPage(activePage - 1)} disabled={activePage <= 0} aria-label="Previous page"><ChevronLeft size="1em" aria-hidden /></button>
         <span className="small muted">{pages.length ? `${activePage + 1} / ${pages.length}` : "-"}</span>
         <button type="button" onClick={() => jumpToPage(activePage + 1)} disabled={activePage >= pages.length - 1} aria-label="Next page"><ChevronRight size="1em" aria-hidden /></button>
@@ -1714,7 +1975,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           <button type="button" onClick={() => undoPdf(key)} disabled={!session.past.length} title="Undo (Ctrl+Z)"><Undo2 size="1em" aria-hidden /></button>
           <button type="button" onClick={() => redoPdf(key)} disabled={!session.future.length} title="Redo (Ctrl+Y)"><Redo2 size="1em" aria-hidden /></button>
           <span className="canvas-sep" aria-hidden />
-          <button type="button" className={tool === "select" ? "on" : ""} onClick={() => setTool("select")}>Select</button>
+          <button type="button" className={tool === "select" ? "on" : ""} onClick={() => setTool("select")} title="Select (hold Ctrl or Cmd to follow a link)">Select</button>
           <button type="button" className={tool === "highlight" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("highlight")} title={noMarkup ? CERTIFIED_REASON : "Highlight"}><Highlighter size="1em" aria-hidden /></button>
           <button type="button" className={tool === "underline" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("underline")} title={noMarkup ? CERTIFIED_REASON : "Underline"}><Underline size="1em" aria-hidden /></button>
           <button type="button" className={tool === "strikeout" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("strikeout")} title={noMarkup ? CERTIFIED_REASON : "Strikethrough"}><Strikethrough size="1em" aria-hidden /></button>
@@ -1757,12 +2018,14 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
 
       <div className="pdf-body">
         {shownSidebar && (
-          <aside className="pdf-sidebar" aria-label={shownSidebar === "outline" ? "Outline" : "Pages"}>
-            {shownSidebar === "outline" ? (
+          <aside className={`pdf-sidebar${shownSidebar === "comments" ? " wide" : ""}`} aria-label={shownSidebar === "outline" ? "Outline" : shownSidebar === "comments" ? "Annotations" : "Pages"}>
+            {shownSidebar === "comments" ? (
+              <AnnotationList entries={listEntries} loading={listLoading} selected={editing ? selectedAnn : pickedKey} onPick={(e) => void pickEntry(e)} />
+            ) : shownSidebar === "outline" ? (
               <ul className="pdf-outline">
                 {outline.map((item, i) => (
                   <li key={i} style={{ paddingLeft: `${item.depth * 0.75}rem` }}>
-                    <button type="button" className="link" onClick={() => jumpToPage(item.pageIndex)}>{item.title}</button>
+                    <button type="button" className="link" onClick={() => void openOutline(item)}>{item.title}</button>
                   </li>
                 ))}
               </ul>
@@ -1828,6 +2091,9 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
                 locked={session.saving}
                 canEditExisting={editing && !noMarkup}
                 formsLocked={signed}
+                linksLive={!editing || (tool === "select" && modHeld)}
+                onLink={(action, doc) => void followLink(action, doc)}
+                flash={flash}
                 registerMarkupSource={registerMarkupSource}
                 onSelectAnn={setSelectedAnn}
                 onAddMarkup={(m) => addPdfMarkup(key, m)}
@@ -1845,6 +2111,13 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
           )}
         </div>
       </div>
+
+      {askUrl && (
+        <Confirm
+          title="Open email link" action="Open" message={<p>This PDF links to <code>{askUrl}</code>. Open it in your email app?</p>}
+          onAnswer={(yes) => { const u = askUrl; setAskUrl(null); if (yes) openUrl(u).catch(() => toast("The link could not be opened.", "error")); }}
+        />
+      )}
 
       {showSig && (
         <SignatureModal
