@@ -15,7 +15,9 @@ use std::path::Path;
 /// 8 (2026-12-02): the `fields` table (Dataview inline fields), so a version 7 database is dropped and read again.
 ///
 /// 9 (2026-12-02): `props.list` (a front matter value that is an item of a list), so a version 8 database is dropped and read again.
-pub const VERSION: u32 = 9;
+///
+/// 10 (2026-12-02): `pages.ctime_ms` (the file's creation time, for Dataview's `file.ctime`), so a version 9 database is dropped and read again.
+pub const VERSION: u32 = 10;
 
 const TABLES: &str = "
 CREATE TABLE pages (
@@ -27,6 +29,7 @@ CREATE TABLE pages (
   sha256 TEXT NOT NULL,
   size INTEGER NOT NULL,
   mtime_ms INTEGER NOT NULL,
+  ctime_ms INTEGER NOT NULL DEFAULT 0,
   indexed_at INTEGER NOT NULL,
   UNIQUE (notebook, path)
 );

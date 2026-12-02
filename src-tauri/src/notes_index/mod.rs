@@ -1805,6 +1805,83 @@ aliases: [Only one]
     }
 
     #[test]
+    fn a_dataview_page_carries_its_creation_time_and_size() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "A.md", "# A
+body
+");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let page = dql_of(&index, serde_json::json!({})).pages.remove(0);
+        assert_eq!(page.size, 9);
+        let made = std::fs::metadata(nb.path.join("A.md")).unwrap().created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
+        // The file system's creation time, or the modified time where it does not keep one.
+        assert_eq!(page.ctime_ms, made.unwrap_or(page.mtime_ms));
+        assert!(page.ctime_ms > 0);
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn a_saved_query_reads_inline_fields_as_properties_and_front_matter_wins() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Dune.md", "---
+status: read
+year: 1965
+---
+# Dune
+author:: Herbert
+Page Count:: 412
+Status:: ignored
+mood:: a
+mood:: b
+- [ ] task [priority:: high]
+```
+not:: a field
+```
+");
+        write(&nb.path, "Emma.md", "# Emma
+author:: Austen
+Page_Count:: 474
+");
+        write(&nb.path, "Plain.md", "# Plain
+");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let run = |query: &str| -> Vec<structured::QueryRow> { index.read(|c| structured::run(c, &serde_json::from_str::<structured::Query>(query).unwrap())).unwrap() };
+        // A condition and a sort read an inline field under its Dataview name.
+        let names = |rows: Vec<structured::QueryRow>| rows.into_iter().map(|r| r.path).collect::<Vec<_>>();
+        assert_eq!(names(run(r#"{"where":[{"prop":"author","op":"eq","value":"austen"}]}"#)), ["Emma.md"]);
+        assert_eq!(names(run(r#"{"where":[{"prop":"page-count","op":"gt","value":450}]}"#)), ["Emma.md"]);
+        assert_eq!(names(run(r#"{"where":[{"prop":"author","op":"exists"}],"sort":[{"prop":"page-count","dir":"desc"}]}"#)), ["Emma.md", "Dune.md"]);
+        assert_eq!(names(run(r#"{"where":[{"prop":"author","op":"missing"}]}"#)), ["Plain.md"]);
+        // A task's field and a field in code belong to no page.
+        assert!(run(r#"{"where":[{"prop":"priority","op":"exists"}]}"#).is_empty());
+        assert!(run(r#"{"where":[{"prop":"not","op":"exists"}]}"#).is_empty());
+        // The row carries them, with the front matter value when both name the key, and a repeated key as a list.
+        let dune = run(r#"{"where":[{"prop":"title","op":"eq","value":"Dune"}]}"#).remove(0);
+        assert_eq!(dune.props["status"], "read");
+        assert_eq!(dune.props["author"], "Herbert");
+        assert_eq!(dune.props["page-count"], "412");
+        assert_eq!(dune.props["mood"], serde_json::json!(["a", "b"]));
+        assert_eq!(dune.props["year"], "1965");
+        let mut inline = dune.inline.clone();
+        inline.sort();
+        assert_eq!(inline, ["author", "mood", "page-count"]);
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn the_name_of_a_field_is_the_one_the_webview_reads() {
+        for (key, name) in [("Due Date", "due-date"), ("due_date", "due-date"), ("  A  b_c ", "a-b-c"), ("_x", "-x"), ("x_", "x-"), ("Ünï", "ünï")] {
+            assert_eq!(structured::field_name(key), name, "{key:?}");
+        }
+    }
+
+    #[test]
     fn the_caps_of_a_dataview_read_count_only_the_pages_kept() {
         let dir = scratch();
         let nb = root(&dir, "nb-1");

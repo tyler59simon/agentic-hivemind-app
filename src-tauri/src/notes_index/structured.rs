@@ -121,8 +121,33 @@ pub struct QueryRow {
     /// The hash of the page when it was indexed: a write checks it against the file.
     pub sha256: String,
     pub mtime_ms: i64,
-    /// The page's own properties: the value of a key with one value, the list of a key with several.
+    /// The page's own properties: the value of a key with one value, the list of a key with several. Inline fields of the page
+    /// (`key:: value` on a line that is not a list item) are among them under their Dataview name, unless the front matter has
+    /// the key (OBS-2 stage B).
     pub props: serde_json::Map<String, Value>,
+    /// The keys of `props` that came from inline fields: a table does not offer to edit them.
+    pub inline: Vec<String>,
+}
+
+/// The name a query reads an inline field by: lower case, runs of spaces and `_` turned into `-` (`fieldName` in `inlineFields.ts`).
+pub fn field_name(key: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for c in key.trim().to_lowercase().chars() {
+        if c.is_whitespace() || c == '_' {
+            gap = true;
+        } else {
+            if gap {
+                out.push('-');
+                gap = false;
+            }
+            out.push(c);
+        }
+    }
+    if gap {
+        out.push('-');
+    }
+    out
 }
 
 const OPS: [&str; 9] = ["eq", "ne", "lt", "le", "gt", "ge", "contains", "exists", "missing"];
@@ -252,7 +277,7 @@ pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
         let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms{filter} ORDER BY p.notebook, p.path"))?;
         let rows = stmt
             .query_map(params_from_iter(args.iter()), |r| {
-                Ok((r.get::<_, i64>(0)?, QueryRow { notebook: r.get(1)?, path: r.get(2)?, title: r.get(3)?, sha256: r.get(4)?, mtime_ms: r.get(5)?, props: Default::default() }))
+                Ok((r.get::<_, i64>(0)?, QueryRow { notebook: r.get(1)?, path: r.get(2)?, title: r.get(3)?, sha256: r.get(4)?, mtime_ms: r.get(5)?, props: Default::default(), inline: Vec::new() }))
             })
             ?;
         rows.collect::<Result<_, _>>()?
@@ -267,11 +292,32 @@ pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
             props.entry(page).or_default().push((key, value));
         }
     }
+    // The inline fields of lines that are not list items, which a query reads as properties of the page.
+    let mut inline: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(&format!("SELECT page, key, value FROM fields WHERE item = 0 AND page IN (SELECT p.id{filter}) ORDER BY page, rowid"))?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+        for row in rows {
+            let (page, key, value) = row?;
+            inline.entry(page).or_default().push((field_name(&key), value));
+        }
+    }
     let mut out: Vec<Candidate> = Vec::new();
     for (id, mut row) in pages {
         let mut own: HashMap<String, Vec<String>> = HashMap::new();
         for (key, value) in props.remove(&id).unwrap_or_default() {
             own.entry(key).or_default().push(value);
+        }
+        // A front matter key wins over an inline field of the same name; an inline key given twice is a list.
+        let front: std::collections::HashSet<String> = own.keys().map(|k| field_name(k)).collect();
+        for (name, value) in inline.remove(&id).unwrap_or_default() {
+            if front.contains(&name) {
+                continue;
+            }
+            if !row.inline.contains(&name) {
+                row.inline.push(name.clone());
+            }
+            own.entry(name).or_default().push(value);
         }
         let mut seen = own.clone();
         seen.insert("title".into(), vec![row.title.clone()]);
@@ -343,6 +389,9 @@ pub struct DqlPage {
     pub title: String,
     pub sha256: String,
     pub mtime_ms: i64,
+    /// When the file was made, and its size in bytes.
+    pub ctime_ms: i64,
+    pub size: i64,
     pub tags: Vec<String>,
     /// The front matter, as in a saved query's row.
     pub props: serde_json::Map<String, Value>,
@@ -371,9 +420,9 @@ pub fn dql_capped(conn: &Connection, q: &DqlQuery, max_pages: usize, max_tasks: 
     let mut pages: Vec<(i64, DqlPage)> = Vec::new();
     let mut truncated = false;
     {
-        let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms{filter} ORDER BY p.notebook, p.path LIMIT {}", max_pages + 1))?;
+        let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms, p.ctime_ms, p.size{filter} ORDER BY p.notebook, p.path LIMIT {}", max_pages + 1))?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
-            Ok((r.get::<_, i64>(0)?, DqlPage { notebook: r.get(1)?, path: r.get(2)?, title: r.get(3)?, sha256: r.get(4)?, mtime_ms: r.get(5)?, tags: vec![], props: Default::default(), fields: vec![], tasks: vec![] }))
+            Ok((r.get::<_, i64>(0)?, DqlPage { notebook: r.get(1)?, path: r.get(2)?, title: r.get(3)?, sha256: r.get(4)?, mtime_ms: r.get(5)?, ctime_ms: r.get(6)?, size: r.get(7)?, tags: vec![], props: Default::default(), fields: vec![], tasks: vec![] }))
         })?;
         for row in rows {
             pages.push(row?);

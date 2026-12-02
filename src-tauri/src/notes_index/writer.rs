@@ -62,6 +62,11 @@ fn mtime_of(meta: &std::fs::Metadata) -> i64 {
     meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// When the file was made, in milliseconds. A file system that does not say (some Linux ones) gives the modified time.
+fn ctime_of(path: &Path, mtime_ms: i64) -> i64 {
+    std::fs::metadata(path).ok().and_then(|m| m.created().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(mtime_ms)
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
@@ -225,9 +230,9 @@ pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &s
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let page = extract::extract(kind, name, &bytes);
     conn.execute(
-        "INSERT INTO pages (notebook, path, kind, title, sha256, size, mtime_ms, indexed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-         ON CONFLICT (notebook, path) DO UPDATE SET kind = ?3, title = ?4, sha256 = ?5, size = ?6, mtime_ms = ?7, indexed_at = ?8",
-        params![notebook, rel, kind, page.title, hash, size as i64, mtime_ms, now_ms()],
+        "INSERT INTO pages (notebook, path, kind, title, sha256, size, mtime_ms, ctime_ms, indexed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+         ON CONFLICT (notebook, path) DO UPDATE SET kind = ?3, title = ?4, sha256 = ?5, size = ?6, mtime_ms = ?7, ctime_ms = ?8, indexed_at = ?9",
+        params![notebook, rel, kind, page.title, hash, size as i64, mtime_ms, ctime_of(&full, mtime_ms), now_ms()],
     )
     .map_err(sql)?;
     let id: i64 = conn.query_row("SELECT id FROM pages WHERE notebook = ?1 AND path = ?2", params![notebook, rel], |r| r.get(0)).map_err(sql)?;

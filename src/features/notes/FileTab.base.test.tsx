@@ -145,6 +145,21 @@ describe("a base in its tab", () => {
     expect(docs.useDocuments.getState().docs[key("Reading.base")].status).toBe("clean");
   });
 
+  it("shows an inline field as a column and filters on it, and does not offer to edit it", async () => {
+    big = [
+      { notebook: "nb-1", path: "Dune.md", title: "Dune", sha256: "h1", mtimeMs: 1, props: { status: "reading", author: "Herbert" }, inline: ["author"] },
+    ];
+    files.set("Inline.base", "filters:\n  and:\n    - 'author != \"Austen\"'\nviews:\n  - type: table\n    name: V\n    order: [status, author]\n");
+    const el = await open("Inline.base");
+    await until(() => el.querySelector("tbody tr"), "the rows");
+    // The filter on the inline field went to the index, which reads inline fields as properties (the mock returns what it left).
+    expect((calls.find((c) => c.cmd === "index_query")!.args.query as { where: unknown[] }).where).toEqual([{ prop: "author", op: "ne", value: "Austen" }]);
+    expect([...el.querySelectorAll("tbody tr")].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent))).toEqual([["Dune", "reading", "Herbert", "Notebook"]]);
+    const cells = [...el.querySelectorAll("tbody tr td")];
+    expect(cells[1].querySelector("button.cell")).not.toBeNull();
+    expect(cells[2].querySelector("button.cell")).toBeNull();
+  });
+
   it("switches views, and draws cards in groups", async () => {
     files.set("Reading.base", BASE);
     const el = await open("Reading.base");

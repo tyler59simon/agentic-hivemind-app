@@ -2,7 +2,7 @@
 
 Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md), [obs-1-obsidian-daily-use.md](obs-1-obsidian-daily-use.md), [phase-4a-index-search.md](phase-4a-index-search.md), [phase-7b-tasks-queries.md](phase-7b-tasks-queries.md) and [docos-1h-obsidian-parity.md](docos-1h-obsidian-parity.md) first. On 2026-12-02 the user set the priority to Obsidian parity, with Markdown as the only page format. OBS-1 closed the first-day gaps (previews, aliases, search, tags). OBS-2 closes the gaps of an Obsidian user who runs a vault on plugins: Dataview, Tasks, Periodic Notes, Calendar, core Templates, Properties and Bases.
 
-Status: Stage A is built (see "Stage A: what was built"). Stages B to I are not started.
+Status: Stages A and B are built (see "Stage A: what was built" and "Stage B: what was built"). Stages C to I are not started.
 
 ## Scope
 
@@ -181,3 +181,49 @@ The look of the pill, the block and the task chips in light and dark themes; key
 - Fence tracking for fields follows quote depth, the opening run length and its character, as CommonMark does.
 - `index_dql` keeps a page named like a folder (`"Books/Dune"`), pushes the first folder and tag of an `and` source into the index before the page cap (a tag holds the tags under it), and reads tasks, tags, props and fields only for the pages kept, so the task budget counts those pages alone. An `or` or negated source narrows nothing and the block says when the cap cut the answer.
 - `props.list` (VERSION 9) keeps a front matter list of one item a list, so `length` and `contains` treat it as one.
+
+## Stage B: what was built
+
+Built whole, in Live and Reading, with the index change it needed, as one stage.
+
+### Index
+
+- **`pages.ctime_ms`:** the file's creation time, for `file.ctime` and `file.cday`. `writer::ctime_of` reads it from the file system when a page is indexed and falls back to the modified time where the file system does not keep one. `VERSION` is 10 (a version 9 index is dropped and read again).
+- **`index_dql`:** each page also carries `ctimeMs` and `size` (`file.size`).
+- **Inline fields in saved queries and Bases:** `structured::run` reads the inline fields that are not on a list item or task line (`fields.item = 0`) and merges them into each page's properties under their Dataview name (`structured::field_name`, the twin of `fieldName`: lower case, runs of spaces and `_` as `-`). Conditions, sorts and the page row see them, so a JSON `query` block and a Base filter or column can name `author` or `page-count`. A front matter key wins over an inline field with the same Dataview name (so front matter `Status` hides inline `status::`). A key given twice becomes a list. The row has `inline`, the names that came from inline fields, and the table cell of such a column is read-only (the text of the page holds the field, not its front matter). A field in a task, in code or in the front matter is not a page property.
+
+### Webview
+
+- **`src/features/notes/dqlDates.ts`:** `parseDur`, `addDur`, `formatDur`, `durIn`, `formatDate`, `bound`. A duration keeps whole months, days and the rest in milliseconds, so `date(2026-01-31) + dur(1 month)` is 28 February and `dur(30 days)` is 30 days.
+- **`src/features/notes/dql.ts`:** `parseDql` reads `LIST`, `TABLE` and `TASK`, with `WITHOUT ID` and `TABLE expr AS "Name"` columns (a column with no `AS` is headed by its expression as written). `FROM` stays one clause. The other clauses (`WHERE`, `SORT`, `GROUP BY`, `FLATTEN`, `LIMIT`) are a list of steps that `evaluate` runs in the order written, as Dataview does, and may repeat. `DqlQuery` has `steps` where it had `where`, `sort` and `limit`.
+- **`GROUP BY expr [AS name]`:** one row for each key, in key order (missing key last). A group row has `key`, `rows` (every row of the group as an object, with `file`) and the field's own name (or the `AS` name) for the key. A member of a list is the member of each item, so `rows.file.name` and `rows.file.link` are lists, and `length(rows)`, `sum(rows.x)` work. One `GROUP BY` a query. On a TASK query it groups the tasks, and the block shows each group under its key (a page link when the key is `file.link`).
+- **`FLATTEN expr [AS name]`:** one row for each item of a list; a value that is not a list gives one row; an empty list leaves no row. A plain field is flattened in place; anything else needs `AS`. Not allowed on TASK.
+- **`WITHOUT ID`:** a table has no first column; a list shows only the value (it needs an expression). A grouped table's first column is `Group`, else `File`.
+- **Values:** `date(2026-12-01)`, `date("2026-12-01T09:05")`, `date(today|now|tomorrow|yesterday|sow|eow|som|eom|soy|eoy)` (weeks start on Monday), `dur(3 days)`, `dur("1 week, 2 hours")`, `dur(1d3h)`. `date + dur`, `dur + date`, `date - dur`, `dur +- dur`, `dur * n`, `n * dur`, `dur / n`, `-dur`, and `date - date` as a duration (two dates with no time are a whole number of days apart whatever the clocks did). Dates and durations compare by value (`dur(1 week) = dur(7 days)`; a month counts as 30 days and a year as 365 when durations are compared or shown). `.year .month .day .hour .minute .second .weekday` on a date; `.years .months .weeks .days .hours .minutes .seconds .milliseconds` on a duration give the whole duration in that unit (`dur(90 minutes).hours` is 1.5).
+- **File fields:** `file.name path folder ext link size ctime cday mtime mday tags etags day` (Stage A had the first seven, `mtime`, `tags` and `day`). `file.link` knows its notebook, so a block can open it.
+- **Functions:** Stage A's plus `econtains containsword replace regexreplace split substring truncate padleft padright dur typeof dateformat striptime trunc abs sum product average list array reverse sort unique flat slice join nonnull all any none firstvalue`. `dateformat` takes the Luxon tokens `yyyy yy MMMM MMM MM M dd d EEEE EEE E HH H hh h mm m ss s SSS a` and `'quoted text'`. Functions that take a function (`map`, `filter`, `reduce`) are unknown functions. A regular expression is read only if its pattern is at most 200 characters, as in Stage A.
+- **Inherited names:** the function table, the unsupported-head table and the field lookups of `file`, dates and groups use own-property checks, so `constructor`, `toString` and `__proto__` are an unknown function or no field. This fixes the deferred Stage A finding about inherited names passing the allowlist.
+- **`DataviewBlock.tsx`:** `TABLE` is a real `<table class="query-table dv-table">` in the page's table style, in a scroll box. `Value` draws a cell: a date as `December 01, 2026` (`9:05 AM - December 01, 2026` with a time), a duration as `1 week, 3 days`, a list joined with commas, a link as a button that opens the page when the answer knows it (`file.link`, or a `[[name]]` that matches a page the query read by path or file name; else plain text), and no value as a dash. LIST values and group keys use the same text. A task chip still shows the field's text as written. A grouped LIST shows `key: value`. `Showing the first N` follows a `LIMIT` that cut a LIST or TABLE. Headers are not sortable.
+- **Live and Reading:** both draw the same `DataviewBlock`, so a TABLE needed no change to the widget.
+
+### Tests
+
+- Rust (`notes_index/mod.rs`): `a_dataview_page_carries_its_creation_time_and_size`, `a_saved_query_reads_inline_fields_as_properties_and_front_matter_wins` (conditions, sort, missing, list, task and code fields left out, `inline` names), `the_name_of_a_field_is_the_one_the_webview_reads`.
+- `dqlTable.test.ts` (40): parsing of TABLE, AS, WITHOUT ID, clause order and errors, the inherited-name refusals; TABLE rows and headers; file fields; link resolution; GROUP BY (keys, `rows`, aggregates, WHERE/SORT/LIMIT after it, equal dates, LIST, TASK); FLATTEN; date and duration literals, arithmetic, comparison, parts and display; `dateformat`; the helpers; every new function.
+- `DataviewTable.test.tsx` (12): a TABLE in Reading and in the Live widget (cursor shows source), links that open, WITHOUT ID, GROUP BY, FLATTEN, LIMIT note, the refusal, grouped LIST and TASK.
+- `QueryView.test.tsx` and `FileTab.base.test.tsx`: an inline field is a column of a JSON query and of a Base, read-only, and a condition on it goes to the index.
+- `dql.test.ts` and `DataviewBlock.test.tsx` follow the `steps` shape and the `CALENDAR` refusal (their TABLE refusals are gone).
+
+### Not done
+
+- `FROM [[page]]`, `outgoing()` and `incoming()` sources, `this`, inline `` `= expr` `` queries, and `CALENDAR`.
+- Functions that take a function (`map`, `filter`, `reduce`, `sortby`), `object`, `elink`, `meta`, `currencyformat`, `durationformat`, `localtime`, and `file.inlinks`, `file.outlinks`, `file.tasks`, `file.lists`, `file.aliases`, `file.starred`.
+- A field value is not read as a duration (`time:: 3 days` is text). A field date keeps dropping seconds and offsets (the Stage A limit).
+- Sortable TABLE headers.
+- TABLE over tasks, and a second `GROUP BY`.
+- A Base reads an inline field by its Dataview name only (`page-count`, not `Page Count`), and `file.ctime` and `file.size` are not Base properties yet (Stage H).
+- Still open from the Stage A review: regular expressions run on the UI thread (length-limited only), an inline `completed::` does not override a checkbox, field timestamps with seconds or offsets, the quadratic bracket scan, and exporting a page does not draw the block.
+
+### Needs the running app
+
+The first index of an existing vault after the version 10 bump (a re-index with `file.ctime` read from each file), the look of a wide TABLE in light and dark themes and in a narrow pane, a vault of real Dataview TABLE pages (their `GROUP BY` and `FLATTEN` forms and date formats), keyboard focus entering a Live table, a JSON `query` block and a Base over inline fields of real pages, and the creation time on a file system that does not keep one.

@@ -55,7 +55,7 @@ function Cell({ row, column, write, read }: { row: QueryRow; column: string; wri
   const text = shown(row, column);
   const fixed = read?.(row, column) ?? null;
   if (fixed !== null) return <td className="muted">{fixed}</td>;
-  if (PSEUDO.includes(column)) return <td className="muted">{text}</td>;
+  if (PSEUDO.includes(column) || row.inline?.includes(column)) return <td className="muted" title={row.inline?.includes(column) ? "An inline field of the page: edit it in the page" : undefined}>{text}</td>;
   if (!editing) return <td><button type="button" className="cell" title="Edit" onClick={() => setEditing(true)}>{text || <span className="muted">-</span>}</button></td>;
   const done = (raw: string, save: boolean) => {
     setEditing(false);

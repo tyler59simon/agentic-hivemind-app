@@ -14,7 +14,7 @@ const query = (src: string): DqlQuery => {
 };
 const run = (src: string, d: DqlData): DqlOutput => evaluate(query(src), d, NOW);
 const listValues = (out: DqlOutput) => (out.kind === "list" ? out.rows.map((r) => r.value ?? null) : []);
-const paths = (out: DqlOutput) => (out.kind === "list" ? out.rows.map((r) => r.page.path) : out.groups.flatMap((g) => g.tasks.map((t) => `${g.page.path}:${t.line}`)));
+const paths = (out: DqlOutput) => (out.kind === "task" ? out.groups.flatMap((g) => g.tasks.map((t) => `${g.page?.path}:${t.line}`)) : out.kind === "list" || out.kind === "table" ? out.rows.map((r) => r.page?.path ?? "") : []);
 
 const books = data(
   page("Books/Dune.md", { tags: ["scifi"], props: { status: "read", year: "1965" }, fields: [{ line: 6, item: false, key: "author", value: "Herbert" }, { line: 7, item: false, key: "Page Count", value: "412" }] }),
@@ -29,27 +29,25 @@ describe("parsing a query", () => {
     expect(q.kind).toBe("list");
     expect(q.show).toEqual({ t: "id", name: "author" });
     expect(q.from).toMatchObject({ t: "and" });
-    expect(q.where).toHaveLength(1);
-    expect(q.sort.map((s) => s.desc)).toEqual([true, false]);
-    expect(q.limit).toBe(5);
+    expect(q.steps.map((s) => s.k)).toEqual(["where", "sort", "limit"]);
+    const sort = q.steps[1];
+    expect(sort.k === "sort" && sort.keys.map((s) => s.desc)).toEqual([true, false]);
+    expect(q.steps[2]).toEqual({ k: "limit", n: 5 });
   });
 
   it("reads clauses written on one line", () => {
     const q = query('TASK FROM "a" WHERE !completed LIMIT 3');
-    expect([q.kind, q.where.length, q.limit]).toEqual(["task", 1, 3]);
+    expect([q.kind, q.steps.map((s) => s.k)]).toEqual(["task", ["where", "limit"]]);
   });
 
   it("refuses what it does not run, with a plain message", () => {
     const err = (src: string) => { const r = parseDql(src); return r.ok ? "ok" : r.error; };
-    expect(err("TABLE a FROM \"x\"")).toContain("TABLE is not supported yet");
     expect(err("CALENDAR file.day")).toContain("CALENDAR is not supported");
-    expect(err("LIST GROUP BY x")).toContain("GROUP BY is not supported yet");
-    expect(err("LIST FLATTEN x")).toContain("FLATTEN is not supported yet");
     expect(err("LIST FROM [[Page]]")).toContain("FROM [[page]] is not supported yet");
     expect(err("LIST WHERE nosuch(1)")).toBe("Unknown function nosuch");
     expect(err("LIST WHERE contains(1)")).toContain("contains takes 2 arguments");
     expect(err("")).toBe("The query is empty");
-    expect(err("SHOW x")).toContain("starts with LIST or TASK");
+    expect(err("SHOW x")).toContain("starts with LIST, TABLE or TASK");
     expect(err('LIST FROM "unclosed')).toContain("not closed");
     expect(err("LIST WHERE (1 = 1")).toContain('Expected ")"');
     expect(err("LIST LIMIT x")).toContain("whole number");
@@ -229,7 +227,7 @@ describe("TASK", () => {
   it("sorts tasks and keeps pages in order of first appearance", () => {
     const out = run("TASK WHERE !completed SORT due DESC", tasks);
     expect(keys(out)).toEqual(["B.md:1", "A.md:3", "A.md:2"]);
-    expect(out.kind === "task" && out.groups.map((g) => g.page.path)).toEqual(["B.md", "A.md"]);
+    expect(out.kind === "task" && out.groups.map((g) => g.page?.path)).toEqual(["B.md", "A.md"]);
     expect(out.kind === "task" && out.groups[1].tasks.map((t) => t.line)).toEqual([3, 2]);
   });
 

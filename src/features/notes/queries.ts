@@ -137,9 +137,12 @@ export interface QueryRow {
   notebook: string; path: string; title: string; hash: string; props: Record<string, string | string[]>;
   /** When the page was last indexed as changed, in milliseconds; a Base reads `file.mtime` from it. */
   mtimeMs?: number;
+  /** The keys of `props` that are inline fields of the page (`key:: value`, read by their Dataview name); front matter wins over
+   *  an inline field of the same name. They are read-only in a table: the page's text holds them, not its properties. */
+  inline?: string[];
 }
 
-interface RustRow { notebook: string; path: string; title: string; sha256: string; mtimeMs: number; props: Record<string, string | string[]> }
+interface RustRow { notebook: string; path: string; title: string; sha256: string; mtimeMs: number; props: Record<string, string | string[]>; inline?: string[] }
 
 const isLmId = (id: string) => id.startsWith("lm:");
 
@@ -149,7 +152,7 @@ export const forIndex = (spec: QuerySpec) => ({
   where: spec.where, sort: spec.sort, limit: spec.limit,
 });
 
-const folderRow = (r: RustRow): QueryRow => ({ notebook: r.notebook, path: r.path, title: r.title, hash: r.sha256, props: r.props, mtimeMs: r.mtimeMs });
+const folderRow = (r: RustRow): QueryRow => ({ notebook: r.notebook, path: r.path, title: r.title, hash: r.sha256, props: r.props, mtimeMs: r.mtimeMs, inline: r.inline });
 
 const NUMBER = /^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/;
 const number = (v: string) => (NUMBER.test(v) ? Number(v) : null);

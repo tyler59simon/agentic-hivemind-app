@@ -98,6 +98,19 @@ describe("a query block", () => {
     expect(calls.find((c) => c.cmd === "index_query")!.args).toEqual({ query: { from: { notebooks: [], folder: null, tag: null }, where: [], sort: [{ prop: "title", dir: "asc" }], limit: 500 } });
   });
 
+  it("shows an inline field of a page as a column, read-only, and keeps front matter editable", async () => {
+    indexed = [{ notebook: "nb-1", path: "A.md", title: "A", sha256: sha(files.get("A.md")!), mtimeMs: 1, props: { status: "todo", author: "Herbert", "page-count": "412" }, inline: ["author", "page-count"] } as (typeof indexed)[number]];
+    const source = JSON.stringify({ version: 1, view: "table", columns: ["status", "author", "page-count"], where: [{ prop: "author", op: "eq", value: "herbert" }] });
+    await render(<QueryBlock source={source} />);
+    const cells = [...document.querySelectorAll("tbody tr td")];
+    expect(cells.map((c) => c.textContent)).toEqual(["A", "todo", "Herbert", "412", "Main"]);
+    expect(cells[1].querySelector("button.cell")).not.toBeNull();
+    expect(cells[2].querySelector("button.cell")).toBeNull();
+    expect(cells[3].querySelector("button.cell")).toBeNull();
+    // The condition on the inline field went to the index, which reads it.
+    expect((calls.find((c) => c.cmd === "index_query")!.args.query as { where: unknown[] }).where).toEqual([{ prop: "author", op: "eq", value: "herbert" }]);
+  });
+
   it("says what is wrong with a block that is not a query, and shows the block", async () => {
     await render(<QueryBlock source={'{ "version": 1, "view": "cards" }'} />);
     expect(document.querySelector(".query-block")!.textContent).toContain("This query block is not valid: \"view\" is table or board");

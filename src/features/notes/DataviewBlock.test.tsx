@@ -116,9 +116,9 @@ describe("a LIST block", () => {
   });
 
   it("refuses what it does not run, shows the source and asks the index nothing", async () => {
-    await render(<DataviewBlock source={"TABLE author FROM \"Books\""} />);
-    expect(document.querySelector(".dataview")!.textContent).toContain("TABLE is not supported yet");
-    expect(document.querySelector(".dataview pre")!.textContent).toContain("TABLE author");
+    await render(<DataviewBlock source={"CALENDAR file.day"} />);
+    expect(document.querySelector(".dataview")!.textContent).toContain("CALENDAR is not supported");
+    expect(document.querySelector(".dataview pre")!.textContent).toContain("CALENDAR file.day");
     expect(calls.some((c) => c.cmd === "index_dql")).toBe(false);
   });
 

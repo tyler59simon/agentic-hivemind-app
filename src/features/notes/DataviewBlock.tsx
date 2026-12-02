@@ -1,5 +1,5 @@
-// A `dataview` fence of a page (OBS-2 stage A), drawn in Reading and in Live: the query's answer as a list of page links (with
-// the value of `LIST expression`) or as tasks grouped by page. The answer is read through react-query under the index's key, so
+// A `dataview` fence of a page (OBS-2 stages A and B), drawn in Reading and in Live: the query's answer as a list of page links (with
+// the value of `LIST expression`), a table, or tasks grouped by page (or by the key of a GROUP BY). The answer is read through react-query under the index's key, so
 // it is read again when the index changes (a page saved, edited elsewhere, or a task ticked here). A task's checkbox writes its
 // source line (`tickTask`, the same write as the Tasks view, against the hash the answer showed).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,7 +8,7 @@ import { classify } from "../../lib/errors";
 import { INDEX_KEY } from "../../lib/noteindex";
 import { toastWriteFailure } from "../../lib/stale";
 import { openPage } from "./actions";
-import { parseDql, runDql, show, type PageRef, type TaskOut } from "./dql";
+import { display, parseDql, runDql, type PageRef, type Resolve, type TaskOut, type Val } from "./dql";
 import { refreshLists } from "./pageWrite";
 import { tickTask } from "./useTaskItems";
 
@@ -51,6 +51,24 @@ export function InlineField({ text, sep }: { text: string; sep: string }) {
   return <span className="dv-field"><span className="dv-key">{at < 0 ? "" : text.slice(0, at)}</span><span className="dv-val">{plain(at < 0 ? text : text.slice(at + sep.length))}</span></span>;
 }
 
+/** A value in a table or list: a link opens its page when the answer knows it, a list is its items with commas, a date and a
+ *  duration read as Dataview shows them, and nothing is a dash. */
+export function Value({ v, resolve }: { v: Val; resolve: Resolve }) {
+  if (v === null) return <span className="muted">-</span>;
+  if (Array.isArray(v)) return <>{v.map((x, i) => <span key={i}>{i > 0 && ", "}<Value v={x} resolve={resolve} /></span>)}</>;
+  if (typeof v === "object" && v.t === "link") {
+    const page = resolve(v);
+    return page ? <PageLink page={{ ...page, title: display(v) }} /> : <span>{display(v)}</span>;
+  }
+  return <>{display(v)}</>;
+}
+
+/** The first column of a row: the page's link, or the key of a group. */
+function Head({ page, keyed, resolve }: { page: PageRef | null; keyed: Val | undefined; resolve: Resolve }) {
+  if (page) return <PageLink page={page} />;
+  return keyed === undefined ? null : <Value v={keyed} resolve={resolve} />;
+}
+
 /** A `dataview` block: its source, parsed and run. A query this app does not run says so and shows its source. */
 export function DataviewBlock({ source }: { source: string }) {
   const parsed = useMemo(() => parseDql(source), [source]);
@@ -64,21 +82,36 @@ export function DataviewBlock({ source }: { source: string }) {
       {result.error && <p className="error pad">{classify(result.error).message}</p>}
       {out?.kind === "list" && (out.rows.length ? (
         <ul className="dv-list">
-          {out.rows.map((r) => (
-            <li key={`${r.page.notebook}:${r.page.path}`}>
-              <PageLink page={r.page} />
-              {r.value !== undefined && show(r.value) !== "" && <span className="dv-val">: {show(r.value)}</span>}
+          {out.rows.map((r, i) => (
+            <li key={r.page ? `${r.page.notebook}:${r.page.path}` : i}>
+              {!out.withoutId && <Head page={r.page} keyed={r.key} resolve={out.resolve} />}
+              {r.value !== undefined && display(r.value) !== "" && <span className="dv-val">{out.withoutId ? "" : ": "}<Value v={r.value} resolve={out.resolve} /></span>}
             </li>
           ))}
         </ul>
       ) : <p className="muted pad">No page matches this query.</p>)}
-      {out?.kind === "task" && (out.groups.length ? out.groups.map((g) => (
-        <div key={`${g.page.notebook}:${g.page.path}`} className="task-group">
-          <h3><PageLink page={g.page} /></h3>
-          <ul className="task-list">{g.tasks.map((t) => <Task key={t.line} task={t} />)}</ul>
+      {out?.kind === "table" && (out.rows.length ? (
+        <div className="query-scroll">
+          <table className="query-table dv-table">
+            <thead><tr>{out.idHeader && <th>{out.idHeader}</th>}{out.headers.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
+            <tbody>
+              {out.rows.map((r, i) => (
+                <tr key={r.page ? `${r.page.notebook}:${r.page.path}:${i}` : i}>
+                  {out.idHeader && <td><Head page={r.page} keyed={r.key} resolve={out.resolve} /></td>}
+                  {r.cells.map((c, j) => <td key={j}><Value v={c} resolve={out.resolve} /></td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="muted pad">No page matches this query.</p>)}
+      {out?.kind === "task" && (out.groups.length ? out.groups.map((g, i) => (
+        <div key={g.page ? `${g.page.notebook}:${g.page.path}` : `group-${i}`} className="task-group">
+          <h3><Head page={g.page} keyed={g.key} resolve={out.resolve} /></h3>
+          <ul className="task-list">{g.tasks.map((t) => <Task key={`${t.page.path}:${t.line}`} task={t} />)}</ul>
         </div>
       )) : <p className="muted pad">No task matches this query.</p>)}
-      {out?.kind === "list" && out.limit !== null && <p className="muted small pad">Showing the first {out.limit}.</p>}
+      {(out?.kind === "list" || out?.kind === "table") && out.limit !== null && <p className="muted small pad">Showing the first {out.limit}.</p>}
       {out?.truncated && <p className="muted small pad">The source holds more pages or tasks than a block reads, so this answer may be short.</p>}
     </div>
   );
