@@ -146,6 +146,20 @@ export function remarkHighlights() {
   return (tree: MdNode) => walkHighlights(tree);
 }
 
+/** Whether a callout's body is only pictures (at least one) and the line breaks between them: what Live draws as a gallery. */
+function pictureOnly(body: MdNode[]): boolean {
+  let pictures = 0;
+  for (const node of body) {
+    if (node.type !== "paragraph") return false;
+    for (const k of node.children ?? []) {
+      if (k.type === "image") pictures++;
+      else if (k.type === "text" && !(k.value ?? "").trim()) continue;
+      else if (k.type !== "break") return false;
+    }
+  }
+  return pictures > 0;
+}
+
 /** A blockquote whose first line is `[!type] Title` becomes a callout box; a foldable one (`-` or `+`) a `<details>`. */
 function walkCallouts(node: MdNode) {
   for (const child of node.children ?? []) {
@@ -197,7 +211,7 @@ function walkCallouts(node: MdNode) {
     child.data = {
       hName: fold ? "details" : "div",
       hProperties: {
-        className: ["callout", `callout-${callout.type}`, ...(callout.label === "gallery" ? ["callout-gallery"] : [])],
+        className: ["callout", `callout-${callout.type}`, ...(callout.label === "gallery" && pictureOnly(body) ? ["callout-gallery"] : [])],
         "data-callout": callout.type, ...(fold === "+" ? { open: true } : {}),
       },
     };

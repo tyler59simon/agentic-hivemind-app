@@ -61,7 +61,9 @@ describe("fences", () => {
   it("parses a note", () => {
     expect(parseFence("note", ["ref: sandbox:ab12cd34"])).toEqual({ kind: "note", ref: "sandbox:ab12cd34", title: "" });
     expect(parseFence("note", ["ref: Plan", "title: The plan", "future: kept"])).toEqual({ kind: "note", ref: "Plan", title: "The plan" });
-    expect(parseFence("note", [])).toMatchObject({ kind: "error", fence: "note", message: expect.stringContaining("ref") });
+    expect(parseFence("note", [])).toBeNull();
+    expect(parseFence("note", ["just some words", "title: x"])).toBeNull();
+    expect(parseFence("note", ["ref:"])).toBeNull();
     expect(parseFence("note", ["ref: --help"])).toMatchObject({ kind: "error" });
   });
 
@@ -70,7 +72,8 @@ describe("fences", () => {
     expect(parseFence("code", ["file: src/app.ts", "lines: 10-40", `sha256: ${sha}`, "title: Entry"]))
       .toEqual({ kind: "code", file: "src/app.ts", from: 10, to: 40, sha256: sha, title: "Entry" });
     expect(parseFence("code", ["file: a.ts", "lines: 7"])).toMatchObject({ from: 7, to: 7, sha256: "" });
-    expect(parseFence("code", ["lines: 1-2"])).toMatchObject({ kind: "error", message: expect.stringContaining("file") });
+    expect(parseFence("code", ["lines: 1-2"])).toBeNull();
+    expect(parseFence("code", ["print(1)"])).toBeNull();
     expect(parseFence("code", ["file: a.ts"])).toMatchObject({ kind: "error", message: expect.stringContaining("lines") });
     expect(parseFence("code", ["file: a.ts", "lines: 9-3"])).toMatchObject({ kind: "error" });
     expect(parseFence("code", ["file: a.ts", "lines: 0-3"])).toMatchObject({ kind: "error" });
@@ -81,6 +84,7 @@ describe("fences", () => {
 
   it("parses a diagram", () => {
     expect(parseFence("diagram", ["system: my-app", "view: diagrams/context.svg"])).toEqual({ kind: "diagram", system: "my-app", view: "diagrams/context.svg", title: "" });
+    expect(parseFence("diagram", ["view: a.png"])).toBeNull();
     expect(parseFence("diagram", ["system: my-app"])).toMatchObject({ kind: "error" });
     expect(parseFence("diagram", ["system: My App", "view: a.svg"])).toMatchObject({ kind: "error" });
     expect(parseFence("diagram", ["system: a", "view: ../secret"])).toMatchObject({ kind: "error" });

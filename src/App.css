@@ -2365,7 +2365,7 @@ button.owner-chip { cursor: pointer; }
 .cm-rich-mdembed { position: relative; }
 .md-embed-bar { position: absolute; top: .3rem; right: .5rem; z-index: 1; display: flex; gap: .7rem; font-size: .8rem; opacity: 0; transition: opacity .12s; }
 .cm-rich-mdembed:hover .md-embed-bar, .cm-rich-mdembed:focus-within .md-embed-bar { opacity: 1; }
-.cm-rich-mdembed .hm-drawing-block, .markdown .md-embed.hm-drawing-block { cursor: pointer; }
+.hm-range-static { margin: 0; padding: .4rem .6rem; overflow-x: auto; font-size: .85rem; background: var(--bg-alt); border-radius: .3rem; }
 .markdown .md-embed { margin: .6rem 0; }
 .markdown .callout-gallery > p:not(.callout-title) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
 .markdown .callout-gallery img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: .3rem; cursor: zoom-in; }

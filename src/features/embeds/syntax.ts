@@ -106,22 +106,26 @@ const LINES = /^(\d{1,8})(?:\s*-\s*(\d{1,8}))?$/;
 /** A diagram's path in its system's manifest: relative, with no `..`. */
 const manifestPath = (v: string) => v.length > 0 && v.length <= 300 && !v.includes("\\") && !v.startsWith("/") && !/^[A-Za-z]:/.test(v) && v.split("/").every((p) => p && p !== "." && p !== "..");
 
-/** What a fence of `kind` with this body shows. A key that is missing or unreadable gives an `error`. */
-export function parseFence(kind: FenceKind, body: readonly string[]): FenceSpec {
+/** The key whose line makes a fence of each kind an embed. Without it the fence is an ordinary code block: people write
+ *  ```code and ```note fences for plain text. */
+const REQUIRED: Record<FenceKind, string> = { note: "ref", code: "file", diagram: "system" };
+
+/** What a fence of `kind` with this body shows: null when it has no line for the kind's required key (it is an ordinary
+ *  code block), an `error` when a key is there but unreadable or another required key is missing. */
+export function parseFence(kind: FenceKind, body: readonly string[]): FenceSpec | null {
+  if (!parseKeys(body).some(([k, v]) => k === REQUIRED[kind] && v.trim() !== "")) return null;
   const keys = new Map<string, string>();
   for (const [k, v] of parseKeys(body)) if (!keys.has(k)) keys.set(k, v);
   const title = keys.get("title") ?? "";
   const error = (message: string): FenceSpec => ({ kind: "error", fence: kind, message });
   if (kind === "note") {
     const ref = (keys.get("ref") ?? "").trim();
-    if (!ref) return error("A note block needs a line `ref: <note title or domain:id>`.");
     // A ref goes to the memory command as an argument, so one that starts with `-` would be read as an option.
     if (ref.startsWith("-")) return error("This note reference is not valid.");
     return { kind, ref, title };
   }
   if (kind === "code") {
     const file = (keys.get("file") ?? "").trim();
-    if (!file) return error("A code block needs a line `file: <path>`.");
     if (/[\\:*?"<>|\u0000-\u001f]/.test(file) || file.startsWith("/")) return error(`${file} is not a path inside the notebook.`);
     const m = LINES.exec((keys.get("lines") ?? "").trim());
     if (!m) return error("A code block needs a line `lines: 10-40` (or one line number).");

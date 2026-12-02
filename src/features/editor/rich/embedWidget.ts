@@ -89,9 +89,9 @@ export class MdEmbedWidget extends WidgetType {
     } else if (spec.kind === "drawing") {
       const scene = resolveFile(spec.file, resolverOf(ctx));
       if (!scene) { ctx.fail(`No file is named ${spec.file}.`); return; }
-      const preview = previewOf(scene, files);
+      const preview = previewOf(ctx.notebook?.id, scene, files);
       openDrawingDialog(view, ctx, { scene, preview: preview ?? scene.replace(/\.excalidraw$/i, ".png") }, (next, replaces) => {
-        rememberDrawing(next.scene, next.preview);
+        rememberDrawing(ctx.notebook?.id, next.scene, next.preview);
         if (replaces !== null && next.scene !== replaces) this.write(view, dom, [`![[${wikiName(next.scene, files)}]]`]);
         else view.dispatch({ effects: richRefresh.of(null) });
         return true;
@@ -127,6 +127,7 @@ export class MdEmbedWidget extends WidgetType {
     box.append(body, bar);
     const stop = drawMarkdownEmbed(body, spec, resolverOf(this.ctx), {
       editable,
+      editOnClick: true,
       edit: () => this.edit(view, box),
       update: (current) => {
         if (fence === "code") this.write(view, box, fenceLines("code", setKeys(this.body, { sha256: current.sha256 })));

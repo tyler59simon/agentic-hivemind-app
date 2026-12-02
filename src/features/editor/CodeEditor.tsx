@@ -226,7 +226,7 @@ const readOnlyExt = (on: boolean): Extension => (on ? [EditorState.readOnly.of(t
 const richOn = (p: CodeEditorProps) => !!p.rich && p.live && p.language === "markdown" && p.doc.length <= RICH_LIMIT;
 
 /** The page's rich context, read from the latest props at the time of each call. */
-function latestRich(latest: MutableRefObject<CodeEditorProps>): RichContext {
+export function latestRich(latest: MutableRefObject<CodeEditorProps>): RichContext {
   const rich = () => latest.current.rich;
   return {
     pictureUrl: (src, wiki) => rich()?.pictureUrl(src, wiki) ?? null,
@@ -237,6 +237,12 @@ function latestRich(latest: MutableRefObject<CodeEditorProps>): RichContext {
     openHref: (href, split) => rich()?.openHref(href, split),
     get attach() { return rich()?.attach; },
     get attachDropped() { return rich()?.attachDropped; },
+    get attachPath() { return rich()?.attachPath; },
+    get attachNear() { return rich()?.attachNear; },
+    get attachDroppedPath() { return rich()?.attachDroppedPath; },
+    // The files of the page's notebook, read each time: the tree arrives after the editor is made (MD-1 stage C).
+    get notebook() { return rich()?.notebook; },
+    get folder() { return rich()?.folder; },
     fail: (message) => rich()?.fail(message),
   };
 }

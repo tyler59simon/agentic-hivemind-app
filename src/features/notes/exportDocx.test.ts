@@ -57,13 +57,15 @@ describe("the mdast to Word mapping", () => {
       "```note\nref: sandbox:ab12cd34\ntitle: The plan\n```",
       "```code\nfile: src/app.ts\nlines: 10-40\n```",
       "```diagram\nsystem: my-app\nview: d/context.png\n```",
-      "```note\n```",
+      "```code\nfile: a.ts\nlines: x\n```", "```code\nonly text\n```",
     ].join("\n\n");
     const { doc, report } = await make(text);
     for (const line of ["[PDF page: x.pdf, page 3]", "[Drawing: Drawing 1.excalidraw]", "[Memory note: The plan]", "[Code range: src/app.ts, lines 10-40]", "[Architecture diagram: my-app, d/context.png]"]) {
       expect(doc).toContain(line);
     }
-    expect(doc).toContain("[note block: A note block needs a line");
+    expect(doc).toContain("[code block: A code block needs a line");
+    // A code fence with no key line is ordinary code, not a placeholder.
+    expect(doc).toContain("only text");
     expect(report).toContain("Embeds (6: PDF pages, drawings, note cards, code ranges, diagrams) are written as a placeholder line");
   });
 

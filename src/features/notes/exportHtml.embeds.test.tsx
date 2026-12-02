@@ -50,4 +50,16 @@ describe("HTML export of the embeds", () => {
     expect(page.querySelector(".hm-range-code")!.textContent).toContain("two");
     expect(report).toEqual([]);
   });
+
+  it("keeps the pictures of a gallery, which Reading draws as buttons", async () => {
+    const paper = document.createElement("div");
+    paper.className = "print-root";
+    document.body.append(paper);
+    root = createRoot(paper);
+    const pictures = { base: "http://hmfile.localhost/g/", folder: "", notebook: "nb", files: ["a.png", "b.png"] };
+    await act(async () => { root!.render(<PageView text={"> [!gallery]\n> ![[a.png]]\n> ![[b.png]]"} tabId="p" onLink={() => {}} pictures={pictures} eager />); });
+    const { bytes } = await buildHtml(paper, { title: "T", base: pictures.base }, { image: async () => new Uint8Array([137, 80, 78, 71]), font: async () => null });
+    const page = new DOMParser().parseFromString(new TextDecoder().decode(bytes), "text/html");
+    expect(page.querySelectorAll(".callout-gallery img")).toHaveLength(2);
+  });
 });

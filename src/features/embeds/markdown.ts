@@ -30,7 +30,8 @@ export interface Resolver {
 /** Drawings made in this session: the notebook's file list does not show them until its tree is read again, so a drawing
  *  just made would not be found by name. Keyed by the scene's path from the notebook's root, in lower case. */
 const made = new Map<string, { scene: string; preview: string }>();
-export const rememberDrawing = (scene: string, preview: string) => { made.set(scene.toLowerCase(), { scene, preview }); };
+const madeKey = (notebook: string | undefined, path: string) => `${notebook ?? ""}\n${path.toLowerCase()}`;
+export const rememberDrawing = (notebook: string | undefined, scene: string, preview: string) => { made.set(madeKey(notebook, scene), { scene, preview }); };
 
 const low = (s: string) => s.toLowerCase();
 
@@ -40,13 +41,17 @@ export function resolveFile(name: string, res: Pick<Resolver, "notebook" | "fold
   const found = findFile(name, files, res.folder);
   if (found) return found;
   const want = low(name.replace(/\\/g, "/").replace(/^\/+/, ""));
-  for (const [path, drawing] of made) if (path === want || path.endsWith(`/${want}`)) return drawing.scene;
+  const prefix = madeKey(res.notebook?.id, "");
+  for (const [key, drawing] of made) {
+    const path = key.slice(prefix.length);
+    if (key.startsWith(prefix) && (path === want || path.endsWith(`/${want}`))) return drawing.scene;
+  }
   return null;
 }
 
 /** The PNG that stands for the drawing `scene`: the one made this session, else the picture beside it that has its name. */
-export function previewOf(scene: string, files: readonly string[]): string | null {
-  const own = made.get(low(scene));
+export function previewOf(notebook: string | undefined, scene: string, files: readonly string[]): string | null {
+  const own = made.get(madeKey(notebook, scene));
   if (own) return own.preview;
   const found = files.filter((f) => isOwnPreview(scene, f));
   const exact = scene.replace(/\.excalidraw$/i, ".png");
@@ -85,7 +90,7 @@ export function drawMarkdownEmbed(box: HTMLElement, spec: MdSpec, res: Resolver,
     case "drawing": {
       const scene = resolveFile(spec.file, res);
       if (!scene) return failed(box, kindOf("excalidraw"), `No file is named ${spec.file}.`);
-      const preview = previewOf(scene, res.notebook?.files ?? []) ?? scene.replace(/\.excalidraw$/i, ".png");
+      const preview = previewOf(res.notebook?.id, scene, res.notebook?.files ?? []) ?? scene.replace(/\.excalidraw$/i, ".png");
       return drawDrawing(box, { scene, preview, title: "" }, full);
     }
     case "gallery": {
@@ -99,8 +104,9 @@ export function drawMarkdownEmbed(box: HTMLElement, spec: MdSpec, res: Resolver,
 
 /** The `ReadFiles` of a page that has only the pieces Reading has: the picture grant's prefix, the notebook's files and
  *  how to read one. */
-export function readFilesOf(base: string | undefined, files: string[], read: ReadFiles["read"]): ReadFiles {
+export function readFilesOf(base: string | undefined, files: string[], read: ReadFiles["read"], id?: string): ReadFiles {
   return {
+    id,
     files,
     url: (path) => (base ? base + path.split("/").map(encodeURIComponent).join("/") : null),
     read,

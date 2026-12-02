@@ -91,6 +91,10 @@ export function useRichPage(page: RichPage): RichContext {
         checked();
         return attachBytes(ref.notebook, ref.path, name, bytes);
       },
+      attachNear: loose ? undefined : async (near, bytes, name) => {
+        checked();
+        return attachBytes(ref.notebook, near, name, bytes);
+      },
       attachDroppedPath: loose ? undefined : async (token, index) => {
         checked();
         return attachDropped(token, index, ref.notebook, ref.path);
@@ -98,6 +102,7 @@ export function useRichPage(page: RichPage): RichContext {
       folder,
       // The page's own notebook, for the embeds of a rich page (NS-3D).
       notebook: loose ? undefined : {
+        id: ref.notebook,
         files,
         url: (path) => (base && isNotebookPath(path) ? pictureUrl(path.split("/").map(encodeURIComponent).join("/"), base, "") : null),
         read: (path) => readFile(ref.notebook, path),

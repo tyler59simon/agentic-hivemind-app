@@ -13,6 +13,7 @@ import { useWorkspace } from "../../workspace/store";
 import { code, darkTheme, lightTheme } from "../review/CodeDiff";
 import { loadLanguage } from "../review/language";
 import { rangeLabel, rangeState, type Captured, type RangeState } from "./codeRange";
+import { highlightCode } from "../editor/highlight";
 import { drawPage, type PdfRect } from "./pdf";
 
 export type EmbedKind = "noteCard" | "diagram" | "codeRange" | "pdfPage" | "gallery" | "excalidraw";
@@ -23,6 +24,8 @@ export const EMBED_LABELS: Record<EmbedKind, string> = {
 
 /** The files of the page's notebook an embed reads. */
 export interface ReadFiles {
+  /** The notebook's id: drawings made in this session are remembered per notebook. */
+  id?: string;
   files: string[];
   /** The `hmfile` URL of a file under the page's grant, or null before the grant is known. */
   url(path: string): string | null;
@@ -38,6 +41,8 @@ export interface EmbedEnv {
   pictureUrl?(src: string): string | null;
   /** A drawing asks to be edited. */
   edit?(): void;
+  /** A click on a drawing's picture edits it (Live); without it only the button does. */
+  editOnClick?: boolean;
   /** A code range asks to store the lines the file has now. */
   update?(current: Captured): void;
   /** A copy drawn to print or export: everything draws at once, and nothing that is only a control is added. */
@@ -61,6 +66,7 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text
 }
 
 const baseName = (path: string) => path.split("/").pop() ?? path;
+const extOf = (path: string) => /\.([A-Za-z0-9]+)$/.exec(path)?.[1].toLowerCase() ?? "";
 
 /** A box that says what could not be drawn, naming it. */
 export function placeholder(box: HTMLElement, kind: EmbedKind, text: string, extra?: string) {
@@ -182,8 +188,31 @@ export const drawCodeRange: Draw<CodeRangeAttrs> = (box, a, env) => {
   const language = new Compartment();
   let view: EditorView | null = null;
   let gone = false;
+  // The range is drawn when the file has been read and the language (if any) has coloured it; each wait holds the marker.
   const done = pending(box);
+  let holds = 1;
+  const release = () => { if (--holds === 0) done(); };
+  const hold = () => { holds++; return release; };
+  /** A copy for export or print: every line as plain, coloured text. A CodeMirror view draws only the lines on screen. */
+  const showStatic = (text: string) => {
+    const pre = el("pre", "hm-range-static");
+    const codeEl = el("code", "", text);
+    pre.append(codeEl);
+    host.replaceChildren(pre);
+    const free = hold();
+    highlightCode(extOf(a.file), text).then((parts) => {
+      if (gone || !parts) return;
+      codeEl.replaceChildren(...parts.map((p) => {
+        if (!p.style) return document.createTextNode(p.text);
+        const span = el("span", "", p.text);
+        span.style.color = p.style.color;
+        if (p.style.fontWeight) span.style.fontWeight = p.style.fontWeight;
+        return span;
+      }));
+    }).catch(() => undefined).finally(free);
+  };
   const show = (text: string) => {
+    if (env.eager) { showStatic(text); return; }
     view?.destroy();
     view = new EditorView({
       parent: host,
@@ -195,7 +224,8 @@ export const drawCodeRange: Draw<CodeRangeAttrs> = (box, a, env) => {
         ],
       }),
     });
-    loadLanguage(a.file).then((support) => { if (!gone && support) view?.dispatch({ effects: language.reconfigure(support) }); }).catch(() => undefined).finally(done);
+    const free = hold();
+    loadLanguage(a.file).then((support) => { if (!gone && support) view?.dispatch({ effects: language.reconfigure(support) }); }).catch(() => undefined).finally(free);
   };
   show(a.text);
   const restyle = () => view?.dispatch({ effects: theme.reconfigure(themeNow()) });
@@ -204,6 +234,9 @@ export const drawCodeRange: Draw<CodeRangeAttrs> = (box, a, env) => {
 
   const apply = (state: RangeState) => {
     if (gone) return;
+    try { applyState(state); } finally { release(); }
+  };
+  const applyState = (state: RangeState) => {
     const stored = a.text ? ", so these are the lines stored in the page" : "";
     if (state.kind === "missing") {
       note.textContent = `${a.file} was not found${stored}.`;
@@ -248,7 +281,9 @@ export const drawPdfPage: Draw<PdfAttrs> = (box, { file, page, title, rect }, en
     done = pending(box);
     status.textContent = "Drawing the page…";
     const current = () => !gone;
-    const width = box.clientWidth - 2 || 700;
+    // A box that is not laid out (the hidden export container) measures 0: the fallback width.
+    const measured = box.clientWidth - 2;
+    const width = measured > 0 ? measured : 700;
     void (rect ? drawPage(url, page, canvas, width, current, rect) : drawPage(url, page, canvas, width, current)).then((r) => {
       if (gone) return;
       status.textContent = r.ok ? "" : r.reason;
@@ -391,6 +426,10 @@ export const drawDrawing: Draw<DrawingAttrs> = (box, { preview, scene, title }, 
     img.alt = title || "Drawing";
     img.draggable = false;
     img.addEventListener("error", () => img.replaceWith(el("div", "rich-missing", `Drawing preview not found: ${preview}`)));
+    if (env.editable && env.editOnClick && env.edit) {
+      img.style.cursor = "pointer";
+      img.addEventListener("click", (e) => { e.preventDefault(); env.edit?.(); });
+    }
     box.append(img);
   }
   caption(box, title);

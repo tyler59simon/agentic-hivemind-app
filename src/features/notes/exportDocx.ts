@@ -316,10 +316,11 @@ export async function buildDocx(input: DocxInput, deps: DocxDeps): Promise<{ byt
       case "table": return [table(n), new d.Paragraph({})];
       case "code": {
         const lang = n.lang?.toLowerCase();
-        const embed = fenceKind(n.lang ?? "");
+        const kind = fenceKind(n.lang ?? "");
+        const embed = kind ? parseFence(kind, n.value.split("\n")) : null;
         if (embed) {
           counts.embeds++;
-          return [para([text(placeholderOf(parseFence(embed, n.value.split("\n"))), { italics: true })], f)];
+          return [para([text(placeholderOf(embed), { italics: true })], f)];
         }
         const pic = snapshots.get(n);
         if (pic) return [para([new d.ImageRun({ type: pic.type, data: pic.data, transformation: fit(pic), altText: { name: "diagram", description: "Diagram", title: "Diagram" } })], f)];

@@ -46,7 +46,8 @@ function strip(root: Element): number {
   // A button or form that holds text is content (a query table's titles and property values are buttons): it stays as a
   // span or its children. One with no text is only a control.
   root.querySelectorAll("button").forEach((button) => {
-    if (!button.textContent?.trim()) { button.remove(); return; }
+    // A button around a picture (a gallery's) is content too.
+    if (!button.textContent?.trim() && !button.querySelector("img")) { button.remove(); return; }
     const span = button.ownerDocument.createElement("span");
     if (button.className) span.className = button.className;
     span.append(...button.childNodes);

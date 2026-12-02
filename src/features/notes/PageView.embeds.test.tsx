@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const readNote = vi.hoisted(() => vi.fn());
 const systemDiagram = vi.hoisted(() => vi.fn());
 const drawPage = vi.hoisted(() => vi.fn());
+const reads = vi.hoisted(() => ({ text: "one\ntwo\nthree\nfour\n", gate: null as null | Promise<void> }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("../../lib/lm", () => ({ read: (...a: unknown[]) => readNote(...a) }));
@@ -18,7 +19,8 @@ vi.mock("../../lib/notebooks", async (original) => ({
   ...(await original<typeof import("../../lib/notebooks")>()),
   readFile: vi.fn(async (_nb: string, path: string) => {
     if (path !== "src/app.ts") throw new Error("no file");
-    return { binary: false, text: "one\ntwo\nthree\nfour\n", sha256: "s", size: 18, mtimeMs: 0, format: { lineEnding: "lf", bom: false } };
+    if (reads.gate) await reads.gate;
+    return { binary: false, text: reads.text, sha256: "s", size: 18, mtimeMs: 0, format: { lineEnding: "lf", bom: false } };
   }),
 }));
 
@@ -39,14 +41,16 @@ beforeEach(() => {
   readNote.mockReset().mockResolvedValue({ title: "Plan note", type: "decision", status: "active", body: "The decision." });
   systemDiagram.mockReset().mockResolvedValue("data:image/png;base64,AAAA");
   drawPage.mockReset().mockResolvedValue({ ok: true, pages: 9 });
+  reads.text = "one\ntwo\nthree\nfour\n";
+  reads.gate = null;
 });
 afterEach(async () => { await act(async () => root?.unmount()); root = null; document.body.innerHTML = ""; });
 
-async function show(text: string, eager = false) {
+async function show(text: string, eager = false, embed?: (t: string) => Promise<{ title: string; text: string; path: string } | null>) {
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
-  await act(async () => { root!.render(<PageView text={text} tabId="t" onLink={() => {}} pictures={pictures} eager={eager} />); });
+  await act(async () => { root!.render(<PageView text={text} tabId="t" onLink={() => {}} pictures={pictures} embed={embed} eager={eager} />); });
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   return el;
 }
@@ -105,5 +109,66 @@ describe("embeds in Reading", () => {
     const el = await show("![[missing.pdf]]\n\n```python\nprint(1)\n```");
     expect(el.querySelector(".hm-embed-missing")!.textContent).toContain("No file is named missing.pdf.");
     expect(el.querySelector("pre code")!.textContent).toContain("print(1)");
+  });
+});
+
+describe("review fixes in Reading", () => {
+  it("C2: a code or note fence with no key line is an ordinary code block", async () => {
+    const el = await show("```code\nsome text\n```\n\n```note\nwords\n```");
+    expect(el.querySelector(".md-embed")).toBeNull();
+    expect([...el.querySelectorAll("pre code")].map((c) => c.textContent)).toEqual(["some text\n", "words\n"]);
+  });
+
+  it("R1: a code range drawn for export holds every line as static text, not a CodeMirror view", async () => {
+    reads.text = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+    const el = await show("```code\nfile: src/app.ts\nlines: 1-200\n```", true);
+    expect(el.querySelector(".cm-editor")).toBeNull();
+    const lines = el.querySelector(".hm-range-static")!.textContent!.split("\n");
+    expect(lines).toHaveLength(200);
+    expect(lines[199]).toBe("line 200");
+  });
+
+  it("R8: a code range is still drawing until the file has been read", async () => {
+    let open: () => void = () => {};
+    reads.gate = new Promise<void>((r) => { open = r; });
+    const el = await show("```code\nfile: src/app.ts\nlines: 1-2\n```", true);
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(el.querySelector("[data-embed-state='drawing']")).not.toBeNull();
+    await act(async () => { open(); await new Promise((r) => setTimeout(r, 50)); });
+    expect(el.querySelector("[data-embed-state='drawing']")).toBeNull();
+    expect(el.querySelector(".hm-range-static")!.textContent).toBe("one\ntwo");
+  });
+
+  it("R9: a PDF page in a box that has no width is drawn at the fallback width", async () => {
+    await show("![[x.pdf]]", true);
+    expect(drawPage.mock.calls[0][3]).toBe(700);
+  });
+
+  it("R7: an embed inside an embedded page finds the notebook's files", async () => {
+    const el = await show("![[Other]]", false, async () => ({ title: "Other", text: "![[x.pdf#page=4]]", path: "Other.md" }));
+    expect(el.querySelector(".hm-pdf")).not.toBeNull();
+    expect(drawPage.mock.calls[0][1]).toBe(4);
+  });
+
+  it("R11: a gallery callout with prose in it stays an ordinary callout", async () => {
+    const el = await show("> [!gallery]\n> ![[a.png]]\n> some words about them\n\n> [!gallery]\n> ![[a.png]]");
+    const callouts = el.querySelectorAll(".callout");
+    expect(callouts[0].classList.contains("callout-gallery")).toBe(false);
+    expect(callouts[1].classList.contains("callout-gallery")).toBe(true);
+  });
+
+  it("R12: gallery pictures are labelled buttons the keyboard can reach, and a button opens the lightbox", async () => {
+    const el = await show("> [!gallery]\n> ![cat](a.png)\n> ![[b.png]]");
+    const buttons = el.querySelectorAll<HTMLButtonElement>(".callout-gallery button");
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].getAttribute("aria-label")).toBe("Enlarge cat");
+    await act(async () => { buttons[1].click(); });
+    expect(document.querySelector(".hm-lightbox")!.textContent).toContain("2 of 2");
+    document.querySelector<HTMLButtonElement>(".hm-lightbox-close")!.click();
+  });
+
+  it("R17: a drawing in Reading has no pointer cursor and no click action", async () => {
+    const el = await show("![[Drawing 1.excalidraw]]");
+    expect(el.querySelector<HTMLImageElement>(".hm-drawing-block img")!.style.cursor).toBe("");
   });
 });

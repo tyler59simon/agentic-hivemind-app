@@ -13,6 +13,8 @@ export interface EmbedPage { title: string; text: string; path: string }
 /** The files of the page's own notebook, for the embeds of a rich page (NS-3D). Every path is from the notebook's root.
  *  Absent for a page that is not in a folder notebook (a loose file). */
 export interface NotebookFiles {
+  /** The notebook's id. */
+  id?: string;
   /** Every file of the notebook, from its tree. */
   files: string[];
   /** The `hmfile` URL of a file under the page's grant (pictures and PDFs), or null before the grant is known. */
@@ -46,6 +48,9 @@ export interface RichContext {
   attachDropped?: (token: string, index: number, name: string) => Promise<string>;
   /** Like `attach`, but resolves to the saved file's path from the notebook's root: a rich page's cover (NS-3C). */
   attachPath?: (bytes: Uint8Array, name: string) => Promise<string>;
+  /** Like `attachPath`, but the folder is the one `near` (a file of the notebook, from its root) would get: a drawing's
+   *  preview is saved beside its scene, whichever page edits it. */
+  attachNear?: (near: string, bytes: Uint8Array, name: string) => Promise<string>;
   /** Like `attachDropped`, resolving to the path from the notebook's root. */
   attachDroppedPath?: (token: string, index: number, name: string) => Promise<string>;
   /** The page's notebook's files, for embeds (NS-3D). */

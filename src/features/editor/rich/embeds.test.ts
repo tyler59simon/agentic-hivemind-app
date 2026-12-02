@@ -6,7 +6,11 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const picks = vi.hoisted(() => ({ next: {} as Record<string, unknown>, drawing: null as null | { scene: string; preview: string } }));
+const picks = vi.hoisted(() => ({
+  next: {} as Record<string, unknown>, drawing: null as null | { scene: string; preview: string },
+  seen: null as null | { ctx: { attachPath?: (b: Uint8Array, n: string) => Promise<string> }; stillUsed: (p: string) => boolean; markdown?: boolean },
+  dialogProps: [] as Record<string, unknown>[],
+}));
 const readNote = vi.hoisted(() => vi.fn());
 const systemDiagram = vi.hoisted(() => vi.fn());
 const drawPage = vi.hoisted(() => vi.fn());
@@ -20,14 +24,14 @@ vi.mock("../../review/language", () => ({ loadLanguage: vi.fn(async () => null) 
 // A dialog hands back the pick of the test at once.
 vi.mock("../../embeds/EmbedDialogs", async () => {
   const { useEffect } = await import("react");
-  const dialog = () => ({ onPick }: { onPick: (a: Record<string, unknown>) => void }) => { useEffect(() => { onPick(picks.next); }, []); return null; };
+  const dialog = () => (props: { onPick: (a: Record<string, unknown>) => void }) => { useEffect(() => { picks.dialogProps.push(props); props.onPick(picks.next); }, []); return null; };
   return { NoteCardDialog: dialog(), DiagramDialog: dialog(), CodeRangeDialog: dialog(), PdfDialog: dialog(), GalleryDialog: dialog() };
 });
 vi.mock("../../embeds/DrawingDialog", async () => {
   const { useEffect } = await import("react");
   return {
-    DrawingDialog: ({ existing, apply, onClose }: { existing: { scene: string } | null; apply: (n: { scene: string; preview: string }, r: string | null) => boolean; onClose: () => void }) => {
-      useEffect(() => { if (picks.drawing) apply(picks.drawing, existing?.scene ?? null); onClose(); }, []);
+    DrawingDialog: ({ ctx, stillUsed, existing, apply, onClose }: { ctx: never; stillUsed: (p: string) => boolean; existing: { scene: string } | null; apply: (n: { scene: string; preview: string }, r: string | null) => boolean; onClose: () => void }) => {
+      useEffect(() => { picks.seen = { ctx, stillUsed }; if (picks.drawing) apply(picks.drawing, existing?.scene ?? null); onClose(); }, []);
       return null;
     },
   };
@@ -37,6 +41,9 @@ import { hashLines } from "../../embeds/codeRange";
 import type { RichContext } from "./context";
 import { richEditing, richLanguage, richPreview } from "./index";
 import { SLASH_ITEMS } from "./slash";
+import { latestRich } from "../CodeEditor";
+import { richRefresh } from "./context";
+import { rememberDrawing, resolveFile } from "../../embeds/markdown";
 
 Range.prototype.getClientRects = function () { return [] as unknown as DOMRectList; };
 Range.prototype.getBoundingClientRect = function () { return new DOMRect(); };
@@ -49,7 +56,9 @@ function ctx(): RichContext {
   return {
     pictureUrl: (src) => url(src), readEmbed: async () => null, renderEmbed: () => () => {}, openPage: vi.fn(), openHref: vi.fn(), fail: vi.fn(),
     folder: "",
+    attachNear: vi.fn(async (_near: string, _b: Uint8Array, name: string) => `beside/${name}`),
     notebook: {
+      id: "nb1",
       files, url, create: vi.fn(), save: vi.fn(), trash: vi.fn(),
       read: vi.fn(async (path: string) => {
         if (path !== "src/app.ts") throw new Error("no file");
@@ -69,7 +78,7 @@ beforeEach(() => {
 });
 afterEach(() => { views.forEach((v) => v.destroy()); views = []; document.body.innerHTML = ""; });
 
-function editor(doc: string, cursor = 0, c = ctx()) {
+function editor(doc: string, cursor = 0, c: RichContext = ctx()) {
   if (cursor < 0) cursor = doc.length;
   const parent = document.createElement("div");
   document.body.append(parent);
@@ -128,12 +137,12 @@ describe("embeds in Live", () => {
     expect(drawPage.mock.calls[0]).toHaveLength(5);
   });
 
-  it("shows a short error in the block for a missing key, a missing file and a bad page, and does not crash", async () => {
-    const { view } = editor("```note\n```\n\n```code\nfile: src/app.ts\n```\n\n![[nowhere.pdf]]\n\nEnd", -1);
+  it("shows a short error in the block for a bad key, a missing file and a bad page, and does not crash", async () => {
+    const { view } = editor("```code\nfile: src/app.ts\n```\n\n![[nowhere.pdf]]\n\nEnd", -1);
     await settle();
     const text = [...view.dom.querySelectorAll(".cm-rich-mdembed .rich-missing")].map((e) => e.textContent);
     expect(text).toEqual([
-      expect.stringContaining("ref"), expect.stringContaining("lines"), "No file is named nowhere.pdf.",
+      expect.stringContaining("lines"), "No file is named nowhere.pdf.",
     ]);
     const bad = editor("![[x.pdf#page=zero]]\n\nEnd", -1).view;
     await settle();
@@ -226,7 +235,7 @@ describe("slash menu entries", () => {
   const run = async (label: string, doc = "") => {
     const { view } = editor(doc, doc.length);
     SLASH_ITEMS.find((i) => i.label === label)!.open!(view);
-    await settle(60);
+    await settle(200);
     return view.state.doc.toString();
   };
 
@@ -251,5 +260,83 @@ describe("slash menu entries", () => {
   it("inserts a new drawing as an embed of its scene file", async () => {
     picks.drawing = { scene: "Attachments/Drawing 20261202-101500.excalidraw", preview: "Attachments/Drawing 20261202-101500.png" };
     expect(await run("Drawing")).toBe("![[Drawing 20261202-101500.excalidraw]]");
+  });
+});
+
+describe("review fixes", () => {
+  it("C1: the editor's context carries the notebook, and a widget drawn before the tree arrived draws once it has", async () => {
+    const early = { ...ctx(), notebook: { ...ctx().notebook!, files: [] as string[] } };
+    const ref = { current: { rich: early } } as never as Parameters<typeof latestRich>[0];
+    const live = latestRich(ref);
+    expect(live.notebook).toBe(early.notebook);
+    const { view } = editor("![[x.pdf#page=2]]\n\nEnd", -1, live);
+    await settle();
+    expect(view.dom.querySelector(".rich-missing")!.textContent).toBe("No file is named x.pdf.");
+    (ref.current as { rich: unknown }).rich = ctx();
+    view.dispatch({ effects: richRefresh.of(null) });
+    await settle();
+    expect(view.dom.querySelector(".hm-pdf")).not.toBeNull();
+    expect(drawPage).toHaveBeenCalled();
+  });
+
+  it("C2: a code or note fence with no key line is an ordinary code block, with an error only for a bad key", async () => {
+    for (const doc of ["```code\nsome text\n```\n\nEnd", "- ```note\n  just words\n  ```\n\nEnd", "> ```code\n> a\n> ```\n\nEnd"]) {
+      const { view } = editor(doc, -1);
+      await settle();
+      expect(view.dom.querySelector(".cm-rich-mdembed"), doc).toBeNull();
+      views.forEach((v) => v.destroy()); views = []; document.body.innerHTML = "";
+    }
+    const { view } = editor("```code\nfile: src/app.ts\nlines: x\n```\n\nEnd", -1);
+    await settle();
+    expect(view.dom.querySelector(".cm-rich-mdembed .rich-missing")!.textContent).toContain("lines");
+  });
+
+  it("R2: a fence in a list item with an unindented blank line first writes back inside the item", async () => {
+    picks.next = { file: "src/app.ts", from: 1, to: 2, sha256: "h".repeat(64), title: "" };
+    const { view } = editor("- ```code\n\n  file: src/app.ts\n  lines: 1\n  ```\n\nEnd", -1);
+    await settle();
+    view.dom.querySelector<HTMLButtonElement>(".md-embed-bar button")!.click();
+    await settle(60);
+    const lines = view.state.doc.toString().split("\n");
+    expect(lines.slice(2, 6)).toEqual(["  file: src/app.ts", "  lines: 1-2", `  sha256: ${"h".repeat(64)}`, "  ```"]);
+  });
+
+  it("R4 and R5: editing a drawing never trashes its preview and saves the new one beside the scene", async () => {
+    picks.drawing = null;
+    const { view, ctx: c } = editor("![[Drawing 1.excalidraw]]\n\nEnd", -1);
+    await settle();
+    view.dom.querySelector<HTMLButtonElement>(".hm-drawing-edit")!.click();
+    await settle(60);
+    expect(picks.seen!.stillUsed("Drawing 1.png")).toBe(true);
+    await picks.seen!.ctx.attachPath!(new Uint8Array(), "Drawing 1.png");
+    expect((c as unknown as { attachNear: ReturnType<typeof vi.fn> }).attachNear).toHaveBeenCalledWith("Drawing 1.excalidraw", expect.anything(), "Drawing 1.png");
+  });
+
+  it("R6: a drawing made in one notebook is not found in another", () => {
+    rememberDrawing("nbA", "Fresh.excalidraw", "Fresh.png");
+    const nb = (id: string) => ({ id, files: [], url: () => null, read: async () => { throw new Error("x"); } });
+    expect(resolveFile("Fresh.excalidraw", { notebook: nb("nbA"), folder: "" })).toBe("Fresh.excalidraw");
+    expect(resolveFile("Fresh.excalidraw", { notebook: nb("nbB"), folder: "" })).toBeNull();
+  });
+
+  it("R16: the dialogs of a Markdown page are told to hide the fields Markdown does not save", async () => {
+    picks.dialogProps.length = 0;
+    picks.next = { file: "x.pdf", page: 1, title: "" };
+    const { view } = editor("![[x.pdf]]\n\nEnd", -1);
+    await settle();
+    view.dom.querySelector<HTMLButtonElement>(".md-embed-bar button")!.click();
+    await settle(60);
+    expect(picks.dialogProps[0].markdown).toBe(true);
+  });
+
+  it("R17: a click on a drawing's picture opens the drawing editor", async () => {
+    picks.seen = null;
+    const { view } = editor("![[Drawing 1.excalidraw]]\n\nEnd", -1);
+    await settle();
+    const img = view.dom.querySelector<HTMLImageElement>(".hm-drawing-block img")!;
+    expect(img.style.cursor).toBe("pointer");
+    img.click();
+    await settle(60);
+    expect(picks.seen).not.toBeNull();
   });
 });

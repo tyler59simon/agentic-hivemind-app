@@ -99,6 +99,16 @@ function Fence({ lang, source, className }: { lang?: string; source: string; cla
   );
 }
 
+/** True inside a `[!gallery]` callout: its pictures are buttons that open the lightbox, so the keyboard reaches them. */
+const InGallery = createContext(false);
+
+/** A picture of a gallery as a labelled button. */
+function GalleryPicture({ children, label }: { children: ReactNode; label: string }) {
+  return useContext(InGallery)
+    ? <button type="button" className="hm-gallery-item" aria-label={`Enlarge ${label}`}>{children}</button>
+    : <>{children}</>;
+}
+
 /** The line (from 1, in the text Reading parses) and the words of the task item being drawn. */
 const TaskLine = createContext<{ line: number; label: string } | null>(null);
 
@@ -157,7 +167,7 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
   const { base, folder = "", files, notebook } = pictures ?? {};
   // How the page's embeds find its files (MD-1 stage C).
   const resolver = useMemo<Resolver>(() => ({
-    notebook: notebook ? readFilesOf(base, files ?? [], (path) => readFile(notebook, path)) : undefined,
+    notebook: notebook ? readFilesOf(base, files ?? [], (path) => readFile(notebook, path), notebook) : undefined,
     folder,
     pictureUrl: (src, wiki) => {
       if (wiki) {
@@ -168,7 +178,7 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
     },
   }), [notebook, base, files, folder]);
   const components = useMemo<Components>(() => {
-    const pictures: Pictures = { base, folder, files };
+    const pictures: Pictures = { base, folder, files, notebook };
     const heading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6"): Components["h1"] =>
       ({ node, children }) => <Tag id={nested ? undefined : `${tabId}-l${sourceLine.current((node?.position?.start.line ?? 1) - 1)}`}>{children}</Tag>;
     const link = (href: string | undefined, children: ReactNode) => {
@@ -199,7 +209,7 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
           url = found ? pictureUrl(found, pictures?.base, "") : null;
         } else url = pictureUrl(raw, pictures?.base, pictures?.folder ?? "", pictures?.files);
         return url
-          ? <img src={url} alt={label} loading={eager ? "eager" : "lazy"} width={width} height={height} />
+          ? <GalleryPicture label={label || "picture"}><img src={url} alt={label} loading={eager ? "eager" : "lazy"} width={width} height={height} /></GalleryPicture>
           : <span className="muted" title={raw}>[{label || "image"}]{webImageNote(raw) ? ` ${webImageNote(raw)}` : ""}</span>;
       },
       // The box has no position of its own, so the task item around it says which line it is.
@@ -226,8 +236,8 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
         if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
           const kind = fenceKind(/^language-(\S+)/.exec(children.props.className ?? "")?.[1] ?? "");
           if (kind) {
-            const spec: MdSpec = parseFence(kind, String(children.props.children ?? "").replace(/\n$/, "").split("\n"));
-            return <EmbedBox spec={spec} res={resolver} eager={eager} />;
+            const spec = parseFence(kind, String(children.props.children ?? "").replace(/\n$/, "").split("\n"));
+            if (spec) return <EmbedBox spec={spec} res={resolver} eager={eager} />;
           }
         }
         const diagram = mermaidSource(children);
@@ -256,9 +266,9 @@ export function PageView({ text, tabId, onLink, pictures, embed, watch, nested, 
         if (String(props.className ?? "").split(" ").includes("callout-gallery")) {
           return <div {...rest} onClick={(e) => {
             const shown = [...e.currentTarget.querySelectorAll("img")];
-            const at = shown.indexOf(e.target as HTMLImageElement);
+            const at = shown.indexOf((e.target as Element).closest("button")?.querySelector("img") ?? (e.target as HTMLImageElement));
             if (at >= 0) openLightbox(shown.map((i) => ({ url: i.src, name: i.alt || "Picture" })), at);
-          }}>{children}</div>;
+          }}><InGallery.Provider value>{children}</InGallery.Provider></div>;
         }
         const target = typeof props["data-embed"] === "string" ? props["data-embed"] : null;
         if (target === null) return <div {...rest}>{children}</div>;

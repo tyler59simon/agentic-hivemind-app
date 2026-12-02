@@ -46,7 +46,7 @@ export const SLASH_ITEMS: SlashItem[] = [
       const ctx = view.state.facet(richContext);
       if (!ctx) return;
       openDrawingDialog(view, ctx, null, (next) => {
-        rememberDrawing(next.scene, next.preview);
+        rememberDrawing(ctx.notebook?.id, next.scene, next.preview);
         view.dispatch(C.insertBlock(view.state, `![[${wikiName(next.scene, ctx.notebook?.files ?? [])}]]`));
         return true;
       });

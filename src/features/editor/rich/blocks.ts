@@ -184,7 +184,9 @@ function quote(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer: {
 function marksFor(source: string, lens: readonly number[]): EmbedMarks {
   const lines = source.split("\n");
   const first = lines[0].slice(0, lens[0]);
-  return { first, rest: lines.length > 1 ? lines[1].slice(0, lens[1]) : continuation(first) };
+  // The marks of a line with text on it: a blank line right after the opener may carry none (a list item's blank line).
+  const at = lines.findIndex((l, i) => i > 0 && l.slice(lens[i]).trim() !== "");
+  return { first, rest: at > 0 ? lines[at].slice(0, lens[at]) : continuation(first) };
 }
 
 /** What a lone `![[x.pdf#page=3]]` or `![[x.excalidraw]]` asks to have drawn, or null for another embed. */
@@ -241,7 +243,9 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
       const info = node.getChild("CodeInfo");
       const kind = ctx && info ? fenceKind(state.sliceDoc(info.from, info.to)) : null;
       if (kind && ctx) {
-        draw(new MdEmbedWidget(parseFence(kind, body), source, lines, body, ctx, d.stamp, marksFor(source, lens)));
+        // A fence of a kind of embed with no key line is an ordinary code block: nothing is drawn over it.
+        const spec = parseFence(kind, body);
+        if (spec) draw(new MdEmbedWidget(spec, source, lines, body, ctx, d.stamp, marksFor(source, lens)));
         return;
       }
       draw(new MermaidWidget(body.join("\n"), d.dark));
@@ -280,11 +284,12 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
       const info = node.getChild("CodeInfo");
       const lang = info ? state.sliceDoc(info.from, info.to).trim().toLowerCase() : "";
       const kind = ctx && info ? fenceKind(lang) : null;
-      if (kind && ctx && !active) {
-        const text = node.getChild("CodeText");
-        const body = text ? state.sliceDoc(text.from, text.to).split("\n") : [];
+      const fenceText = node.getChild("CodeText");
+      const fenceBody = fenceText ? state.sliceDoc(fenceText.from, fenceText.to).split("\n") : [];
+      const spec = kind && ctx && !active ? parseFence(kind, fenceBody) : null;
+      if (spec && ctx) {
         const source = state.sliceDoc(from, to);
-        out.push(replaceBlock(new MdEmbedWidget(parseFence(kind, body), source, source.split("\n"), body, ctx, d.stamp, { first: "", rest: "" })).range(from, to));
+        out.push(replaceBlock(new MdEmbedWidget(spec, source, source.split("\n"), fenceBody, ctx, d.stamp, { first: "", rest: "" })).range(from, to));
         return;
       }
       if (lang === "mermaid" && !active) {

@@ -27,7 +27,7 @@ function mount(view: EditorView, render: (close: () => void) => ReactNode): void
 /** The picker of `kind`, starting from `initial`; `onPick` gets what it hands back. */
 export function openEmbedDialog(view: EditorView, ctx: RichContext, kind: DialogKind, initial: Attrs | null, onPick: (attrs: Attrs) => void): void {
   mount(view, (close) => {
-    const common = { initial, onPick: (a: Attrs) => { close(); onPick(a); }, onClose: close };
+    const common = { initial, markdown: true, onPick: (a: Attrs) => { close(); onPick(a); }, onClose: close };
     switch (kind) {
       case "note": return <NoteCardDialog {...common} />;
       case "diagram": return <DiagramDialog {...common} />;
@@ -40,5 +40,9 @@ export function openEmbedDialog(view: EditorView, ctx: RichContext, kind: Dialog
 
 /** The drawing editor over the page. `apply` points the page at the files that were saved. */
 export function openDrawingDialog(view: EditorView, ctx: RichContext, existing: Drawing | null, apply: (next: Drawing, replaces: string | null) => boolean): void {
-  mount(view, (close) => <DrawingDialog ctx={ctx} existing={existing} onClose={close} apply={apply} stillUsed={() => false} />);
+  // The preview is saved beside the scene, whichever page edits it (so it is found again), and the preview it replaces
+  // is never trashed: a page may show that PNG as a picture (it is a file of the notebook like any other).
+  const near = existing && ctx.attachNear ? existing.scene : null;
+  const drawn: RichContext = near ? { ...ctx, attachPath: (bytes, name) => ctx.attachNear!(near, bytes, name) } : ctx;
+  mount(view, (close) => <DrawingDialog ctx={drawn} existing={existing} onClose={close} apply={apply} stillUsed={() => true} />);
 }
