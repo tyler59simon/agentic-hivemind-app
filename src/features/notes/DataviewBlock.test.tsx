@@ -89,6 +89,11 @@ describe("a LIST block", () => {
     expect(calls.find((c) => c.cmd === "index_dql")!.args).toEqual({ query: { from: { notebooks: [], folder: "Books", tag: null }, tasks: false } });
   });
 
+  it("asks the index for the tag as well as the folder, before it cuts", async () => {
+    await render(<DataviewBlock source={'LIST FROM #book and "Books"'} />);
+    expect(calls.find((c) => c.cmd === "index_dql")!.args).toEqual({ query: { from: { notebooks: [], folder: "Books", tag: "book" }, tasks: false } });
+  });
+
   it("opens the page a link names", async () => {
     await render(<DataviewBlock source={'LIST FROM "Books" SORT file.name'} />);
     await act(async () => document.querySelector<HTMLButtonElement>(".dv-list .dv-link")!.click());
@@ -202,6 +207,21 @@ describe("in a page's Reading view", () => {
     expect(fields).toEqual(["author=Ana Lee", "rating=5", "mood=fine", "state=open", "due=2026-12-01", "q=v", "owner=Bobby"]);
     expect(document.body.textContent).toContain("[code:: no]");
     expect(document.body.textContent).toContain("a:: b mid-line");
+  });
+
+  it("leaves a Markdown link whose text holds `::` a link", async () => {
+    await render(<PageView text={"See [Build:: Past runs](runs.md) now (rating:: 5).\n"} tabId="t" onLink={() => {}} />);
+    expect([...document.querySelectorAll(".dv-field")].map((f) => f.textContent)).toEqual(["rating5"]);
+    const link = document.querySelector("a");
+    expect(link?.textContent).toBe("Build:: Past runs");
+    expect(link?.getAttribute("href")).toBe("runs.md");
+    expect(document.body.textContent).not.toContain("(runs.md)");
+  });
+
+  it("shows a long value whole", async () => {
+    const long = "w".repeat(700);
+    await render(<PageView text={`note:: ${long}\n\nand [more:: ${long}]\n`} tabId="t" onLink={() => {}} />);
+    expect([...document.querySelectorAll(".dv-val")].map((v) => v.textContent!.length)).toEqual([700, 700]);
   });
 
   it("draws a field of a task line that starts with the key", async () => {

@@ -1787,6 +1787,73 @@ aliases: [Only one]
     }
 
     #[test]
+    fn a_dataview_source_keeps_a_page_named_like_a_folder_and_the_tags_under_a_tag() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Books/Dune.md", "---\ntags: [book/scifi]\n---\n# Dune\n");
+        write(&nb.path, "Books/Dune Notes.md", "# Notes\n");
+        write(&nb.path, "Other.md", "---\ntags: [booklet]\n---\n# Other\n");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let found = |query: serde_json::Value| dql_of(&index, query).pages.into_iter().map(|p| p.path).collect::<Vec<_>>();
+        assert_eq!(found(serde_json::json!({ "from": { "folder": "Books/Dune" } })), ["Books/Dune.md"]);
+        assert_eq!(found(serde_json::json!({ "from": { "folder": "Books" } })), ["Books/Dune Notes.md", "Books/Dune.md"]);
+        assert_eq!(found(serde_json::json!({ "from": { "tag": "book" } })), ["Books/Dune.md"], "a tag holds the tags under it, not a longer name");
+        assert_eq!(found(serde_json::json!({ "from": { "tag": "book/scifi", "folder": "Books" } })), ["Books/Dune.md"]);
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn the_caps_of_a_dataview_read_count_only_the_pages_kept() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "A.md", "- [ ] one\n- [ ] two\n");
+        write(&nb.path, "B.md", "- [ ] three\n");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let q: structured::DqlQuery = serde_json::from_value(serde_json::json!({ "tasks": true })).unwrap();
+        // One page kept: the task budget is spent on its tasks, not on the page that was cut.
+        let r = index.read(|c| structured::dql_capped(c, &q, 1, 2)).unwrap();
+        assert!(r.truncated);
+        assert_eq!(r.pages.len(), 1);
+        assert_eq!(r.pages[0].tasks.len(), 2);
+        let r = index.read(|c| structured::dql_capped(c, &q, 5, 2)).unwrap();
+        assert_eq!(r.pages.iter().map(|p| p.tasks.len()).sum::<usize>(), 2);
+        assert!(r.truncated);
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn a_front_matter_list_of_one_item_stays_a_list() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "A.md", "---\npeople: [Ana]\nowner: Ana\nteam:\n  - Bo\n---\n# A\n");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let page = dql_of(&index, serde_json::json!({})).pages.remove(0);
+        assert_eq!(page.props["people"], serde_json::json!(["Ana"]));
+        assert_eq!(page.props["team"], serde_json::json!(["Bo"]));
+        assert_eq!(page.props["owner"], serde_json::json!("Ana"));
+        finish(index, &dir);
+    }
+
+    #[test]
+    fn fields_in_quoted_and_long_fences_are_not_indexed() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "A.md", "> ```\n> a:: b\n> ```\n````\n```\nc:: d\n```\n````\ne:: f\n");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let page = dql_of(&index, serde_json::json!({})).pages.remove(0);
+        assert_eq!(page.fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["e"]);
+        finish(index, &dir);
+    }
+
+    #[test]
     fn an_index_made_before_inline_fields_is_made_again() {
         let dir = scratch();
         let db = dir.join("index.sqlite3");

@@ -259,9 +259,9 @@ pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &s
     }
     conn.prepare_cached("DELETE FROM props WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;
     {
-        let mut insert = conn.prepare_cached("INSERT INTO props (page, key, value) VALUES (?1, ?2, ?3)").map_err(sql)?;
+        let mut insert = conn.prepare_cached("INSERT INTO props (page, key, value, list) VALUES (?1, ?2, ?3, ?4)").map_err(sql)?;
         for prop in &page.props {
-            insert.execute(params![id, prop.key, prop.value]).map_err(sql)?;
+            insert.execute(params![id, prop.key, prop.value, prop.list]).map_err(sql)?;
         }
     }
     conn.prepare_cached("DELETE FROM fields WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;

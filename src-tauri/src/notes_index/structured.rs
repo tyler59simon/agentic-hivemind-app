@@ -211,7 +211,10 @@ struct Candidate {
 }
 
 /// The `FROM ... WHERE` part of the pages a source names, and its arguments.
-fn source_filter(from: &Source) -> (String, Vec<Sql>) {
+///
+/// `pages` is for a Dataview source (OBS-2): a folder name that is also a page path (`Books/Dune`) keeps that page, and a tag keeps
+/// the tags under it (`#a` holds `a/b`).
+fn source_filter(from: &Source, pages: bool) -> (String, Vec<Sql>) {
     let mut filter = String::from(" FROM pages p WHERE p.kind = 'md'");
     let mut args: Vec<Sql> = Vec::new();
     if !from.notebooks.is_empty() {
@@ -220,18 +223,31 @@ fn source_filter(from: &Source) -> (String, Vec<Sql>) {
     }
     if let Some(folder) = from.folder.as_deref().map(|f| f.trim_matches('/')).filter(|f| !f.is_empty()) {
         args.push(Sql::Text(format!("{}/%", like_escape(folder))));
-        filter.push_str(&format!(" AND p.path LIKE ?{} ESCAPE '\\'", args.len()));
+        let like = args.len();
+        if pages {
+            args.push(Sql::Text(format!("{folder}.md").to_lowercase()));
+            args.push(Sql::Text(format!("{folder}.markdown").to_lowercase()));
+            filter.push_str(&format!(" AND (p.path LIKE ?{like} ESCAPE '\\' OR lower(p.path) = ?{} OR lower(p.path) = ?{})", like + 1, like + 2));
+        } else {
+            filter.push_str(&format!(" AND p.path LIKE ?{like} ESCAPE '\\'"));
+        }
     }
     if let Some(tag) = from.tag.as_deref().map(|t| t.trim().trim_start_matches('#').to_lowercase()).filter(|t| !t.is_empty()) {
-        args.push(Sql::Text(tag));
-        filter.push_str(&format!(" AND EXISTS (SELECT 1 FROM tags t WHERE t.page = p.id AND t.tag = ?{})", args.len()));
+        args.push(Sql::Text(tag.clone()));
+        let exact = args.len();
+        if pages {
+            args.push(Sql::Text(format!("{}/%", like_escape(&tag))));
+            filter.push_str(&format!(" AND EXISTS (SELECT 1 FROM tags t WHERE t.page = p.id AND (t.tag = ?{exact} OR t.tag LIKE ?{} ESCAPE '\\'))", exact + 1));
+        } else {
+            filter.push_str(&format!(" AND EXISTS (SELECT 1 FROM tags t WHERE t.page = p.id AND t.tag = ?{exact})"));
+        }
     }
     (filter, args)
 }
 
 /// The pages of the folder notebooks that meet the query (checked with `check`), sorted by its keys, at most its limit.
 pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
-    let (filter, args) = source_filter(&q.from);
+    let (filter, args) = source_filter(&q.from, false);
     let pages: Vec<(i64, QueryRow)> = {
         let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms{filter} ORDER BY p.notebook, p.path"))?;
         let rows = stmt
@@ -344,11 +360,18 @@ pub struct DqlResult {
 
 /// The pages of a source with their tags, front matter, inline fields and (when asked) task lines, in notebook and path order.
 pub fn dql(conn: &Connection, q: &DqlQuery) -> rusqlite::Result<DqlResult> {
-    let (filter, args) = source_filter(&q.from);
+    dql_capped(conn, q, MAX_DQL_PAGES, MAX_DQL_TASKS)
+}
+
+/// `dql` with its caps given, so a test can reach them.
+pub fn dql_capped(conn: &Connection, q: &DqlQuery, max_pages: usize, max_tasks: usize) -> rusqlite::Result<DqlResult> {
+    let (filter, args) = source_filter(&q.from, true);
+    // The pages the cap keeps; every other read is of these pages only.
+    let chosen = format!("SELECT p.id{filter} ORDER BY p.notebook, p.path LIMIT {max_pages}");
     let mut pages: Vec<(i64, DqlPage)> = Vec::new();
     let mut truncated = false;
     {
-        let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms{filter} ORDER BY p.notebook, p.path LIMIT {}", MAX_DQL_PAGES + 1))?;
+        let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms{filter} ORDER BY p.notebook, p.path LIMIT {}", max_pages + 1))?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| {
             Ok((r.get::<_, i64>(0)?, DqlPage { notebook: r.get(1)?, path: r.get(2)?, title: r.get(3)?, sha256: r.get(4)?, mtime_ms: r.get(5)?, tags: vec![], props: Default::default(), fields: vec![], tasks: vec![] }))
         })?;
@@ -356,8 +379,8 @@ pub fn dql(conn: &Connection, q: &DqlQuery) -> rusqlite::Result<DqlResult> {
             pages.push(row?);
         }
     }
-    if pages.len() > MAX_DQL_PAGES {
-        pages.truncate(MAX_DQL_PAGES);
+    if pages.len() > max_pages {
+        pages.truncate(max_pages);
         truncated = true;
     }
     let mut at: HashMap<i64, usize> = HashMap::new();
@@ -365,7 +388,7 @@ pub fn dql(conn: &Connection, q: &DqlQuery) -> rusqlite::Result<DqlResult> {
         at.insert(*id, i);
     }
     {
-        let mut stmt = conn.prepare(&format!("SELECT page, tag FROM tags WHERE page IN (SELECT p.id{filter}) ORDER BY page, tag"))?;
+        let mut stmt = conn.prepare(&format!("SELECT page, tag FROM tags WHERE page IN ({chosen}) ORDER BY page, tag"))?;
         for row in stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
             let (page, tag) = row?;
             if let Some(i) = at.get(&page) {
@@ -374,29 +397,30 @@ pub fn dql(conn: &Connection, q: &DqlQuery) -> rusqlite::Result<DqlResult> {
         }
     }
     {
-        let mut own: HashMap<i64, Vec<(String, String)>> = HashMap::new();
-        let mut stmt = conn.prepare(&format!("SELECT page, key, value FROM props WHERE page IN (SELECT p.id{filter}) ORDER BY page, rowid"))?;
-        for row in stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
-            let (page, key, value) = row?;
-            own.entry(page).or_default().push((key, value));
+        let mut own: HashMap<i64, Vec<(String, String, bool)>> = HashMap::new();
+        let mut stmt = conn.prepare(&format!("SELECT page, key, value, list FROM props WHERE page IN ({chosen}) ORDER BY page, rowid"))?;
+        for row in stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0)))? {
+            let (page, key, value, list) = row?;
+            own.entry(page).or_default().push((key, value, list));
         }
         for (page, pairs) in own {
             let Some(i) = at.get(&page) else { continue };
-            let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
-            for (key, value) in pairs {
-                match grouped.iter_mut().find(|(k, _)| *k == key) {
-                    Some((_, values)) => values.push(value),
-                    None => grouped.push((key, vec![value])),
+            let mut grouped: Vec<(String, Vec<String>, bool)> = Vec::new();
+            for (key, value, list) in pairs {
+                match grouped.iter_mut().find(|(k, _, _)| *k == key) {
+                    Some((_, values, _)) => values.push(value),
+                    None => grouped.push((key, vec![value], list)),
                 }
             }
-            for (key, mut values) in grouped {
-                let value = if values.len() == 1 { Value::String(values.remove(0)) } else { Value::Array(values.into_iter().map(Value::String).collect()) };
+            for (key, mut values, list) in grouped {
+                // A value written as a list stays a list when it holds one item.
+                let value = if values.len() == 1 && !list { Value::String(values.remove(0)) } else { Value::Array(values.into_iter().map(Value::String).collect()) };
                 pages[*i].1.props.insert(key, value);
             }
         }
     }
     {
-        let mut stmt = conn.prepare(&format!("SELECT page, line, item, key, value FROM fields WHERE page IN (SELECT p.id{filter}) ORDER BY page, rowid"))?;
+        let mut stmt = conn.prepare(&format!("SELECT page, line, item, key, value FROM fields WHERE page IN ({chosen}) ORDER BY page, rowid"))?;
         for row in stmt.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, i64>(0)?, DqlField { line: r.get(1)?, item: r.get::<_, i64>(2)? != 0, key: r.get(3)?, value: r.get(4)? })))? {
             let (page, field) = row?;
             if let Some(i) = at.get(&page) {
@@ -405,14 +429,14 @@ pub fn dql(conn: &Connection, q: &DqlQuery) -> rusqlite::Result<DqlResult> {
         }
     }
     if q.tasks {
-        let mut stmt = conn.prepare(&format!("SELECT page, line, done, text, due, owner, priority FROM tasks WHERE page IN (SELECT p.id{filter}) ORDER BY page, line"))?;
+        let mut stmt = conn.prepare(&format!("SELECT page, line, done, text, due, owner, priority FROM tasks WHERE page IN ({chosen}) ORDER BY page, line"))?;
         let mut count = 0;
         for row in stmt.query_map(params_from_iter(args.iter()), |r| {
             Ok((r.get::<_, i64>(0)?, DqlTask { line: r.get(1)?, done: r.get::<_, i64>(2)? != 0, text: r.get(3)?, due: r.get(4)?, owner: r.get(5)?, priority: r.get(6)? }))
         })? {
             let (page, task) = row?;
             count += 1;
-            if count > MAX_DQL_TASKS {
+            if count > max_tasks {
                 truncated = true;
                 break;
             }

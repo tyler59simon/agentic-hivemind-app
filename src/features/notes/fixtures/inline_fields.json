@@ -22,5 +22,11 @@
  {"name": "a bare field takes the rest of the line, brackets and all", "lines": ["note:: see [x:: y] too"], "fields": [[1, 0, "note", "see [x:: y] too"]]},
  {"name": "nested brackets in a value", "lines": ["[a:: (b) [c]] tail"], "fields": [[1, 0, "a", "(b) [c]"]]},
  {"name": "an unclosed bracket is not a field", "lines": ["[a:: b"], "fields": []},
+ {"name": "a Markdown link is not a field", "lines": ["[Build:: Past runs](runs.md)", "see [a:: b](x) and (c:: d)"], "fields": [[2, 0, "c", "d"]]},
+ {"name": "a fence inside a quote holds no field", "lines": ["> ```", "> a:: b", "> ```", "c:: d"], "fields": [[4, 0, "c", "d"]]},
+ {"name": "a fence in a quote ends where the quote does", "lines": ["> ```", "a:: b"], "fields": [[2, 0, "a", "b"]]},
+ {"name": "a longer fence does not close on a shorter one", "lines": ["````", "```", "a:: b", "```", "````", "c:: d"], "fields": [[6, 0, "c", "d"]]},
+ {"name": "a tilde fence does not close on backticks", "lines": ["~~~", "```", "a:: b", "~~~", "c:: d"], "fields": [[5, 0, "c", "d"]]},
+ {"name": "a fence line with text after it does not close", "lines": ["```", "``` js", "a:: b", "```", "c:: d"], "fields": [[5, 0, "c", "d"]]},
  {"name": "a line with no field", "lines": ["plain text", "- [ ] plain task", "a: b"], "fields": []}
 ]

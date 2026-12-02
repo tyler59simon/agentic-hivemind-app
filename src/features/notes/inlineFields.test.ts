@@ -17,6 +17,13 @@ describe("inline fields", () => {
     expect(inlineFields([`k:: ${"x".repeat(FIELD_CHARS + 50)}`])[0].value).toHaveLength(FIELD_CHARS);
   });
 
+  it("cuts a value at the cap only for the index, not for drawing", () => {
+    const long = "x".repeat(FIELD_CHARS + 100);
+    expect(lineFields(`k:: ${long}`).fields[0].value).toBe(long);
+    expect(lineFields(`[k:: ${long}] end`).fields[0].value).toBe(long);
+    expect(inlineFields([`k:: ${long}`])[0].value).toHaveLength(FIELD_CHARS);
+  });
+
   it("gives each field's span for drawing", () => {
     const line = "Some (a:: 1) and [b:: two] end";
     const { fields } = lineFields(line);

@@ -23,10 +23,8 @@ function fieldKey(raw: string): string | null {
   return key && Array.from(key).length <= 64 && !BAD_KEY.test(key) ? key : null;
 }
 
-const fieldValue = (raw: string): string | null => {
-  const v = raw.trim();
-  return v ? Array.from(v).slice(0, FIELD_CHARS).join("") : null;
-};
+/** The value as written. The index cuts it at `FIELD_CHARS` (`inlineFields`); drawing shows all of it. */
+const fieldValue = (raw: string): string | null => raw.trim() || null;
 
 /** Whether the line starts a list item or task, and where its content starts (after quote marks, the marker and the box). */
 function contentOf(line: string): { item: boolean; start: number } {
@@ -88,6 +86,8 @@ function bracketFields(line: string, start: number): FieldSpan[] {
         if (depth === 0) { end = k; break; }
       }
       if (sep >= 0 && end >= 0 && sep < end) {
+        // `[text](address)` is a link, and a field has no address.
+        if (c === "[" && line[end + 1] === "(") { at++; continue; }
         const key = fieldKey(line.slice(at + 1, sep));
         const value = fieldValue(line.slice(sep + 2, end));
         if (key && value) {
@@ -119,27 +119,40 @@ export function lineFields(line: string): { item: boolean; fields: FieldSpan[] }
   return { item, fields: bracketFields(line, start) };
 }
 
-/** The fence marker a line opens or closes (three backticks or tildes, after up to three spaces), or null. */
-function fenceOf(line: string): string | null {
-  const m = /^\s{0,3}(```|~~~)/.exec(line);
-  return m ? m[1] : null;
+/** A line's quote depth and its fence marker after the quote marks: the character, the run length and whether nothing follows it. */
+function fenceLine(line: string): { depth: number; fence: { ch: string; run: number; bare: boolean } | null } {
+  let s = line, depth = 0;
+  for (;;) {
+    const t = s.trimStart();
+    if (!t.startsWith(">")) { s = t; break; }
+    depth++;
+    s = t.slice(1);
+  }
+  const m = /^(`{3,}|~{3,})/.exec(s);
+  return { depth, fence: m ? { ch: m[1][0], run: m[1].length, bare: s.slice(m[1].length).trim() === "" } : null };
 }
 
 /** The inline fields of the lines of a page (LF line endings), the first `skip` lines (the front matter) left out, and fenced
  *  code too. */
 export function inlineFields(lines: readonly string[], skip = 0): InlineField[] {
   const out: InlineField[] = [];
-  let fence: string | null = null;
+  // The open fence: its character, run length and how many `>` it sits inside.
+  let fence: { ch: string; run: number; depth: number } | null = null;
   for (let at = skip; at < lines.length; at++) {
-    const marker = fenceOf(lines[at]);
-    if (marker) {
-      fence = fence === marker ? null : fence ?? marker;
-      continue;
+    const { depth, fence: marker } = fenceLine(lines[at]);
+    if (fence) {
+      if (depth >= fence.depth) {
+        // A fence closes on its own character, at least as long, with nothing after it.
+        if (marker && marker.ch === fence.ch && marker.run >= fence.run && marker.bare) fence = null;
+        continue;
+      }
+      // The quote the fence was in has ended, and so has the fence.
+      fence = null;
     }
-    if (fence) continue;
+    if (marker) { fence = { ch: marker.ch, run: marker.run, depth }; continue; }
     const { item, fields } = lineFields(lines[at]);
     for (const f of fields) {
-      out.push({ line: at + 1, item, key: f.key, value: f.value });
+      out.push({ line: at + 1, item, key: f.key, value: Array.from(f.value).slice(0, FIELD_CHARS).join("") });
       if (out.length >= MAX_FIELDS) return out;
     }
   }

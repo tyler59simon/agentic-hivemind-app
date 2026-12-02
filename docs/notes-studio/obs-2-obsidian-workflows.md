@@ -173,3 +173,11 @@ Built whole, in Live and Reading, as one stage (no A1 and A2 split was needed).
 ### Needs the running app
 
 The look of the pill, the block and the task chips in light and dark themes; keyboard focus moving into and out of the Live widget; a vault of real Dataview pages (field and query forms from other users); the block refreshing after an edit on disk by another program; the first index of an existing vault after the version 8 bump.
+
+### Stage A: fixes from the review of b1c02d1
+
+- `latestRich` in `CodeEditor.tsx` now forwards `renderQuery`; `latestRich.test.ts` checks every `RichContext` member is forwarded.
+- `[text](address)` is a link, not a field (Rust and TypeScript readers). The 500 character cap applies only when indexing; drawing shows the whole value.
+- Fence tracking for fields follows quote depth, the opening run length and its character, as CommonMark does.
+- `index_dql` keeps a page named like a folder (`"Books/Dune"`), pushes the first folder and tag of an `and` source into the index before the page cap (a tag holds the tags under it), and reads tasks, tags, props and fields only for the pages kept, so the task budget counts those pages alone. An `or` or negated source narrows nothing and the block says when the cap cut the answer.
+- `props.list` (VERSION 9) keeps a front matter list of one item a list, so `length` and `contains` treat it as one.

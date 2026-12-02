@@ -13,7 +13,9 @@ use std::path::Path;
 /// 7 (2026-12-02): the `heads` table (the body line of each heading, for `section:`), so a version 6 database is dropped and read again.
 ///
 /// 8 (2026-12-02): the `fields` table (Dataview inline fields), so a version 7 database is dropped and read again.
-pub const VERSION: u32 = 8;
+///
+/// 9 (2026-12-02): `props.list` (a front matter value that is an item of a list), so a version 8 database is dropped and read again.
+pub const VERSION: u32 = 9;
 
 const TABLES: &str = "
 CREATE TABLE pages (
@@ -60,7 +62,7 @@ CREATE TABLE heads (page INTEGER NOT NULL, line INTEGER NOT NULL);
 CREATE INDEX heads_page ON heads (page);
 CREATE TABLE fields (page INTEGER NOT NULL, line INTEGER NOT NULL, item INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL);
 CREATE INDEX fields_page ON fields (page);
-CREATE TABLE props (page INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL);
+CREATE TABLE props (page INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, list INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX props_page ON props (page);
 CREATE INDEX props_key ON props (key);
 CREATE TABLE units (

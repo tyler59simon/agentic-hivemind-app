@@ -582,12 +582,18 @@ export function inSource(s: Source, p: DqlPage): boolean {
   }
 }
 
-/** The folder the index may narrow its answer to: the one a plain `"folder"` source or a top-level `and` of sources names. */
-export function pushedFolder(s: Source | null): string | null {
-  if (!s) return null;
-  if (s.t === "folder") return s.name && !/\.(md|markdown)$/i.test(s.name) ? s.name : null;
-  if (s.t === "and") return pushedFolder(s.l) ?? pushedFolder(s.r);
-  return null;
+/** What the index may narrow its answer to, before it cuts at its page cap: the first folder and the first tag that every page of
+ *  the source must have (a plain source, or an `and` of sources). An `or` or a negation narrows nothing; the evaluator still
+ *  applies the whole source. A folder named like a page (`"Books/Dune"`) is kept by the index as that page too. */
+export function pushedSource(s: Source | null): { folder: string | null; tag: string | null } {
+  if (!s) return { folder: null, tag: null };
+  if (s.t === "folder") return { folder: s.name && !/\.(md|markdown)$/i.test(s.name) ? s.name : null, tag: null };
+  if (s.t === "tag") return { folder: null, tag: s.name };
+  if (s.t === "and") {
+    const l = pushedSource(s.l), r = pushedSource(s.r);
+    return { folder: l.folder ?? r.folder, tag: l.tag ?? r.tag };
+  }
+  return { folder: null, tag: null };
 }
 
 const refOf = (p: DqlPage): PageRef => ({ notebook: p.notebook, path: p.path, title: p.title });
@@ -671,7 +677,7 @@ function sortRows<T>(rows: T[], sort: SortSpec[], now: Date, scopeOf: (r: T) => 
 
 /** Ask the index for what the query reads, and run it. */
 export async function runDql(q: DqlQuery): Promise<DqlOutput> {
-  const folder = pushedFolder(q.from);
-  const data = await invoke<DqlData>("index_dql", { query: { from: { notebooks: [], folder, tag: null }, tasks: q.kind === "task" } });
+  const { folder, tag } = pushedSource(q.from);
+  const data = await invoke<DqlData>("index_dql", { query: { from: { notebooks: [], folder, tag }, tasks: q.kind === "task" } });
   return evaluate(q, data ?? { pages: [], truncated: false });
 }

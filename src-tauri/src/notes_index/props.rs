@@ -33,6 +33,8 @@ pub struct Task {
 pub struct Prop {
     pub key: String,
     pub value: String,
+    /// The value is an item of a list in the front matter (`[a]` or `- a`), so a list of one is still a list.
+    pub list: bool,
 }
 
 /// How many inline fields one page keeps, and how long a value may be (OBS-2).
@@ -242,6 +244,26 @@ fn field_content(line: &str) -> (bool, &str) {
     (true, rest)
 }
 
+/// A line's quote depth and its fence marker after the quote marks: the character, the run length and whether nothing follows the run.
+fn fence_line(line: &str) -> (usize, Option<(char, usize, bool)>) {
+    let mut s = line;
+    let mut depth = 0;
+    loop {
+        let t = s.trim_start();
+        match t.strip_prefix('>') {
+            Some(rest) => { depth += 1; s = rest; }
+            None => { s = t; break; }
+        }
+    }
+    if let Some(c) = s.chars().next().filter(|c| matches!(c, '`' | '~')) {
+        let run = s.chars().take_while(|x| *x == c).count();
+        if run >= 3 {
+            return (depth, Some((c, run, s[run..].trim().is_empty())));
+        }
+    }
+    (depth, None)
+}
+
 /// The bracketed fields of a line: `[key:: value]` and `(key:: value)`, not inside a code span or a `[[wikilink]]`.
 fn bracket_fields(content: &[char], out: &mut Vec<(String, String)>) {
     let n = content.len();
@@ -268,6 +290,11 @@ fn bracket_fields(content: &[char], out: &mut Vec<(String, String)>) {
                 depth == 0
             });
             if let (Some(sep), Some(end)) = (sep, end) {
+                // `[text](address)` is a link, and a field has no address.
+                if c == '[' && content.get(end + 1) == Some(&'(') {
+                    at += 1;
+                    continue;
+                }
                 if sep < end {
                     let key: String = content[at + 1..sep].iter().collect();
                     let value: String = content[sep + 2..end].iter().collect();
@@ -288,13 +315,26 @@ fn bracket_fields(content: &[char], out: &mut Vec<(String, String)>) {
 /// the line. Any other line gives its `[key:: value]` and `(key:: value)` fields. A field with no value is skipped.
 pub fn fields(lines: &[&str], skip: usize) -> Vec<Field> {
     let mut out = Vec::new();
-    let mut fence: Option<&str> = None;
+    // The open fence: its character, its run length and how many `>` it sits inside.
+    let mut fence: Option<(char, usize, usize)> = None;
     for (at, line) in lines.iter().enumerate().skip(skip) {
-        if let Some(marker) = fence_of(line) {
-            fence = if fence == Some(marker) { None } else { fence.or(Some(marker)) };
+        let (depth, marker) = fence_line(line);
+        if let Some((c, len, d)) = fence {
+            if depth >= d {
+                // A fence closes on its own character, at least as long, with nothing after it.
+                if marker.is_some_and(|(mc, run, bare)| mc == c && run >= len && bare) {
+                    fence = None;
+                }
+                continue;
+            }
+            // The quote the fence was in has ended, and so has the fence.
+            fence = None;
+        }
+        if let Some((c, run, _)) = marker {
+            fence = Some((c, run, depth));
             continue;
         }
-        if fence.is_some() || !line.contains("::") {
+        if !line.contains("::") {
             continue;
         }
         let (item, content) = field_content(line);
@@ -375,7 +415,7 @@ pub fn properties(front: &str) -> Vec<Prop> {
         }
         let item = line.trim_start().strip_prefix('-').filter(|rest| rest.starts_with([' ', '\t'])).filter(|_| line.starts_with([' ', '\t', '-']));
         if let (Some(rest), Some(k)) = (item, &key) {
-            out.push(Prop { key: k.clone(), value: scalar(rest) });
+            out.push(Prop { key: k.clone(), value: scalar(rest), list: true });
             continue;
         }
         let Some((k, value)) = pair_of(line) else {
@@ -388,9 +428,9 @@ pub fn properties(front: &str) -> Vec<Prop> {
             continue;
         }
         if value.starts_with('[') && value.ends_with(']') {
-            out.extend(list_items(&value[1..value.len() - 1]).into_iter().filter(|v| !v.trim().is_empty()).map(|v| Prop { key: k.clone(), value: scalar(&v) }));
+            out.extend(list_items(&value[1..value.len() - 1]).into_iter().filter(|v| !v.trim().is_empty()).map(|v| Prop { key: k.clone(), value: scalar(&v), list: true }));
         } else {
-            out.push(Prop { key: k, value: scalar(&value) });
+            out.push(Prop { key: k, value: scalar(&value), list: false });
         }
         key = None;
     }

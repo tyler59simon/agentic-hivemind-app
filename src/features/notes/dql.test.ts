@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluate, inSource, parseDql, parseValue, pushedFolder, show, type DqlData, type DqlOutput, type DqlPage, type DqlQuery } from "./dql";
+import { evaluate, inSource, parseDql, parseValue, pushedSource, show, type DqlData, type DqlOutput, type DqlPage, type DqlQuery } from "./dql";
 
 const NOW = new Date(2026, 11, 2, 10, 30);
 
@@ -88,13 +88,17 @@ describe("sources", () => {
     expect(inSource(src('("Notes" or "Books") and !#idea'), dune)).toBe(true);
   });
 
-  it("names the folder the index may narrow to", () => {
-    expect(pushedFolder(query('LIST FROM "Books"').from)).toBe("Books");
-    expect(pushedFolder(query('LIST FROM #a and "Books"').from)).toBe("Books");
-    expect(pushedFolder(query('LIST FROM "Books" or "Notes"').from)).toBeNull();
-    expect(pushedFolder(query('LIST FROM -"Books"').from)).toBeNull();
-    expect(pushedFolder(query('LIST FROM "Books/Dune.md"').from)).toBeNull();
-    expect(pushedFolder(null)).toBeNull();
+  it("names the folder and the tag the index may narrow to", () => {
+    const of = (src: string) => pushedSource(query(`LIST FROM ${src}`).from);
+    expect(of('"Books"')).toEqual({ folder: "Books", tag: null });
+    expect(of("#book")).toEqual({ folder: null, tag: "book" });
+    expect(of('#a and "Books"')).toEqual({ folder: "Books", tag: "a" });
+    expect(of('(#a or #b) and "Books"')).toEqual({ folder: "Books", tag: null });
+    expect(of('"Books" or "Notes"')).toEqual({ folder: null, tag: null });
+    expect(of('-"Books"')).toEqual({ folder: null, tag: null });
+    expect(of('-#a')).toEqual({ folder: null, tag: null });
+    expect(of('"Books/Dune.md"')).toEqual({ folder: null, tag: null });
+    expect(pushedSource(null)).toEqual({ folder: null, tag: null });
   });
 });
 
