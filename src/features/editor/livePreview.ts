@@ -167,6 +167,8 @@ const tagClicks = EditorView.domEventHandlers({
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-tag]");
     if (!el || e.button !== 0 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return false;
     e.preventDefault();
+    // The search panel closes on a mousedown outside it; this one opens it.
+    e.stopPropagation();
     openTag(el.dataset.tag!);
     return true;
   },

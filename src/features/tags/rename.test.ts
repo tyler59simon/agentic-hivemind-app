@@ -32,6 +32,19 @@ describe("renameInText: tags in the text", () => {
     expect(r(text)).toEqual({ text, inline: 0, front: 0 });
   });
 
+  it("leaves a fence in a quote or a list, an inline code span over two lines, and a multi-line HTML comment alone", () => {
+    const text = [
+      "> ```", "> #old", "> ```", "",
+      "- item", "  ```", "  #old", "  ```", "",
+      "a `code", "#old` span", "",
+      "<!--", "#old", "-->", "",
+      "real #old",
+    ].join("\n");
+    const out = r(text);
+    expect(out.inline).toBe(1);
+    expect(out.text).toBe(text.replace("real #old", "real #new"));
+  });
+
   it("renames a tag in link text and in a list or table, and in the line after a fence", () => {
     const text = "[see #old](x.md)\n- item #old\n| a | #old |\n```\n#old\n```\nafter #old";
     expect(r(text).text).toBe("[see #new](x.md)\n- item #new\n| a | #new |\n```\n#old\n```\nafter #new");
@@ -86,7 +99,7 @@ describe("refuseName", () => {
   it("accepts a tag name and refuses the same tag, spaces, digits only and double slashes", () => {
     expect(refuseName("old", "#new")).toBeNull();
     expect(refuseName("old", "area/new")).toBeNull();
-    for (const bad of ["", "old", "#OLD", "a b", "123", "a//b", "a/"]) expect(refuseName("old", bad), bad).not.toBeNull();
+    for (const bad of ["", "old", "#OLD", "a b", "123", "a//b", "a/", "/new", "old//child", "#/new"]) expect(refuseName("old", bad), bad).not.toBeNull();
   });
 });
 

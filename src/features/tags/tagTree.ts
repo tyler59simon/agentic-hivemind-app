@@ -13,6 +13,18 @@ export interface TagNode {
   children: TagNode[];
 }
 
+/** The parts of a tag. A slash splits only between two other characters, so a tag the index holds with an empty part (`a//b`,
+ *  `/x`) stays whole in one part and every node keeps the exact indexed key. */
+function segments(tag: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 1; i < tag.length - 1; i++) {
+    if (tag[i] === "/" && tag[i - 1] !== "/" && tag[i + 1] !== "/") { out.push(tag.slice(start, i)); start = i + 1; }
+  }
+  out.push(tag.slice(start));
+  return out;
+}
+
 /** The tree of the tags of `pages` (each page's tags, lower case), most used first, then by name. */
 export function buildTagTree(pages: { tags: string[] }[]): TagNode[] {
   interface Work { name: string; tag: string; below: Set<number>; own: Set<number>; children: Map<string, Work> }
@@ -21,8 +33,7 @@ export function buildTagTree(pages: { tags: string[] }[]): TagNode[] {
     for (const tag of new Set(page.tags)) {
       let level = root;
       let path = "";
-      for (const part of tag.split("/")) {
-        if (!part) continue;
+      for (const part of segments(tag)) {
         path = path ? `${path}/${part}` : part;
         let node = level.get(part);
         if (!node) { node = { name: part, tag: path, below: new Set(), own: new Set(), children: new Map() }; level.set(part, node); }
@@ -37,7 +48,7 @@ export function buildTagTree(pages: { tags: string[] }[]): TagNode[] {
   function find(level: Map<string, Work>, path: string): Work | undefined {
     let node: Work | undefined;
     let at = level;
-    for (const part of path.split("/")) { node = at.get(part); if (!node) return undefined; at = node.children; }
+    for (const part of segments(path)) { node = at.get(part); if (!node) return undefined; at = node.children; }
     return node;
   }
   const done = (level: Map<string, Work>): TagNode[] =>

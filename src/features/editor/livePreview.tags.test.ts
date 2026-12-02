@@ -5,7 +5,7 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useNotesSearch } from "../search/store";
 import { livePreview } from "./livePreview";
 
@@ -58,5 +58,14 @@ describe("tags in Live", () => {
     const view = editor("#plan/q1 text\n\nend");
     view.contentDOM.querySelector<HTMLElement>(".cm-tag")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, shiftKey: true }));
     expect(useNotesSearch.getState().open).toBe(false);
+  });
+
+  it("does not let the mousedown that opens search reach the document, where the open panel would close itself", () => {
+    const view = editor("#plan/q1 text\n\nend");
+    const seen = vi.fn();
+    document.addEventListener("mousedown", seen);
+    view.contentDOM.querySelector<HTMLElement>(".cm-tag")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    document.removeEventListener("mousedown", seen);
+    expect(seen).not.toHaveBeenCalled();
   });
 });

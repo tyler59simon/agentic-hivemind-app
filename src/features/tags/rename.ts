@@ -4,6 +4,8 @@
 // lists as that tag and nothing else: never a code span, a fence, indented code, a link, an address or a block id.
 // `planTagRename` reads the pages and counts what would change; `applyTagRename` writes them, each page only while it has the
 // bytes the plan read.
+import { GFM, parser as baseParser } from "@lezer/markdown";
+import { richSyntax } from "../editor/rich/syntax";
 import { frontBlock } from "../notes/frontmatter";
 import { isTagName, tagKey, tagSpans } from "./tagRule";
 
@@ -84,6 +86,18 @@ function textLines(lines: string[], first: number): boolean[] {
   return plain;
 }
 
+const parser = baseParser.configure([GFM, richSyntax]);
+/** Nodes whose text is never a tag: code of every kind (also inside a quote or a list item, and spans over several lines), raw
+ *  HTML and comments, and math. */
+const SKIP = new Set(["FencedCode", "CodeBlock", "InlineCode", "HTMLBlock", "HTMLTag", "CommentBlock", "Comment", "InlineMath", "BlockMath", "ProcessingInstructionBlock"]);
+
+/** The ranges of `text` that are not page text, read from the whole document's syntax tree. */
+function skipRanges(text: string): [number, number][] {
+  const out: [number, number][] = [];
+  parser.parse(text).iterate({ enter: (n) => { if (SKIP.has(n.name)) { out.push([n.from, n.to]); return false; } } });
+  return out;
+}
+
 /** `text` with the tag `from` and the tags below it renamed to `to` (both without `#`; `from` in lower case). */
 export function renameInText(text: string, from: string, to: string): Renamed {
   let head = "";
@@ -101,13 +115,18 @@ export function renameInText(text: string, from: string, to: string): Renamed {
   }
   const lines = body.split("\n");
   const plain = textLines(lines, 0);
+  const skip = body.includes("#") ? skipRanges(body) : [];
+  const inSkip = (a: number, b: number) => skip.some(([f, t]) => a < t && b > f);
   let inline = 0;
+  let offset = 0;
   const out = lines.map((line, i) => {
+    const base = offset;
+    offset += line.length + 1;
     if (!plain[i] || !line.includes("#")) return line;
     let next = "";
     let at = 0;
     for (const span of tagSpans(line)) {
-      if (!under(span.tag, from)) continue;
+      if (!under(span.tag, from) || inSkip(base + span.from, base + span.to)) continue;
       const name = respell(line.slice(span.from + 1, span.to), from, to);
       if (name === null) continue;
       next += line.slice(at, span.from + 1) + name;
@@ -160,6 +179,7 @@ const isPage = (path: string) => /\.(md|markdown)$/i.test(path);
 export function refuseName(from: string, to: string): string | null {
   const name = to.trim().replace(/^#/, "");
   if (!isTagName(name)) return "A tag name has letters, digits, _, - and / (for a tag below another), at least one letter, and no space.";
+  if (name.startsWith("/") || name.endsWith("/") || name.includes("//")) return "A tag name cannot start or end with / or have an empty part (//).";
   if (tagKey(name) === from) return "That is the tag's name already.";
   return null;
 }

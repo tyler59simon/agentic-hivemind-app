@@ -151,6 +151,8 @@ describe("TaxonomyView (unified Tags view)", () => {
     expect(names()).toEqual(["#plan", "#q4-plan", "#technology"]);
     expect(tree.textContent).toContain("#plan 2 pages");
     const open = (label: string) => act(() => { tree.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(); });
+    // The arrow of a branch is a tab stop, so a keyboard user can open it.
+    expect(tree.querySelector<HTMLButtonElement>('button[aria-label="Expand #plan"]')!.tabIndex).toBe(0);
     open("Expand #plan");
     expect(names()).toEqual(["#plan", "#plan/q1", "#q4-plan", "#technology"]);
     open("Expand #plan/q1");

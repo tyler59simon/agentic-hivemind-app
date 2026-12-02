@@ -15,4 +15,11 @@ describe("buildTagTree", () => {
     expect(tree.map((n) => [n.tag, n.count, n.own])).toEqual([["x", 3, 0], ["a", 1, 1], ["b", 1, 1]]);
     expect(tree[0].children.map((n) => n.tag)).toEqual(["x/two", "x/one"]);
   });
+
+  it("keeps the exact indexed key of a tag with an empty part instead of normalizing it", () => {
+    const tree = buildTagTree([{ tags: ["a//b"] }, { tags: ["/x"] }, { tags: ["a/c"] }]);
+    const keys = (nodes: typeof tree): string[] => nodes.flatMap((n) => [n.tag, ...keys(n.children)]);
+    expect(keys(tree).sort()).toEqual(["/x", "a", "a//b", "a/c"]);
+    expect(tree.find((n) => n.tag === "a//b")?.own).toBe(1);
+  });
 });

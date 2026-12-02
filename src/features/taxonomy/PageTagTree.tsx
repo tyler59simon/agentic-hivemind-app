@@ -23,7 +23,7 @@ function Node({ node, depth, open, toggle, onRename }: { node: TagNode; depth: n
   return (
     <li role="treeitem" aria-expanded={branch ? isOpen : undefined} aria-level={depth + 1}>
       <div className="tag-row" style={{ paddingLeft: `${depth * 1.1}rem` }}>
-        <button type="button" className="tree-toggle" tabIndex={-1} aria-hidden={branch ? undefined : true} aria-label={branch ? `${isOpen ? "Collapse" : "Expand"} #${node.tag}` : undefined}
+        <button type="button" className="tree-toggle" tabIndex={branch ? 0 : -1} aria-hidden={branch ? undefined : true} aria-label={branch ? `${isOpen ? "Collapse" : "Expand"} #${node.tag}` : undefined}
           onClick={() => branch && toggle(node.tag)}>{branch ? (isOpen ? "▾" : "▸") : ""}</button>
         <button type="button" className="link-row" title={`Search for #${node.tag}`} onClick={() => openTag(node.tag)}>
           <span className="tag">#{node.tag}</span>{" "}<span className="muted small">{pages(node.count)}</span>
