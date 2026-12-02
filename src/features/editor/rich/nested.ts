@@ -14,6 +14,13 @@ const FIRST_PREFIX = /^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*$/;
 /** The first line's text from a container's start, for `parseCallout`. */
 export const headOf = (state: EditorState, node: SyntaxNode) => state.sliceDoc(node.from, state.doc.lineAt(node.from).to);
 
+/** The column (tabs go to the next multiple of 4, as CommonMark has it) at the character `idx` of `text`. */
+function colOf(text: string, idx: number): number {
+  let col = 0;
+  for (let i = 0; i < idx && i < text.length; i++) col += text[i] === "\t" ? 4 - (col % 4) : 1;
+  return col;
+}
+
 /** Where a container's own content starts on its first line: after the quote's `>` and its space, after a list item's
  *  marker and the spaces that follow it. */
 function contentStart(state: EditorState, c: SyntaxNode): number {
@@ -30,10 +37,13 @@ function contentStart(state: EditorState, c: SyntaxNode): number {
   return Math.min(line.to, mark.to + 1);
 }
 
-/** How many characters of `line` the first `upto` containers of `chain` take. A container that starts on the line
- *  takes everything up to its content; one that began earlier takes its quote mark or its indent. Null when a line does
- *  not carry the marks of a container (a lazy continuation). */
-function consumed(state: EditorState, chain: readonly SyntaxNode[], upto: number, line: { from: number; to: number; text: string }): number | null {
+type Row = { from: number; to: number; text: string };
+
+/** How many characters of `line` the first `upto` containers of `chain` take, given the list items' `widths` (columns).
+ *  A container that starts on the line takes everything up to its content; one that began earlier takes its quote mark
+ *  or its indent. Null when a nonblank line does not carry the marks of a container (a lazy continuation, which Reading
+ *  does not put in the block). */
+function consumed(state: EditorState, chain: readonly SyntaxNode[], upto: number, line: Row, widths: readonly (number | null)[]): number | null {
   let at = line.from;
   for (let j = 0; j < upto; j++) {
     const c = chain[j];
@@ -45,21 +55,40 @@ function consumed(state: EditorState, chain: readonly SyntaxNode[], upto: number
       if (!m) return null;
       at += m[0].length;
     } else {
-      const width = columnOf(state, chain, j);
-      if (width === null) return null;
-      at += /^[ \t]*/.exec(line.text.slice(at - line.from, at - line.from + width))![0].length;
+      const width = widths[j];
+      if (width === null || width === undefined) return null;
+      const rest = line.text.slice(at - line.from);
+      if (rest.trim() === "") { at = line.to; continue; }
+      // The line must be indented to the item's content column, in columns.
+      const start = colOf(line.text, at - line.from);
+      let i = 0, col = start;
+      while (col - start < width && (rest[i] === " " || rest[i] === "\t")) { col += rest[i] === "\t" ? 4 - (col % 4) : 1; i++; }
+      if (col - start < width) return null;
+      at += i;
     }
   }
   return at - line.from;
 }
 
-/** The width of list item `chain[j]`'s marker and indent, as a line inside the containers before it sees it. */
-function columnOf(state: EditorState, chain: readonly SyntaxNode[], j: number): number | null {
-  const item = chain[j];
-  const line = state.doc.lineAt(item.from);
-  const before = consumed(state, chain, j, line);
-  if (before === null) return null;
-  return contentStart(state, item) - (line.from + before);
+/** The width in columns of every list item of `chain` (marker and indent, as a line inside the containers before it sees
+ *  it; 0 for quotes), from the outermost inward so each is worked out once. */
+function widthsOf(state: EditorState, chain: readonly SyntaxNode[]): (number | null)[] {
+  const widths: (number | null)[] = [];
+  for (let j = 0; j < chain.length; j++) {
+    const item = chain[j];
+    if (item.name === "Blockquote") { widths.push(0); continue; }
+    const line = state.doc.lineAt(item.from);
+    const before = consumed(state, chain, j, line, widths);
+    if (before === null) { widths.push(null); continue; }
+    const mark = item.getChild("ListMark");
+    const next = mark?.nextSibling;
+    // Content on the marker's line starts at its column; otherwise (a bare marker) one column after the marker.
+    const end = next && next.from <= line.to ? next.from : (mark?.to ?? item.from) + 1;
+    const markCol = colOf(line.text, (mark?.to ?? item.from) - line.from);
+    const contentCol = next && next.from <= line.to ? colOf(line.text, end - line.from) : markCol + 1;
+    widths.push(contentCol - colOf(line.text, before));
+  }
+  return widths;
 }
 
 export interface Nested {
@@ -73,7 +102,7 @@ export interface Nested {
 }
 
 /** The containers a block sits in as drawing levels. */
-export function levelsOf(state: EditorState, chain: readonly SyntaxNode[], leafFrom: number): Level[] | null {
+export function levelsOf(state: EditorState, chain: readonly SyntaxNode[], leafFrom: number, widths = widthsOf(state, chain)): Level[] | null {
   const startLine = state.doc.lineAt(leafFrom);
   const out: Level[] = [];
   for (let j = 0; j < chain.length; j++) {
@@ -82,7 +111,7 @@ export function levelsOf(state: EditorState, chain: readonly SyntaxNode[], leafF
       out.push({ kind: "quote", callout: parseCallout(headOf(state, c))?.type ?? null });
       continue;
     }
-    const width = columnOf(state, chain, j);
+    const width = widths[j];
     if (width === null) return null;
     const first = state.doc.lineAt(c.from).number === startLine.number;
     const mark = c.getChild("ListMark");
@@ -98,19 +127,23 @@ export function nestedBlock(state: EditorState, chain: readonly SyntaxNode[], le
   const first = state.doc.lineAt(leaf.from), last = state.doc.lineAt(leaf.to);
   if (!FIRST_PREFIX.test(state.sliceDoc(first.from, leaf.from))) return null;
   const lens = [leaf.from - first.from];
+  const widths = widthsOf(state, chain);
   for (let n = first.number + 1; n <= last.number; n++) {
-    const len = consumed(state, chain, chain.length, state.doc.line(n));
+    const len = consumed(state, chain, chain.length, state.doc.line(n), widths);
     if (len === null) return null;
     lens.push(len);
   }
-  const levels = levelsOf(state, chain, leaf.from);
+  const levels = levelsOf(state, chain, leaf.from, widths);
   return levels && { from: first.from, to: last.to, lens, levels };
 }
 
 /** How much of `line` the containers `chain` take (the marks in front of what a block in them says). */
-export const marksOf = (state: EditorState, chain: readonly SyntaxNode[], line: { from: number; to: number; text: string }) =>
-  consumed(state, chain, chain.length, line);
+export const marksOf = (state: EditorState, chain: readonly SyntaxNode[], line: Row, widths = widthsOf(state, chain)) =>
+  consumed(state, chain, chain.length, line, widths);
 
 /** How much of `line` the containers before the last one take: where the last one's own marks start. */
-export const outerMarksOf = (state: EditorState, chain: readonly SyntaxNode[], line: { from: number; to: number; text: string }) =>
-  consumed(state, chain, chain.length - 1, line);
+export const outerMarksOf = (state: EditorState, chain: readonly SyntaxNode[], line: Row, widths = widthsOf(state, chain)) =>
+  consumed(state, chain, chain.length - 1, line, widths);
+
+/** The list item widths of `chain`, to pass to `marksOf` for every line of one callout. */
+export const chainWidths = widthsOf;

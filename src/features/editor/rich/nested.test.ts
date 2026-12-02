@@ -121,3 +121,25 @@ describe("blocks inside a list item or quote", () => {
     expect(shown(state)).toEqual(shown(stateOf(state.doc.toString(), state.selection.main.anchor)));
   });
 });
+
+describe("review fixes", () => {
+  it("builds 25 nested list levels with a nested block quickly", () => {
+    const lines: string[] = [];
+    for (let i = 0; i < 25; i++) lines.push(`${"  ".repeat(i)}- item ${i}`);
+    lines.push(`${"  ".repeat(25)}$$`, `${"  ".repeat(25)}x`, `${"  ".repeat(25)}$$`, "", "End");
+    const start = performance.now();
+    const state = stateOf(lines.join("\n"), 0);
+    expect(widgets(state).filter((w) => w.startsWith("NestedWidget(MathWidget)"))).toHaveLength(1);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
+  it("decorates a nested table once when one transaction changes many places in its list", () => {
+    const items = Array.from({ length: 60 }, (_, i) => `- item ${i}`).join("\n");
+    const doc = `${items}\n- ${TABLE.replace(/\n/g, "\n  ")}\n\nEnd`;
+    const state = stateOf(doc, doc.length);
+    const changes = Array.from({ length: 60 }, (_, i) => ({ from: doc.indexOf(`item ${i}`) + 4, insert: "x" }));
+    const after = state.update({ changes }).state;
+    expect(widgets(after).filter((w) => w.startsWith("NestedWidget(TableWidget)"))).toHaveLength(1);
+    expect(shown(after)).toEqual(shown(stateOf(after.doc.toString(), after.selection.main.anchor)));
+  });
+});

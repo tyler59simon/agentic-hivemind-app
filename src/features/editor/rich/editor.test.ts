@@ -14,6 +14,9 @@ import { registerDropTarget, routeDrop, setTerminalDrops } from "../../notes/dro
 import { attachAt, dropPictures, pastedPictures } from "./attach";
 import { editorExtensions, type CodeEditorProps } from "../CodeEditor";
 import { richContext, type RichContext } from "./context";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 import { richEditing, richLanguage, richPreview } from "./index";
 
 // CodeMirror measures text through ranges, which jsdom does not lay out.
@@ -43,6 +46,41 @@ function editor(doc: string, rich: RichContext, cursor = doc.length) {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 /** Ctrl+Z as the user presses it, through the editor's keymaps. */
 const ctrlZ = (view: EditorView) => view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "z", keyCode: 90, ctrlKey: true, bubbles: true, cancelable: true }));
+
+/** The page as Reading's parser (GFM) reads it. */
+const reading = (text: string) => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }).children;
+const noPositions = (n: unknown) => JSON.stringify(n, (k, v) => (k === "position" ? undefined : v));
+
+describe("a table inside a list item", () => {
+  /** Edit the first body cell of the grid in `doc`; returns the page after. */
+  function edit(doc: string) {
+    const view = editor(doc, ctx());
+    const cell = view.dom.querySelector<HTMLInputElement>('input[data-row="0"][data-col="0"]')!;
+    cell.value = "edited";
+    cell.dispatchEvent(new Event("input"));
+    return view.state.doc.toString();
+  }
+
+  it("does not take an unindented line after it into the table (it is a paragraph in Reading)", () => {
+    const doc = "- | a | b |\n  |---|---|\n  | 1 | 2 |\nOutside | text | keep me\n\nEnd";
+    const view = editor(doc, ctx());
+    // Not drawn as a grid, so no cell edit can rewrite the line.
+    expect(view.dom.querySelector("input")).toBeNull();
+    expect(view.state.doc.toString()).toBe(doc);
+    // With a blank line between them the table is drawn and the paragraph survives an edit.
+    const apart = "- | a | b |\n  |---|---|\n  | 1 | 2 |\n\nOutside | text | keep me";
+    expect(edit(apart).endsWith("\n\nOutside | text | keep me")).toBe(true);
+  });
+
+  it("keeps the continuation indent after a marker and a tab, and under a bare marker", () => {
+    const tabbed = edit("-\t| a | b |\n\t|---|---|\n\t| 1 | 2 |\n\nEnd");
+    expect(tabbed.split("\n").slice(0, 3).every((l, i) => i === 0 || l.startsWith("\t"))).toBe(true);
+    expect(noPositions(reading(tabbed)[0])).toContain('"type":"table"');
+    const bare = edit("-\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n\nEnd");
+    expect(bare.split("\n").slice(1, 4).every((l) => l.startsWith("  |"))).toBe(true);
+    expect(noPositions(reading(bare)[0])).toContain('"type":"table"');
+  });
+});
 
 describe("the table grid", () => {
   it("writes a table inside a quote back with `> ` on every row, and keeps a list item's indent", () => {

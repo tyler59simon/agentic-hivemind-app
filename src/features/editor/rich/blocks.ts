@@ -14,7 +14,7 @@ import { MapMode, StateField, type ChangeDesc, type EditorState, type Range, typ
 import { Decoration, EditorView, type DecorationSet, type WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { richContext, richDark, richLook, richRefresh, type RichContext } from "./context";
-import { headOf, marksOf, nestedBlock, outerMarksOf, levelsOf } from "./nested";
+import { chainWidths, headOf, marksOf, nestedBlock, outerMarksOf, levelsOf } from "./nested";
 import { parseCallout, parseEmbed } from "./parse";
 import { CalloutTitleWidget, EmbedWidget, MathWidget, MermaidWidget, NestedWidget, NestMarkWidget, PictureWidget, TableWidget, toggleCallout } from "./widgets";
 
@@ -115,6 +115,7 @@ function callout(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer:
   const nested = chain.length > 0;
   // A list item's indent (and its marker) is not part of the callout: it is drawn as a margin.
   const levels = nested ? levelsOf(state, chain, node.from) : [];
+  const widths = chainWidths(state, [...chain, node]);
   if (!levels) return;
   const own = [...chain, node];
   const active = !!outer?.active || state.selection.ranges.some((r) => r.from <= last.to && r.to >= first.from);
@@ -146,8 +147,8 @@ function callout(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], outer:
     for (let n = first.number + 1; n <= last.number; n++) {
       const line = state.doc.line(n);
       if (covered.some((r) => r.from <= line.from && r.to >= line.to)) continue;
-      const end = marksOf(state, own, line);
-      const base = outer ? outerMarksOf(state, own, line) : 0;
+      const end = marksOf(state, own, line, widths);
+      const base = outer ? outerMarksOf(state, own, line, widths) : 0;
       if (end !== null && base !== null && end > base) out.push(hide.range(line.from + base, line.from + end));
     }
   }
@@ -284,6 +285,15 @@ function full(state: EditorState, toggled: readonly number[], stamp: number): Bl
 /** Redraw the blocks in the ranges `dirty` (positions in the new page); `blocks` and `deco` are already mapped to it. */
 function redraw(d: Draw, blocks: readonly Block[], deco: DecorationSet, dirty: [number, number][]): { blocks: readonly Block[]; deco: DecorationSet } {
   // Merged, then done from the last range back, so the indexes of earlier ranges stay valid.
+  // Each range first grows to the whole top-level blocks it touches, so many edits inside one list (Replace All) are one
+  // range and the list is walked, and decorated, once.
+  dirty = dirty.map(([lo, hi]): [number, number] => {
+    for (let i = firstEnding(blocks, lo); i < blocks.length && blocks[i].from <= hi; i++) {
+      lo = Math.min(lo, blocks[i].from);
+      hi = Math.max(hi, blocks[i].to);
+    }
+    return [lo, hi];
+  });
   dirty.sort((a, b) => a[0] - b[0]);
   const merged: [number, number][] = [];
   for (const r of dirty) {
