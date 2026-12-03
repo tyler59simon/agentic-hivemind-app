@@ -74,12 +74,19 @@ function Field({ row, type, disabled, onSet, onOpen }: { row: PropRow; type: Pro
   const fits = mismatch(type, row.value) === null;
   // A date and time box holds `YYYY-MM-DDTHH:mm`; a page may have a space or seconds.
   const initial = fits && type === "datetime" ? shown.replace(/^(\S+) /, "$1T").slice(0, 16) : shown;
-  const commit = (raw: string) => { if (raw !== initial) onSet(valueOfField(type, raw)); };
+  // Leaving the box writes only what was edited. Enter writes the text as the type reads it even when the text is unchanged, so
+  // a value stored as `"2026"` under Number is repaired by entering 2026 again.
+  const commit = (raw: string, enter = false) => {
+    if (raw === initial && !enter) return;
+    const next = valueOfField(type, raw);
+    if (JSON.stringify(next) !== JSON.stringify(row.value)) onSet(next);
+  };
   const plain = (kind: string, className?: string, placeholder?: string) => (
     <input
       // A new key gives the field a fresh value when the page text changes under it.
-      key={shown} aria-label={label} className={className} defaultValue={initial} disabled={disabled} type={kind} placeholder={placeholder}
-      onBlur={(e) => commit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+      // The editor type is in the key: an uncontrolled box kept across a change of type would hold the old type's text.
+      key={`${kind}:${shown}`} aria-label={label} className={className} defaultValue={initial} disabled={disabled} type={kind} placeholder={placeholder}
+      onBlur={(e) => commit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { commit(e.currentTarget.value, true); e.currentTarget.blur(); } }}
     />
   );
   if (!fits) return plain("text", undefined, type === "multitext" || type === "tags" || type === "aliases" ? "a, b, c" : undefined);
@@ -109,6 +116,8 @@ export function PropertiesPanel({ docKey, readOnly, onOpenLink }: { docKey: stri
   const client = useQueryClient();
   const typed = useQuery({ ...typesQuery(notebook), enabled: notebook !== "" });
   const types: TypeMap = typed.data ?? FIXED;
+  // Until the map has arrived a key's type is not known: adding a property or changing a type then could use the wrong one.
+  const loaded = notebook === "" || typed.isSuccess;
   const read = useMemo(() => readProps(text), [text]);
   const rows = read.state === "ok" ? read.props : [];
   const [adding, setAdding] = useState<{ name: string; kind: PropType } | null>(null);
@@ -136,7 +145,7 @@ export function PropertiesPanel({ docKey, readOnly, onOpenLink }: { docKey: stri
   const forced = adding ? typeOf(types, adding.name.trim()) : undefined;
   const add = () => {
     const name = adding?.name.trim() ?? "";
-    if (!adding || !name) return;
+    if (!adding || !name || !loaded) return;
     if (rows.some((r) => r.key === name)) { toast(`This page already has a property named ${name}.`, "warn"); return; }
     // A name the notebook has a type for keeps it; a new name gets the chosen one, as in Obsidian.
     const type = forced ?? adding.kind;
@@ -167,8 +176,9 @@ export function PropertiesPanel({ docKey, readOnly, onOpenLink }: { docKey: stri
                       {wrong && <TriangleAlert size="1em" aria-hidden className="props-warn-icon" />}
                       <select
                         className="props-type" aria-label={`Property type of ${row.key}`} title="Type of this property in every page of the notebook"
-                        value={type} disabled={fixed || !notebook} onChange={(e) => void setType(row.key, e.target.value as PropType)}
+                        value={fixed || typeOf(types, row.key) ? type : ""} disabled={fixed || !notebook || !loaded} onChange={(e) => void setType(row.key, e.target.value as PropType)}
                       >
+                        {!fixed && typeOf(types, row.key) === undefined && <option value="" disabled>{TYPE_LABEL[type]} (guessed)</option>}
                         {(fixed ? [{ id: type, label: TYPE_LABEL[type] }] : PICKABLE).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
                       </select>
                       {!readOnly && <button type="button" className="ghost icon" aria-label={`Remove property ${row.key}`} title="Remove" onClick={() => change((current) => removeProp(current, row.key))}><X size="1em" aria-hidden /></button>}
@@ -183,10 +193,10 @@ export function PropertiesPanel({ docKey, readOnly, onOpenLink }: { docKey: stri
             ? (
               <form className="props-add" onSubmit={(e) => { e.preventDefault(); add(); }}>
                 <input autoFocus aria-label="Property name" placeholder="Name" value={adding.name} onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
-                <select aria-label="Property type" value={forced ?? adding.kind} disabled={forced !== undefined} onChange={(e) => setAdding({ ...adding, kind: e.target.value as PropType })}>
+                <select aria-label="Property type" value={forced ?? adding.kind} disabled={forced !== undefined || !loaded} onChange={(e) => setAdding({ ...adding, kind: e.target.value as PropType })}>
                   {(forced ? [{ id: forced, label: TYPE_LABEL[forced] }] : PICKABLE).map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
                 </select>
-                <button type="submit" className="primary" disabled={!adding.name.trim()}>Add</button>
+                <button type="submit" className="primary" disabled={!adding.name.trim() || !loaded}>Add</button>
                 <button type="button" onClick={() => setAdding(null)}>Cancel</button>
               </form>
             )

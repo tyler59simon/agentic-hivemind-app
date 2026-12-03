@@ -1,6 +1,7 @@
 // The three writes of NS-7B, each one change to one page through `changePage`: ticking a task, setting a property and
 // clearing one.
-import { fromText, readProps, removeProp, setProp, type PropValue } from "./frontmatter";
+import { readProps, removeProp, setProp, type PropValue } from "./frontmatter";
+import { valueForType, type PropType } from "./propertyTypes";
 import { changePage, type Written } from "./pageWrite";
 import { isoDate, sameTask, tickAnyLines } from "./tasks";
 
@@ -56,7 +57,7 @@ export function splitList(raw: string): string[] {
 /** What was typed into a table cell, written to the page: the kind of the property is read from the page's own text (a
  *  list stays a list, even with one item), and typing nothing clears it. `was` is what the cell showed; an open page whose
  *  unsaved text now holds something else for the key is refused, so a newer unsaved value is not overwritten. */
-export function setPageCell(page: { notebook: string; path: string; hash?: string }, key: string, raw: string, was: string): Promise<Written> {
+export function setPageCell(page: { notebook: string; path: string; hash?: string }, key: string, raw: string, was: string, type?: PropType): Promise<Written> {
   return changePage({
     ref: { notebook: page.notebook, path: page.path },
     expected: page.hash,
@@ -67,7 +68,8 @@ export function setPageCell(page: { notebook: string; path: string; hash?: strin
       if (!raw.trim()) return removeProp(text, key);
       const read = readProps(text);
       const row = read.state === "ok" ? read.props.find((p) => p.key === key) : undefined;
-      return setProp(text, key, row?.kind === "list" ? splitList(raw) : fromText(raw));
+      const listy = type === "multitext" || type === "tags" || type === "aliases";
+      return setProp(text, key, row?.kind === "list" || listy ? splitList(raw) : valueForType(type, raw));
     },
   });
 }

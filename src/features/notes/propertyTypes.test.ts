@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (cmd) {
       case "notebooks_list": return Object.keys(metas).map((id) => ({ id, title: id, path: id }));
       case "notebook_meta_get": return metas[args.id as string] ?? {};
-      case "notebook_meta_set": metas[args.id as string] = { ...(metas[args.id as string] as object), ...(args.patch as object) }; return metas[args.id as string];
+      case "notebook_property_type_set": { const m = (metas[args.id as string] ?? {}) as { propertyTypes?: object }; metas[args.id as string] = { ...m, propertyTypes: { ...m.propertyTypes, [args.name as string]: args.kind } }; return metas[args.id as string]; }
       case "obsidian_setting": if (vaults[args.notebook as string] === "bad") throw new Error("not valid JSON"); return vaults[args.notebook as string] ?? null;
       case "index_property_keys": return [{ key: "rating", pages: 3 }];
     }
@@ -20,6 +20,17 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const t = await import("./propertyTypes");
+
+describe("a typed cell or board column", () => {
+  it("reads the text typed into it by the property's type", () => {
+    expect(t.valueForType("number", "1e3")).toBe(1000);
+    expect(t.valueForType("number", "twelve")).toBe("twelve");
+    expect(t.valueForType("text", "12")).toBe("12");
+    expect(t.valueForType("checkbox", "TRUE")).toBe(true);
+    expect(t.valueForType(undefined, "12")).toBe(12);
+    expect(t.valueForType(undefined, "1e3")).toBe("1e3");
+  });
+});
 
 beforeEach(() => { sent.length = 0; metas = {}; vaults = {}; });
 
@@ -46,12 +57,13 @@ describe("the type map", () => {
     expect(await t.loadTypes("none")).toEqual({ tags: "tags", aliases: "aliases", cssclasses: "multitext" });
   });
 
-  it("writes a type to the sidecar only, keeping the other types, and refuses a fixed name", async () => {
+  it("sets one key through the Rust command, which merges it under the sidecar lock, and refuses a fixed name", async () => {
     metas = { a: { propertyTypes: { keep: "date" }, other: 1 } };
     vaults = { a: { types: { year: "text" } } };
     await t.setPropertyType("a", "year", "number");
     expect(metas.a).toEqual({ propertyTypes: { keep: "date", year: "number" }, other: 1 });
-    expect(sent.map((s) => s.cmd)).toEqual(["notebook_meta_get", "notebook_meta_set"]);
+    // One call that names the key: the webview does not read the whole map and write it back, so two changes at once cannot drop each other.
+    expect(sent).toEqual([{ cmd: "notebook_property_type_set", args: { id: "a", name: "year", kind: "number" } }]);
     await expect(t.setPropertyType("a", "tags", "text")).rejects.toThrow("fixed type");
   });
 

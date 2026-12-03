@@ -15,7 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     switch (cmd) {
       case "index_property_keys": if (keys === "fail") throw "The index is being rebuilt"; return keys;
       case "notebook_meta_get": return { propertyTypes: sidecar };
-      case "notebook_meta_set": writes.push(a.patch); sidecar = (a.patch as { propertyTypes: Record<string, string> }).propertyTypes; return {};
+      case "notebook_property_type_set": writes.push({ [a.name as string]: a.kind }); sidecar = { ...sidecar, [a.name as string]: a.kind as string }; return {};
       case "obsidian_setting": return a.name === "types.json" ? { types: { Year: "number" } } : null;
     }
     return null;
@@ -59,7 +59,7 @@ describe("the properties list of a notebook", () => {
     const select = document.querySelector<HTMLSelectElement>("[aria-label='Type of rating']")!;
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "number"); select.dispatchEvent(new Event("change", { bubbles: true })); });
     await settle();
-    expect(writes).toEqual([{ propertyTypes: { keep: "date", rating: "number" } }]);
+    expect(writes).toEqual([{ rating: "number" }]);
     expect(document.querySelector<HTMLSelectElement>("[aria-label='Type of rating']")!.value).toBe("number");
   });
 

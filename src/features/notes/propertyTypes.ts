@@ -3,8 +3,8 @@
 // over a vault's `.obsidian/types.json` (`{"types": {"year": "number"}}`, read only: Hivemind never writes into `.obsidian`).
 // `tags`, `aliases` and `cssclasses` have fixed types. A name with no type is guessed from its value, as before.
 import { invoke } from "@tauri-apps/api/core";
-import { listNotebooks, notebookMeta, obsidianSetting, setNotebookMeta } from "../../lib/notebooks";
-import type { PropKind, PropValue } from "./frontmatter";
+import { listNotebooks, notebookMeta, obsidianSetting } from "../../lib/notebooks";
+import { fromText, type PropKind, type PropValue } from "./frontmatter";
 
 export type PropType = "text" | "multitext" | "number" | "checkbox" | "date" | "datetime" | "tags" | "aliases";
 export type TypeMap = Record<string, PropType>;
@@ -134,13 +134,21 @@ export async function typesFor(notebooks: string[]): Promise<TypeMap> {
   }
 }
 
-/** Set the type of `key` for the whole notebook: written to the sidecar, never to `.obsidian/types.json`. Rust keeps the
- *  sidecar's other keys. A fixed name is refused. */
+/** Set the type of `key` for the whole notebook: written to the sidecar, never to `.obsidian/types.json`. Rust merges this one
+ *  key into the sidecar's `propertyTypes` under its write lock, so two changes at once keep each other. A fixed name is refused. */
 export async function setPropertyType(notebook: string, key: string, type: PropType): Promise<void> {
   if (Object.prototype.hasOwnProperty.call(FIXED, key)) throw new Error(`${key} has a fixed type`);
-  const meta = await notebookMeta(notebook);
-  const next = { ...pairs(meta.propertyTypes), [key]: type };
-  await setNotebookMeta(notebook, { propertyTypes: next });
+  await invoke("notebook_property_type_set", { id: notebook, name: key, kind: type });
+}
+
+/** The value text typed into a table cell or a board column stands for in a property of `type` (none: `fromText`): a number
+ *  accepts what `typedNumber` does (`1e3`), a checkbox `true` or `false` in any case; anything else stays text. A list is the
+ *  caller's, as it needs the cell's own splitting. */
+export function valueForType(type: PropType | undefined, text: string): PropValue {
+  if (type === "number") return NUMBER.test(text) ? Number(text) : text;
+  if (type === "checkbox") { const t = text.trim().toLowerCase(); return t === "true" ? true : t === "false" ? false : text; }
+  if (type === "text" || type === "date" || type === "datetime") return text;
+  return fromText(text);
 }
 
 /** One front matter key of a notebook and the number of its pages that have it, from the index. */

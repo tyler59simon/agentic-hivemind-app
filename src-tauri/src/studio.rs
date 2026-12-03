@@ -307,6 +307,17 @@ pub async fn notebook_meta_set(state: State<'_, AppState>, id: String, patch: Va
     blocking(move || sidecar::write(&root, &fallback, &patch).map(|(merged, _)| merged)).await
 }
 
+/// Set one property type of a notebook (OBS-2 Stage G): the sidecar's other types are merged under its write lock.
+#[tauri::command]
+pub async fn notebook_property_type_set(state: State<'_, AppState>, id: String, name: String, kind: String) -> Result<Value, String> {
+    if !["text", "multitext", "number", "checkbox", "date", "datetime"].contains(&kind.as_str()) {
+        return Err(format!("\"{kind}\" is not a type a property can be set to"));
+    }
+    let (root, _) = root_of(&state, &id)?;
+    let fallback = meta_fallback(&state, &id);
+    blocking(move || sidecar::set_property_type(&root, &fallback, &name, &kind).map(|(merged, _)| merged)).await
+}
+
 /// The files of an Obsidian vault's `.obsidian` folder that Hivemind reads: the daily notes and templates settings (NS-7A)
 /// `app.json` for the attachment and link settings (NS-9A) and `types.json` for property types (OBS-2 Stage G). Hivemind reads nothing else there (`inside` and `visible`
 /// keep every other hidden part out of reach) and never writes there.

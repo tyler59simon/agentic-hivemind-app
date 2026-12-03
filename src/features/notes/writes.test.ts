@@ -214,6 +214,16 @@ describe("a table cell", () => {
     expect(files.get("C.md")).toBe(page("tags: [x, y]\nstatus: todo"));
   });
 
+  it("reads a cell by the notebook's type for the property: 1e3 is a number in a Number column, 12 stays text in a Text one", async () => {
+    files.set("C.md", page("pages: 1\ncode: x\nflag: false"));
+    await setPageCell(at("C.md"), "pages", "1e3", "1", "number");
+    expect(files.get("C.md")).toBe(page("pages: 1000\ncode: x\nflag: false"));
+    await setPageCell(at("C.md"), "code", "12", "x", "text");
+    expect(files.get("C.md")).toBe(page('pages: 1000\ncode: "12"\nflag: false'));
+    await setPageCell(at("C.md"), "flag", "TRUE", "false", "checkbox");
+    expect(files.get("C.md")).toBe(page('pages: 1000\ncode: "12"\nflag: true'));
+  });
+
   it("splits a list at commas outside quotes only, and a scalar with commas stays one text", async () => {
     expect(splitList('"a, b", c, \'d\', don\'t')).toEqual(["a, b", "c", "d", "don't"]);
     files.set("C.md", page('tags: [a, b]\ntitle: x'));

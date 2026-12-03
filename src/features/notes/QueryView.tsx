@@ -8,7 +8,8 @@ import { notebooksQuery, pageTitle } from "../../lib/notebooks";
 import { INDEX_KEY } from "../../lib/noteindex";
 import { toast } from "../../ui/toast";
 import { openPage } from "./actions";
-import { fromText, type PropValue } from "./frontmatter";
+import type { PropValue } from "./frontmatter";
+import { loadTypes, typeOf, valueForType } from "./propertyTypes";
 import { refreshLists } from "./pageWrite";
 import { columnsOf, parseSpecText, runQuery, valueOf, type QueryRow, type QuerySpec } from "./queries";
 import { clearPageProperty, setPageCell, setPageProperty } from "./writes";
@@ -27,7 +28,7 @@ export function useWriteProp() {
     const page = { notebook: row.notebook, path: row.path, hash: row.hash };
     try {
       const out = value === null ? await clearPageProperty(page, key)
-        : typeof value === "object" && !Array.isArray(value) ? await setPageCell(page, key, value.cell, value.was)
+        : typeof value === "object" && !Array.isArray(value) ? await setPageCell(page, key, value.cell, value.was, typeOf(await loadTypes(row.notebook), key))
         : await setPageProperty(page, key, value);
       if (out === "unsaved") toast(`Changed in the open page ${pageTitle(row.path)}. It has unsaved edits, so save it to keep the change.`, "info");
       return true;
@@ -131,7 +132,7 @@ function Board({ spec, rows, write }: { spec: QuerySpec; rows: QueryRow[]; write
     const held = row.props[group];
     if (Array.isArray(held) && held.length > 1) { toast(`${pageTitle(row.path)} has several values for ${group}, so Hivemind does not move it.`, "warn"); return; }
     setMoved((m) => ({ ...m, [id]: column }));
-    if (!(await write(row, group, column === NONE ? null : fromText(column)))) setMoved((m) => { const { [id]: _gone, ...rest } = m; return rest; });
+    if (!(await write(row, group, column === NONE ? null : valueForType(typeOf(await loadTypes(row.notebook), group), column)))) setMoved((m) => { const { [id]: _gone, ...rest } = m; return rest; });
   };
   const fields = columnsOf(spec).filter((c) => c !== group && c !== "title");
   return (

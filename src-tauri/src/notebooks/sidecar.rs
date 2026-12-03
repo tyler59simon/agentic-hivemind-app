@@ -131,10 +131,27 @@ pub fn merge(current: Value, patch: &Value) -> Result<Value, String> {
 /// Write the merged settings: into the notebook when possible, else into `fallback`. Returns the settings and where
 /// they went.
 pub fn write(root: &Path, fallback: &Path, patch: &Value) -> Result<(Value, PathBuf), String> {
+    write_with(root, fallback, |_| patch.clone())
+}
+
+/// Set one property type (`propertyTypes.<name>`) with the other types read and kept under the write lock, so two changes at
+/// once cannot drop each other (OBS-2 Stage G).
+pub fn set_property_type(root: &Path, fallback: &Path, name: &str, kind: &str) -> Result<(Value, PathBuf), String> {
+    write_with(root, fallback, |current| {
+        let mut types = current.get("propertyTypes").and_then(Value::as_object).cloned().unwrap_or_default();
+        types.insert(name.to_string(), Value::from(kind));
+        serde_json::json!({ "propertyTypes": types })
+    })
+}
+
+/// `write` with the patch made from the settings as read under the lock.
+fn write_with(root: &Path, fallback: &Path, patch_of: impl FnOnce(&Value) -> Value) -> Result<(Value, PathBuf), String> {
     let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     // One read of the notebook copy decides both what is merged and which copy the fallback replaces.
     let (copy_path, copy_bytes) = notebook_copy(root);
-    let merged = merge(Value::Object(current((copy_path.as_deref(), copy_bytes.as_deref()), fallback)), patch)?;
+    let now = Value::Object(current((copy_path.as_deref(), copy_bytes.as_deref()), fallback));
+    let patch = patch_of(&now);
+    let merged = merge(now, &patch)?;
     let mut text = serde_json::to_vec_pretty(&merged).map_err(|e| e.to_string())?;
     text.push(b'\n');
     if text.len() > MAX_BYTES {
@@ -287,6 +304,28 @@ mod tests {
         assert_eq!(saved[BASE_KEY], crate::files::sha256(&std::fs::read(&notebook_copy).unwrap()));
         assert!(!old_base_of(&fallback).exists());
         assert_eq!(read(&root, &fallback), json!({ "version": 1, "inbox": "Kept.md", "daily": "YYYY", "templates": "T" }));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn property_type_changes_from_many_threads_are_all_kept() {
+        let root = scratch();
+        let fallback = root.join("app").join("nb-1.json");
+        write(&root, &fallback, &json!({ "pinned": ["A.md"] })).unwrap();
+        let threads: Vec<_> = (0..16)
+            .map(|i| {
+                let (root, fallback) = (root.clone(), fallback.clone());
+                std::thread::spawn(move || {
+                    set_property_type(&root, &fallback, &format!("k{i}"), "number").unwrap();
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let saved = read(&root, &fallback);
+        assert_eq!(saved["propertyTypes"].as_object().unwrap().len(), 16);
+        assert_eq!(saved["pinned"], json!(["A.md"]));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
