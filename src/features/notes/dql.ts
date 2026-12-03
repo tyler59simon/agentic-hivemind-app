@@ -500,6 +500,8 @@ export interface TaskOut {
   page: PageRef; line: number; done: boolean;
   /** The character in the box and its type (Stage C), and the Tasks plugin dates and recurrence of the line. */
   status: string; statusType: StatusType; marks: TaskMarks;
+  /** The due date the index read (the emoji, the field or the tail). */
+  due: string | null;
   /** The text the index holds (a tick checks it). */
   raw: string;
   /** The text with its tail, markers and bracketed fields left out. */
@@ -1021,7 +1023,7 @@ export function evaluate(q: DqlQuery, data: DqlData, now: Date = new Date()): Dq
       rows: rows.map((r) => ({ ...out(r), cells: q.columns.map((c) => evalExpr(c.expr, r.scope, now)) })),
     };
   }
-  const taskOf = (r: Row): TaskOut => ({ page: refOf(r.page!), line: r.task!.line, done: r.task!.done, ...markOf(r.task!), raw: r.task!.text, text: shownTaskText(r.task!.text), fields: r.own ?? [], sha256: r.page!.sha256 });
+  const taskOf = (r: Row): TaskOut => ({ page: refOf(r.page!), line: r.task!.line, done: r.task!.done, due: r.task!.due ?? null, ...markOf(r.task!), raw: r.task!.text, text: shownTaskText(r.task!.text), fields: r.own ?? [], sha256: r.page!.sha256 });
   const groups: { page: PageRef | null; key: Val | undefined; tasks: TaskOut[] }[] = [];
   let count = 0;
   if (rows.some((r) => r.members)) {

@@ -17,6 +17,9 @@ describe("parseRecurrence", () => {
     expect(parseRecurrence("every 2 weeks")).toMatchObject({ freq: "week", interval: 2 });
     expect(parseRecurrence("every week on Monday")).toMatchObject({ freq: "week", weekdays: [0] });
     expect(parseRecurrence("every week on Friday, Monday and Wed")).toMatchObject({ weekdays: [0, 2, 4] });
+    expect(parseRecurrence("every week on Monday, Wednesday, and Friday")).toMatchObject({ weekdays: [0, 2, 4] });
+    expect(parseRecurrence("every week on Monday and Friday")).toMatchObject({ weekdays: [0, 4] });
+    expect(parseRecurrence("every week on and")).toBeNull();
     expect(parseRecurrence("every Sunday")).toMatchObject({ freq: "week", weekdays: [6] });
     expect(parseRecurrence("every weekday")).toMatchObject({ freq: "week", weekdays: [0, 1, 2, 3, 4] });
     expect(parseRecurrence("every weekend")).toMatchObject({ weekdays: [5, 6] });

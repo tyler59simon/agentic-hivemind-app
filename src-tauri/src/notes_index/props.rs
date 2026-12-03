@@ -131,7 +131,13 @@ fn recurrence_mark(text: &str) -> Option<String> {
         } else {
             continue;
         };
-        let words: String = c[after..].iter().take_while(|ch| ch.is_ascii_alphanumeric() || matches!(**ch, ',' | ' ' | '!')).collect();
+        let mut words: String = c[after..].iter().take_while(|ch| ch.is_ascii_alphanumeric() || matches!(**ch, ',' | ' ' | '!')).collect();
+        // The words stop before the next Dataview field (`due::`): a last word followed by a colon, after a space, is its name.
+        if c.get(after + words.chars().count()) == Some(&':') {
+            if let Some(space) = words.rfind(' ').filter(|at| words[at + 1..].chars().all(|ch| ch.is_ascii_alphabetic()) && at + 1 < words.len()) {
+                words.truncate(space);
+            }
+        }
         let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
         let every = words.len() > 6 && words[..6].eq_ignore_ascii_case("every ");
         return every.then_some(words);

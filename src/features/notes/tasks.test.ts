@@ -258,3 +258,31 @@ describe("ticking a task with a custom status", () => {
     expect(tickLine("- [x] a", false)).toBe("- [ ] a");
   });
 });
+
+describe("Stage C review fixes", () => {
+  const TODAY = "2026-12-02";
+
+  it("leaves the block id on the ticked line and off the next occurrence", () => {
+    expect(tickLines("- [ ] a 🔁 every week 📅 2026-12-07 ^abc-1", true, TODAY)).toEqual([
+      "- [ ] a 🔁 every week 📅 2026-12-14",
+      "- [x] a 🔁 every week 📅 2026-12-07 ✅ 2026-12-02 ^abc-1",
+    ]);
+  });
+
+  it("stops the recurrence at the next Dataview field", () => {
+    expect(marksOf("a 🔁 every week due:: 2026-12-07").recurrence).toBe("every week");
+    expect(marksOf("a 🔁 every week due:: 2026-12-07").recurrence).not.toContain("due");
+    expect(displayText("a 🔁 every week due:: 2026-12-07")).toBe("a due:: 2026-12-07");
+    expect(tickLines("- [ ] a 🔁 every week due:: 2026-12-07", true, TODAY)![0]).toBe("- [ ] a 🔁 every week due:: 2026-12-14");
+  });
+
+  it("removes a Dataview completion field when the box is cleared and when it is replaced", () => {
+    expect(tickLine("- [x] a [due:: 2026-12-01] [completion:: 2026-12-02]", false)).toBe("- [ ] a [due:: 2026-12-01]");
+    expect(tickLine("- [x] a (completion:: 2026-12-02)", false)).toBe("- [ ] a");
+    expect(tickLine("- [x] a completion:: 2026-12-02", false)).toBe("- [ ] a");
+    expect(tickLines("- [ ] a [repeat:: every day] [due:: 2026-12-01] [completion:: 2026-11-01]", true, TODAY)).toEqual([
+      "- [ ] a [repeat:: every day] [due:: 2026-12-02]",
+      "- [x] a [repeat:: every day] [due:: 2026-12-01] [completion:: 2026-12-02]",
+    ]);
+  });
+});

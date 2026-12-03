@@ -30,7 +30,7 @@ function weekdayOf(word: string): number {
 
 /** A list of weekday names, `Monday, Wednesday and Friday`, as sorted weekdays; null when anything in it is not a weekday. */
 function weekdayList(text: string): number[] | null {
-  const words = text.split(/\s*,\s*|\s+and\s+|\s+/).filter(Boolean);
+  const words = text.split(/\s*,\s*|\s+/).filter((w) => w && w.toLowerCase() !== "and");
   if (!words.length) return null;
   const days = words.map(weekdayOf);
   return days.includes(-1) ? null : [...new Set(days)].sort((a, b) => a - b);

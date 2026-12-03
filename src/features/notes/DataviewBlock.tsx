@@ -38,6 +38,7 @@ function Task({ task }: { task: TaskOut }) {
     <li className={task.done ? "done" : ""}>
       <input type="checkbox" checked={task.done} disabled={busy} aria-label={`${task.done ? "Reopen" : "Tick"} ${task.text}`} onChange={(e) => void tick(e.target.checked)} />
       <span className="task-text">{task.text}</span>
+      {task.due && !task.fields.some(([k]) => k.toLowerCase() === "due") && <span className="chip small" title="Due date">{task.due}</span>}
       <TaskChips marks={{ statusType: task.statusType, ...task.marks }} skip={task.fields.map(([k]) => k.toLowerCase())} />
       {task.fields.map(([k, v], i) => <span key={`${k}${i}`} className="dv-field"><span className="dv-key">{k}</span> <span className="dv-val">{v}</span></span>)}
     </li>

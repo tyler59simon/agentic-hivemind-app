@@ -253,7 +253,7 @@ describe("a TASK block with Tasks plugin marks (OBS-2 Stage C)", () => {
     expect(items().map((li) => li.querySelector(".task-text")!.textContent)).toEqual(["write", "drop", "water", "paid"]);
     expect(chips(items()[0])).toEqual(["in progress", "starts 2026-12-01", "scheduled 2026-12-02"]);
     expect(chips(items()[1])).toEqual(["cancelled", "cancelled 2026-12-03"]);
-    expect(chips(items()[2])).toEqual(["every week"]);
+    expect(chips(items()[2])).toEqual(["2026-12-07", "every week"]);
     expect(items()[2].querySelector(".dv-field")!.textContent).toContain("2026-12-05");
     expect(chips(items()[3])).toEqual(["done 2026-12-02"]);
   });
@@ -274,5 +274,27 @@ describe("a TASK block with Tasks plugin marks (OBS-2 Stage C)", () => {
     const stamp = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
     expect(calls.filter((c) => c.cmd === "file_save")).toHaveLength(1);
     expect(files.get("Plan.md")).toBe(`# Plan\n- [/] write 🛫 2026-12-01 ⏳ 2026-12-02\n- [-] drop ❌ 2026-12-03\n- [ ] water 🔁 every week 📅 2026-12-14 [scheduled:: 2026-12-12]\n- [x] water 🔁 every week 📅 2026-12-07 [scheduled:: 2026-12-05] ✅ ${stamp}\n- [x] paid ✅ 2026-12-02\n`);
+  });
+});
+
+describe("the due date in a TASK block", () => {
+  const TEXT = "# Plan\n- [ ] emoji 📅 2026-12-01\n- [ ] field [due:: 2026-12-01]\n";
+  beforeEach(() => {
+    pages = [make("Plan.md", TEXT, {
+      fields: [{ line: 3, item: true, key: "due", value: "2026-12-01" }],
+      tasks: [
+        { line: 2, done: false, text: "emoji 📅 2026-12-01", due: "2026-12-01", owner: null, priority: null },
+        { line: 3, done: false, text: "field [due:: 2026-12-01]", due: "2026-12-01", owner: null, priority: null },
+      ],
+    })];
+  });
+
+  it("shows it once for the emoji form and once, as the field, for the Dataview form", async () => {
+    await render(<DataviewBlock source={"TASK"} />);
+    const li = [...document.querySelectorAll(".task-list li")];
+    expect([...li[0].querySelectorAll(".chip")].map((c) => c.textContent)).toEqual(["2026-12-01"]);
+    expect(li[0].querySelectorAll(".dv-field")).toHaveLength(0);
+    expect(li[1].querySelectorAll(".chip")).toHaveLength(0);
+    expect(li[1].querySelector(".dv-field")!.textContent).toContain("2026-12-01");
   });
 });

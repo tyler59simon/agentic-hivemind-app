@@ -48,10 +48,10 @@ export type DateMark = keyof typeof DATE_MARKS;
 const DATE_KEYS = Object.keys(DATE_MARKS) as DateMark[];
 const MARK_RES = Object.fromEntries(DATE_KEYS.map((k) => [k, new RegExp(String.raw`(?:${DATE_MARKS[k].emoji}️?|(?<![\p{L}\p{N}_])${DATE_MARKS[k].key}::)\s*(\d{4}-\d{2}-\d{2})`, "u")])) as Record<DateMark, RegExp>;
 // A recurrence: the Tasks emoji and the words after it (letters, digits, commas, spaces and `!`), or the Dataview field `repeat::`.
-const RECURRENCE = /(?:\u{1F501}️?|(?<![\p{L}\p{N}_])repeat::)([A-Za-z0-9, !]*)/u;
+const RECURRENCE = /(?:\u{1F501}️?|(?<![\p{L}\p{N}_])repeat::)([A-Za-z0-9, !]*?)(?=\s+[A-Za-z]+:|[^A-Za-z0-9, !]|$)/u;
 // What the text shown to people drops besides the tail: the dates, the recurrence and the priority, which chips show instead.
 const SHOWN_OUT = /\s*(?:[\u{1F4C5}⏳\u{1F6EB}➕✅❌]️?\s*\d{4}-\d{2}-\d{2}|[\u{1F53A}⏫\u{1F53C}\u{1F53D}⏬])/gu;
-const SHOWN_RECURRENCE = /\s*\u{1F501}️?([A-Za-z0-9, !]*)/gu;
+const SHOWN_RECURRENCE = /\s*\u{1F501}️?([A-Za-z0-9, !]*?)(?=\s+[A-Za-z]+:|[^A-Za-z0-9, !]|$)/gu;
 const DONE_DATE = /\s*✅️?\s*\d{4}-\d{2}-\d{2}/u;
 
 const cut = (text: string) => Array.from(text).slice(0, TASK_CHARS).join("");
@@ -162,7 +162,7 @@ export function sameTask(line: string | undefined, expected: { done: boolean; te
   return !!parsed && parsed.done === expected.done && parsed.text === expected.text;
 }
 
-const COMPLETION_FIELD = /\s*\[completion:: *\d{4}-\d{2}-\d{2}\]/;
+const COMPLETION_FIELD = /\s*(?:[[\(]completion::\s*\d{4}-\d{2}-\d{2}\s*[\])]|(?<![\p{L}\p{N}_])completion::\s*\d{4}-\d{2}-\d{2})/u;
 const BOX = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX/-])(\]\s+)(.*)$/;
 
 /** `line` with its box ticked (or cleared) and nothing else changed, except that clearing the box also takes away a Tasks done
@@ -171,7 +171,7 @@ const BOX = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX/-])(\]\s+)(.*)$/;
 export function tickLine(line: string, done: boolean): string | null {
   const m = BOX.exec(line);
   if (!m) return null;
-  return `${m[1]}${done ? "x" : " "}${m[3]}${done ? m[4] : m[4].replace(DONE_DATE, "")}`;
+  return `${m[1]}${done ? "x" : " "}${m[3]}${done ? m[4] : m[4].replace(DONE_DATE, "").replace(COMPLETION_FIELD, "")}`;
 }
 
 /** The text of the next occurrence of a recurring task: its due, scheduled and start dates moved as the Tasks plugin moves them
@@ -193,7 +193,8 @@ function nextOccurrence(body: string, today: string): string | null {
     const moved = addDaysTo(next, dayNumber(old) - dayNumber(ref));
     text = text.replace(MARK_RES[mark], (hit, date: string) => hit.slice(0, hit.length - date.length) + moved);
   }
-  return text.replace(DONE_DATE, "").replace(COMPLETION_FIELD, "").replace(/\s*\u274C\uFE0F?\s*\d{4}-\d{2}-\d{2}/u, "");
+  // The block id stays with the line that was ticked: links to it must not move to the new occurrence.
+  return text.replace(/\s+\^[A-Za-z0-9-]+\s*$/, "").replace(DONE_DATE, "").replace(COMPLETION_FIELD, "").replace(/\s*\u274C\uFE0F?\s*\d{4}-\d{2}-\d{2}/u, "");
 }
 
 /** `body` with a done date for `today` at its end (before a block id), written in the form the line already uses: the Tasks emoji,
