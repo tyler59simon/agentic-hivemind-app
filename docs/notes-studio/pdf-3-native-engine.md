@@ -1,6 +1,6 @@
 # PDF-3: the native PDF engine
 
-Status: design written 2026-12-03. Stages A, B, C, D and E are built; the rest is planned.
+Status: design written 2026-12-03. Stages A, B, C, D, E and F are built; Stage G (macOS) is planned.
 
 The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read annotations, PDF-2 tied PDFs to the notes. PDF-3 adds a native engine behind them for five things the webview cannot do: PDF text in the notes index, OCR of scanned pages, true redaction, printing from the PDF tab, and signature verification. References: Acrobat (all five), Obsidian (core has no PDF text search; the Omnisearch and Text Extractor community plugins add it, Text Extractor also runs OCR through its own helper).
 
@@ -144,7 +144,7 @@ Each stage is one commit plus review.
 | C (built) | `OcrEngine` trait, Windows implementation, rasterising, the `ocr\<sha256>.json` store, "Recognize text" command and progress, index reads OCR pages | a scanned fixture is found by search after Recognize text |
 | D (built) | Redaction: the marked-area tool, content removal in PDFium, verification, signature warning, output as a new file | the verification passes on text, image and vector fixtures; the white box warning points to it |
 | E (built) | Print from the PDF tab | prints a range through the dialog, in batches |
-| F | Signature verification on Windows, the panel, the unchanged-since-signing check | the signed fixtures show their states |
+| F (built) | Signature verification on Windows, the panel, the unchanged-since-signing check | the signed fixtures show their states |
 | G | Apple Vision OCR and macOS verification | the same tests on macOS |
 
 Order: A and B come first (they give search, which is the largest everyday gain); C needs A's engine; D needs A's engine and is independent of C; E and F are independent of the rest.
@@ -352,7 +352,57 @@ Not done in Stage E.
 - A password-protected file cannot be printed (the print document opens without the password the viewer was given).
 - Not run in the app: the container and `ShowPrintUI` path was tested with the Tauri call mocked. See "What needs the running app".
 
+## Stage F as built (2026-12-03)
+
+The design in "Signature verification (Stage F)" holds, with the changes below. The file is read with `lopdf`, not with `pdfium-render`: nothing here needs the PDFium library, so verification works in a build without the DLL.
+
+Code (all under `src-tauri/src/sigs/`).
+
+- `mod.rs`: `verify_pdf(bytes, verifier) -> Report`, the types (`Verdict`, `Check`, `Coverage`, `Signature`, `Report`), the `CmsVerifier` trait, `Unavailable` (used off Windows) and `system()`. It finds every dictionary with a `/ByteRange` (so a signature is found wherever `security()` finds it), orders them by where their signed range ends, and runs the checks below on each.
+- `win.rs`: `WindowsVerifier`. `CryptVerifyDetachedMessageSignature` checks the signature and the digest of the signed bytes (the two byte ranges laid end to end) with the signer's certificate taken from the message. Then `CertGetCertificateChain` (the certificates inside the signature offered as extra intermediates through a `CERT_STORE_PROV_PKCS7` store, flags `CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`, `CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT` and `CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY`) and `CertVerifyCertificateChainPolicy` with `CERT_CHAIN_POLICY_BASE`. The user's own stores are read and nothing is added to them. `integrity_from` and `trust_from` turn the error codes into states.
+- `changes.rs`: what was added after the signature. The file is parsed as far as the signed revision and as a whole; objects that differ are sorted into form fill, another signature, DSS validation information, annotation and other. An unclassified new object counts as supporting (an appearance stream) only when a classified changed object reaches it; a changed old object (page content, fonts) or a deleted one is "other". `allowed(P, kind)` applies DocMDP: P 1 allows only validation information, P 2 adds form filling and signing, P 3 adds annotations; a file with no certifying signature allows only further signatures and validation information.
+- `der.rs`: where the CMS message ends inside the zero-padded `/Contents`, the `signingTime` attribute, PDF dates and PDF text strings.
+- `commands.rs`: `pdf_signatures(notebook, path)`, which reads the file on disk (at most 64 MB) and runs `verify_pdf` with `system()`. `Cargo.toml`: the `windows` crate gets the feature `Win32_Security_Cryptography`; `p256` (dev-dependency, tests only) signs the test files.
+
+Checks, in this order, for each signature.
+
+1. The range must be a range of this file: it starts at 0, is in order and ends inside the file. Otherwise the result is `invalid` (a signed range that runs past the end of the file, or one that does not start at the beginning).
+2. The bytes left out of the range must be exactly the signature value written as a hex string. A different value is `invalid` (the signed range leaves other bytes out); a gap that is not a hex string is `unknown`.
+3. What follows the range, ignoring trailing white space: none means the signature covers the whole file; otherwise `changes::between` names the kinds of change and DocMDP says whether the document allows them.
+4. The value must be a CMS message (a SEQUENCE that fits) and `/SubFilter` must be `adbe.pkcs7.detached` or `ETSI.CAdES.detached`. Other types (`adbe.pkcs7.sha1`, `adbe.x509.rsa_sha1`) are `unknown` with the type named; they are not checked, not called invalid.
+5. The platform check, which fills the "Signature and digest" and "Signer's certificate" lines.
+
+Statuses.
+
+| Verdict | When | Headline example |
+| --- | --- | --- |
+| `valid` | signature and digest match, chain trusted with revocation known, the range ends at the end of the file | Valid: signed by Ada, and not changed since |
+| `validChanged` | the same, with later changes; `coverage.allowed` is true, false or null | Valid, but changed since signing: comments or markup added (changes the document allows), 1,234 bytes after the signed range |
+| `invalid` | the digest or signature does not match, or the range is wrong | Invalid: the digest of the signed bytes does not match the digest in the signature |
+| `unknown` | the signature matches but the signer is not trusted, expired, revoked, or trust or revocation could not be checked; or the signature could not be read or is of an unsupported type; or the platform has no check | Signature intact, signer not trusted: the certificate chain ends at a root that this computer does not trust |
+
+Never claim valid. `valid` and `validChanged` need integrity intact and the chain trusted, so a self-signed signer is always `unknown` with the headline "Signature intact, signer not trusted". Revocation is only read from the caches of the computer (no network lookup), so a chain whose revocation status is not known (`CRYPT_E_NO_REVOCATION_CHECK` and `CRYPT_E_REVOCATION_OFFLINE`) gives `unknown` with that reason, even when the chain is trusted. This is stricter than the design text and is a choice: many real signatures will read "Unknown" on a computer with no cached revocation data. The single line that decides it is `trust_from` in `win.rs`. The signing time is the one in the signed attributes when there is one, else the `/M` entry, and the panel says which; no trusted timestamp is read. The signer name is the common name of the certificate, or the `/Name` of the signature field marked as "not checked against a certificate".
+
+Where it shows. The "has a digital signature" banner of the PDF tab has a "Check signatures…" button that opens the Signatures panel (`SignaturePanel.tsx`): one card per signature with the verdict word and a coloured edge, signer, time, reason, location, the two checks, what follows the signed bytes and the notes. Nothing runs until the user opens it, and the answer is asked again when the file's SHA-256 changes (after a save). It checks the file on disk, not unsaved edits.
+
+Tests. Rust (`sigs/tests.rs`, `sigs/fixtures.rs`): the fixtures write a one-page PDF by hand with a text field and a signature field, a self-signed P-256 certificate in DER and a detached CMS message, signed with a throwaway key made from a fixed byte string; nothing is stored, no real key is used and no certificate store is touched. Tests with a fake verifier (any platform) cover a valid file with the exact bytes handed to the verifier, an untrusted signer, a trust check that could not be done, a digest that does not match (a changed byte inside the range), a comment added after signing under DocMDP none, 1, 2 and 3, form filling and a page change, another signature added later, a malformed value, an unsupported `/SubFilter`, a range past the end, a range not from 0, a value that differs from the gap, a file with no signature, a platform without a verifier and a file that cannot be parsed. The Windows tests (`cfg(windows)`) run the same files through the real CryptoAPI: an unmodified file (integrity ok, trust failed, "Signature intact, signer not trusted", signer name from the certificate), a changed byte (invalid), a note appended after signing (intact, changed since, allowed under DocMDP 3), a malformed value (unknown) and an unsigned file. `win.rs` tests the error code mapping, `der.rs` the DER and date reading, `changes.rs` the DocMDP table. TypeScript: `SignaturePanel.test.tsx` (every verdict, reasons, claims, the unavailable platform, the error) and `PdfTab.signatures.test.tsx` (the banner button, the command arguments, nothing run before, no button on an unsigned file).
+
+Not done in Stage F.
+
+- A "valid" result on a real trusted chain is not covered by a test: it would need a certificate in the user's trusted root store, which the tests never touch. The path from `Trust::Trusted` to `valid` is tested with a fake verifier, and the mapping of the policy error codes by unit test.
+- The digest and the signature are one check (`CryptVerifyDetachedMessageSignature` reports a bad digest and a bad signature through two error codes, both mapped to "Failed"); they are not shown as two separate lines.
+- Time stamps (RFC 3161) and the validation data in a DSS or in `adbe-revocationInfoArchival` are not read: expiry and revocation are judged now, from the computer's stores and caches, not at the signing time.
+- Only detached CMS signatures (`adbe.pkcs7.detached`, `ETSI.CAdES.detached`) are checked; `adbe.pkcs7.sha1` and `adbe.x509.rsa_sha1` are listed as unknown. A signature algorithm that the CryptoAPI of the computer does not support is unknown with the Windows error number.
+- A document timestamp signature and a certifying signature are treated like any other signature; DocMDP is read for the whole file (the lowest `/P`), not per signature. Which later changes a signature field lock (FieldMDP, `/Lock`) is not read.
+- The change classifier works on the file's objects and does not look at what a changed field value or annotation contains; a form field that was changed is "form fields filled in" whatever the new value is. A file that cannot be parsed as far as the signed revision has changes that cannot be told apart, and `allowed` is null.
+- Signed files with a cross-reference stream whose signed revision does not end at a `%%EOF` are read as far as `lopdf` can; none was tested.
+- The panel shows a report for one file at a time and has no "Verify again" button (reopen it).
+
+Stage G needs. macOS: `CMSDecoder` and `SecTrust` from the Security framework behind the same `CmsVerifier` trait (`CMSDecoderSetDetachedContent` with the two ranges joined, `CMSDecoderCopySignerStatus` for integrity and trust, `SecTrustEvaluateWithError` offline), the same error mapping to `Integrity` and `Trust`, and the `sigs/tests.rs` fake-verifier tests, which already run on any platform, run unchanged. The Windows CryptoAPI tests have no macOS twin yet: a macOS test would sign with the same fixtures and expect the same states (self-signed gives intact and not trusted). `sigs::system()` returns `Unavailable` off Windows, so on macOS the panel shows the facts it can read (the name and time written in the file, whether bytes follow) and every check as "Not checked: Verification is not available on this platform". Linux has no verifier planned. The same stage adds Apple Vision to OCR (`ocr/mod.rs`).
+
 ## What needs the running app
+
+- Stage F: in the dev app, a real signed PDF (one signed in Acrobat or Word with a certificate from a certificate authority, one signed with a self-signed certificate, and one with a form filled in after a certifying signature): that "Check signatures…" opens the panel and fills in within a second; that the signer name is the certificate's common name; that a signature from a certificate authority that this computer trusts reads "Valid" or, when revocation data is not cached, "Unknown" with the revocation reason (the part of the strict rule most likely to need a decision); that a document with a self-signed signature reads "Signature intact, signer not trusted"; that a file edited by another tool after signing reads "Invalid" or "Valid, changed since signing" as appropriate; that Hivemind's own saved annotation on a signed file reads "changed since signing" with "comments or markup added"; and that no network traffic comes from the check.
 
 - Stage E: in the dev app, Print… from the PDF actions menu and "Print PDF…" from the palette on a real PDF with highlights and a text note: that the choice dialog shows progress; that WebView2's print preview opens with the drawn pages, one per sheet at the right size (a portrait and a landscape page together); that "Print to PDF" from it gives a readable file; that night and sepia views print on white; that a 200-page file stays within a reasonable memory; that a click after the dialog removes the container (no hidden images left in the DOM); that Print is refused with unsaved changes; and that Ctrl+P still opens the palette on a PDF tab.
 

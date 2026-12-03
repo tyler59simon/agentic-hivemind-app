@@ -19,6 +19,7 @@ import { discardPdfOffer, discardPdfRestored, dismissPdfNotice, openPdf, pdfByte
 import { ocrInfoQuery, startOcr, useOcr } from "./ocr";
 import { PdfTextStatus } from "./PdfTextStatus";
 import { PdfPrintDialog } from "./PdfPrintDialog";
+import { SignaturePanel } from "./SignaturePanel";
 import { printing } from "./printPdf";
 import { useViewedPage, usePdfPrintIntent } from "./printState";
 
@@ -50,6 +51,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
 
   // Print (PDF-3 Stage E): from the more menu, or from the palette through the print intent. It prints the saved file, so unsaved changes stop it.
   const [showPrint, setShowPrint] = useState(false);
+  const [showSigs, setShowSigs] = useState(false);
   const askedToPrint = usePdfPrintIntent((s) => s.tabId === tab.id);
   const viewedPage = useViewedPage((s) => s.pages[key] ?? 1);
   const askPrint = () => {
@@ -172,7 +174,12 @@ export function PdfTab({ tab }: { tab: Tab }) {
       />
 
       {session.readOnly && <div className="banner note-banner">Read-only: {session.readOnly}</div>}
-      {session.signed && <div className="banner note-banner">This PDF has a digital signature. Highlight, underline and strikethrough are added as annotations after it; page edits, flattened tools and form changes are disabled because they would invalidate it.</div>}
+      {session.signed && (
+        <div className="banner note-banner">
+          This PDF has a digital signature. Highlight, underline and strikethrough are added as annotations after it; page edits, flattened tools and form changes are disabled because they would invalidate it.
+          <div className="actions"><button type="button" onClick={() => setShowSigs(true)} title="Check who signed, whether the file changed since, and whether the signer is trusted">Check signatures…</button></div>
+        </div>
+      )}
       {session.status === "stale" && (
         <div className="banner warn note-banner">
           This PDF changed on disk while you were editing.
@@ -220,6 +227,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
         </div>
       )}
 
+      {showSigs && <SignaturePanel file={ref} stamp={session.stamp?.sha256} onClose={() => setShowSigs(false)} />}
       {showPrint && session.baseBytes && (
         <PdfPrintDialog bytes={session.baseBytes} pageCount={session.basePages} current={viewedPage} name={fileName(ref.path)} onClose={() => setShowPrint(false)} />
       )}

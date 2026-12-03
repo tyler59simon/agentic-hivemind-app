@@ -15,6 +15,41 @@ export interface PdfMeta extends Stamp {
 export const pdfMeta = (notebook: string, path: string) =>
   invoke<PdfMeta>("pdf_meta", { notebook, path });
 
+/** PDF-3 Stage F: the state of one digital signature. `valid` needs every check done and passed; anything that could not be checked is `unknown`. */
+export type SignatureVerdict = "valid" | "validChanged" | "invalid" | "unknown";
+export interface SignatureCheck { state: "ok" | "failed" | "unchecked"; detail: string }
+export interface SignatureCoverage {
+  /** The signed range reaches the end of the file. */
+  whole: boolean;
+  appendedBytes: number;
+  /** The kinds of change made after signing, in words. */
+  changes: string[];
+  /** Whether the document's DocMDP permission allows all of them; null when they could not be told apart. */
+  allowed: boolean | null;
+}
+export interface PdfSignature {
+  index: number;
+  verdict: SignatureVerdict;
+  headline: string;
+  signer: string | null;
+  /** `certificate` (read from the signer's certificate) or `signature` (the name the signature field claims). */
+  signerFrom: "certificate" | "signature" | null;
+  time: string | null;
+  /** `signature` (a signed attribute) or `claimed` (the `/M` entry, which anyone can write). */
+  timeFrom: "signature" | "claimed" | null;
+  reason: string | null;
+  location: string | null;
+  certified: 1 | 2 | 3 | null;
+  integrity: SignatureCheck;
+  trust: SignatureCheck;
+  coverage: SignatureCoverage | null;
+  notes: string[];
+}
+export interface SignatureReport { engine: string; available: boolean; signatures: PdfSignature[]; note: string | null }
+
+/** Check the signatures of the PDF as it is on disk. */
+export const pdfSignatures = (notebook: string, path: string) => invoke<SignatureReport>("pdf_signatures", { notebook, path });
+
 export const pdfBytes = async (notebook: string, path: string): Promise<Uint8Array> => {
   const res = await invoke<ArrayBuffer | Uint8Array | number[]>("pdf_bytes", { notebook, path });
   if (res instanceof Uint8Array) return new Uint8Array(res);

@@ -2371,6 +2371,18 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
 .pdf-print-dialog { display: grid; gap: .5rem; }
 .pdf-print-dialog fieldset { display: grid; gap: .35rem; border: 1px solid var(--border); border-radius: .4rem; }
 .pdf-print-dialog label { display: flex; gap: .5rem; align-items: center; }
+/* Signatures panel (PDF-3 Stage F): one card per signature, the verdict in words and in a coloured edge, never by colour alone. */
+.pdf-signatures { display: grid; gap: .6rem; max-height: 60vh; overflow-y: auto; }
+.pdf-sig { border: 1px solid var(--border); border-left-width: 4px; border-radius: .4rem; padding: .5rem .75rem; }
+.pdf-sig h4 { margin: 0 0 .25rem; }
+.pdf-sig dl { margin: 0; display: grid; gap: .2rem; }
+.pdf-sig-row { display: grid; grid-template-columns: 9rem 1fr; gap: .5rem; }
+.pdf-sig-row dt { color: var(--muted); }
+.pdf-sig-row dd { margin: 0; overflow-wrap: anywhere; }
+.pdf-sig-valid { border-left-color: #15803d; }
+.pdf-sig-validChanged { border-left-color: #ca8a04; }
+.pdf-sig-invalid { border-left-color: #dc2626; }
+.pdf-sig-unknown { border-left-color: #6b7280; }
 
 /* Export PDF (PDF-1): the domain and look fields side by side, the template and look groups, and the saved agent documents. */
 .pdf-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--sp-10) var(--sp-14); }

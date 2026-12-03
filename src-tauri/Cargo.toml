@@ -56,7 +56,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # Print to PDF (platform/print/win.rs), pinned to the versions Tauri itself uses so its webview types match.
 webview2-com = "=0.39.1"
 # PDF-3 Stage C: Windows.Media.Ocr (ocr/win.rs) reads a SoftwareBitmap built from a DataWriter buffer.
-windows = { version = "=0.62.2", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
+windows = { version = "=0.62.2", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Security_Cryptography"] }
+# (PDF-3 Stage F: the `Win32_Security_Cryptography` feature is the CryptoAPI, used by sigs/win.rs to verify PDF signatures.)
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Print to PDF (platform/print/mac.rs), the versions Tauri itself uses.
@@ -65,6 +66,9 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSView"] }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-app-kit", "WKPreferences", "WKWebView", "WKWebViewConfiguration"] }
 
+[dev-dependencies]
+# PDF-3 Stage F tests only: signs the test PDFs with a throwaway P-256 key, so no signing code is in the app and no real key is used.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
