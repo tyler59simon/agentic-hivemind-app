@@ -2032,7 +2032,10 @@ button.owner-chip { cursor: pointer; }
 .pdf-thumbs { display: flex; flex-direction: column; gap: var(--sp-6); }
 .pdf-thumb-row { display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-5) var(--sp-7); border: 1px solid var(--border); border-radius: .35rem; background: var(--bg); }
 .pdf-thumb-row.on { border-color: var(--accent); background: var(--accent-soft); }
-.pdf-thumb-btn { flex: 1; text-align: left; border: none; background: transparent; padding: var(--sp-3) var(--sp-4); font-size: .82rem; }
+.pdf-thumb-btn { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); text-align: center; border: none; background: transparent; padding: var(--sp-3) var(--sp-4); font-size: .82rem; }
+/* The thumbnail is drawn by pdf.js from the document, light on any page colour; its box is reserved at once so the list does not jump as thumbnails arrive. */
+.pdf-thumb-img { display: flex; align-items: center; justify-content: center; min-width: 96px; min-height: 124px; }
+.pdf-thumb-canvas, .pdf-thumb-blank { display: block; background: #ffffff; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
 .pdf-thumb-ops { display: inline-flex; gap: var(--sp-3); }
 .pdf-thumb-ops button { padding: var(--sp-3); }
 .pdf-outline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-5); }
@@ -2045,6 +2048,9 @@ button.owner-chip { cursor: pointer; }
 /* What is drawn keeps the size it was drawn at, stretched to the card until the page is drawn again at the new zoom. */
 .pdf-page-inner { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .pdf-page-canvas { display: block; width: 100%; height: 100%; }
+/* Two pages across (PDF-2 Stage G): a row of the scroll area holds a pair of cards. */
+.pdf-spread-row { display: flex; align-items: flex-start; gap: 16px; flex: 0 0 auto; margin-inline: auto; }
+.pdf-spread-row > .pdf-page-card { margin-inline: 0; }
 /* Page colour (PDF-2 Stage D). A filter on the page canvas only: the text layer, link and search marks, the vector overlays and the edit frames are
    other elements and keep their colours. Night inverts and turns the hue back, so a dark page with its colours near the original (a yellow
    highlight drawn into the canvas stays yellow); a photo is inverted with the page and looks like a negative, which is the known limit of a

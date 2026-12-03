@@ -31,7 +31,8 @@ import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex,
 import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
 import { clampPlace, getPlace, putPlace, type ReadingPlace } from "../../lib/pdfState";
 import { SignatureModal } from "./SignatureModal";
-import { READING_MODES, parseMode, usePdfView, type ReadingMode } from "./readingView";
+import { READING_MODES, SPREAD_GAP, SPREAD_MIN_WIDTH, SPREAD_MODES, parseMode, parseSpread, rowOfPage, spreadRows, usePdfView, type ReadingMode } from "./readingView";
+import { PageThumb, THUMB_CONCURRENCY, createThumbQueue } from "./PageThumb";
 import {
   addPdfAnnotation, addPdfMarkup, changePdfAnnotation, clearPdfPage, deletePdfPage, removePdfMarkup, updatePdfMarkup, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
   CERTIFIED_REASON, forbidsMarkup, reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
@@ -1327,6 +1328,8 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   const scrollRef = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const jumpSuppressUntil = useRef(0);
+  /** Draws the thumbnails of the Pages panel, two at a time. */
+  const thumbQueue = useRef(createThumbQueue(THUMB_CONCURRENCY));
   const pageSizesRef = useRef<Map<string, { w: number; h: number }>>(new Map());
   const textCacheRef = useRef<Map<string, string[]>>(new Map());
   const [baseDoc, setBaseDoc] = useState<PDFDocumentProxy | null>(null);
@@ -1542,7 +1545,12 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
     return () => { live = false; };
   }, [firstId, firstSource, firstMerged, firstIndex, firstRotation, baseDoc, mergedDocs]); // eslint-disable-line react-hooks/exhaustive-deps
   // 100% is real size. Fit width fills the area with page 1's width, Fit page is the smaller of that and the height fit.
-  const fitWidth = firstPage && area.w > 0 ? area.w / (firstPage.w * PX_PER_PT) : null;
+  // Two pages across: the pair, with the space between them, fills the width.
+  const spreadSetting = usePdfView((s) => s.spread);
+  const spread = spreadSetting !== "none" && area.w >= SPREAD_MIN_WIDTH && pages.length > 1 ? spreadSetting : "none";
+  const rows = useMemo(() => spreadRows(pages.length, spread), [pages.length, spread]);
+  const across = spread === "none" ? 1 : 2;
+  const fitWidth = firstPage && area.w > 0 ? (area.w - (across - 1) * SPREAD_GAP) / (across * firstPage.w * PX_PER_PT) : null;
   const fitHeight = firstPage && area.h > 0 ? area.h / (firstPage.h * PX_PER_PT) : null;
   const wanted = typeof zoom === "number" ? zoom : zoom === "fit-width" ? fitWidth : fitWidth !== null && fitHeight !== null ? Math.min(fitWidth, fitHeight) : null;
   const shownZoom = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, wanted ?? 1)) * 1000) / 1000;
@@ -2198,7 +2206,55 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
     return <div className="center"><div className="card"><p className="error">{loadError}</p></div></div>;
   }
 
+  const renderCard = (spec: PdfPageSpec, idx: number) => (
+    <PdfPageCard
+      key={spec.id}
+      spec={spec}
+      index={idx}
+      inWindow={Math.abs(idx - activePage) <= RENDER_WINDOW * across}
+      baseDoc={baseDoc}
+      mergedDocs={mergedDocs}
+      scale={renderScale}
+      displayScale={displayScale}
+      editing={editing}
+      tool={tool}
+      color={color}
+      selectedAnn={selectedAnn}
+      annotations={session.edits.annotations.filter((a) => a.pageId === spec.id)}
+      formFields={spec.source === "base" ? session.formFields.filter((f) => f.pageIndex === spec.sourcePageIndex) : []}
+      formValues={session.edits.formValues}
+      matchedSpans={matchMaps.allByPage.get(spec.id) ?? emptySet}
+      activeMatchSpans={matchMaps.activeByPage.get(spec.id) ?? emptySet}
+      markups={markups.filter((m) => m.pageId === spec.id)}
+      changes={annotEdits.filter((c) => c.pageId === spec.id)}
+      locked={session.saving}
+      canEditExisting={editing && !noMarkup}
+      formsLocked={signed}
+      linksLive={!editing || (tool === "select" && modHeld)}
+      onLink={(action, doc, id) => void followLink(action, doc, id)}
+      resolveLink={resolveLink}
+      flash={flash}
+      registerMarkupSource={registerMarkupSource}
+      registerAnchorSource={registerAnchorSource}
+      anchor={linkSel && linkSel.pageId === spec.id ? linkSel : null}
+      onAnchorDone={onAnchorDone}
+      onSelectAnn={setSelectedAnn}
+      onAddMarkup={(m) => addPdfMarkup(key, m)}
+      onUpdateMarkup={(id, patch, typing) => updatePdfMarkup(key, id, patch, typing)}
+      onRemoveMarkup={(id) => removePdfMarkup(key, id)}
+      onChangeExisting={(change, typing) => changePdfAnnotation(key, change, typing)}
+      onToolDone={() => setTool("select")}
+      onPageSize={recordPageSize}
+      onAddAnn={(ann) => addPdfAnnotation(key, ann)}
+      onUpdateAnn={(id, patch) => updatePdfAnnotation(key, id, patch)}
+      onDeleteAnn={(id) => removePdfAnnotation(key, id)}
+      onFormChange={(name, val) => setPdfFormValue(key, name, val)}
+    />
+  );
+
   const activeSpec = pages[activePage];
+  // With two pages across, the buttons move by a row: one step lands on the next pair, not on the other page of this one.
+  const activeRow = rowOfPage(rows, activePage);
   const emptySet: ReadonlySet<number> = new Set();
 
   return (
@@ -2221,9 +2277,9 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
         <button type="button" onClick={() => navigate(-1)} disabled={!nav.current.canBack} aria-label="Back" title="Back to where you followed a link from (Alt+Left)"><ArrowLeft size="1em" aria-hidden /></button>
         <button type="button" onClick={() => navigate(1)} disabled={!nav.current.canForward} aria-label="Forward" title="Forward (Alt+Right)"><ArrowRight size="1em" aria-hidden /></button>
         <span className="canvas-sep" aria-hidden />
-        <button type="button" onClick={() => jumpToPage(activePage - 1)} disabled={activePage <= 0} aria-label="Previous page"><ChevronLeft size="1em" aria-hidden /></button>
+        <button type="button" onClick={() => jumpToPage(rows[activeRow - 1][0])} disabled={activeRow <= 0} aria-label="Previous page"><ChevronLeft size="1em" aria-hidden /></button>
         <span className="small muted">{pages.length ? `${activePage + 1} / ${pages.length}` : "-"}</span>
-        <button type="button" onClick={() => jumpToPage(activePage + 1)} disabled={activePage >= pages.length - 1} aria-label="Next page"><ChevronRight size="1em" aria-hidden /></button>
+        <button type="button" onClick={() => jumpToPage(rows[activeRow + 1][0])} disabled={activeRow >= rows.length - 1} aria-label="Next page"><ChevronRight size="1em" aria-hidden /></button>
         <span className="canvas-sep" aria-hidden />
         <TabZoomControl tab={tab} paged />
         <span className="canvas-sep" aria-hidden />
@@ -2232,6 +2288,13 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
           value={mode} onChange={(e) => { const m = parseMode(e.target.value); if (m) chooseMode(m); }}
         >
           {READING_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+        </select>
+        <select
+          className="pdf-mode-select" aria-label="Page layout"
+          title={area.w > 0 && area.w < SPREAD_MIN_WIDTH ? `Two pages across need a pane ${SPREAD_MIN_WIDTH} px wide` : "Pages across: one, or two (odd pages first, or with the cover alone)"}
+          value={spreadSetting} onChange={(e) => { const v = parseSpread(e.target.value); if (v) usePdfView.getState().setSpread(v); }}
+        >
+          {SPREAD_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
         </select>
         <span className="canvas-sep" aria-hidden />
         <button type="button" onClick={copyHereLink} title="Copy a link to the selected text, or to this page, to paste into a note">
@@ -2347,8 +2410,11 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
                       />
                     )}
                     <button type="button" className="pdf-thumb-btn" onClick={() => jumpToPage(idx)}>
-                      Page {idx + 1}{p.source === "blank" ? " (blank)" : p.source === "merged" ? " (merged)" : ""}
-                      {p.rotation ? ` · ${p.rotation}°` : ""}
+                      <PageThumb spec={p} baseDoc={baseDoc} mergedDocs={mergedDocs} queue={thumbQueue.current} pageCount={pages.length} />
+                      <span>
+                        Page {idx + 1}{p.source === "blank" ? " (blank)" : p.source === "merged" ? " (merged)" : ""}
+                        {p.rotation ? ` · ${p.rotation}°` : ""}
+                      </span>
                     </button>
                     {editing && (
                       <div className="pdf-thumb-ops">
@@ -2368,51 +2434,9 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
           {!baseDoc && !loadError ? (
             <div className="center muted">Loading PDF pages…</div>
           ) : (
-            pages.map((spec, idx) => (
-              <PdfPageCard
-                key={spec.id}
-                spec={spec}
-                index={idx}
-                inWindow={Math.abs(idx - activePage) <= RENDER_WINDOW}
-                baseDoc={baseDoc}
-                mergedDocs={mergedDocs}
-                scale={renderScale}
-                displayScale={displayScale}
-                editing={editing}
-                tool={tool}
-                color={color}
-                selectedAnn={selectedAnn}
-                annotations={session.edits.annotations.filter((a) => a.pageId === spec.id)}
-                formFields={spec.source === "base" ? session.formFields.filter((f) => f.pageIndex === spec.sourcePageIndex) : []}
-                formValues={session.edits.formValues}
-                matchedSpans={matchMaps.allByPage.get(spec.id) ?? emptySet}
-                activeMatchSpans={matchMaps.activeByPage.get(spec.id) ?? emptySet}
-                markups={markups.filter((m) => m.pageId === spec.id)}
-                changes={annotEdits.filter((c) => c.pageId === spec.id)}
-                locked={session.saving}
-                canEditExisting={editing && !noMarkup}
-                formsLocked={signed}
-                linksLive={!editing || (tool === "select" && modHeld)}
-                onLink={(action, doc, id) => void followLink(action, doc, id)}
-                resolveLink={resolveLink}
-                flash={flash}
-                registerMarkupSource={registerMarkupSource}
-                registerAnchorSource={registerAnchorSource}
-                anchor={linkSel && linkSel.pageId === spec.id ? linkSel : null}
-                onAnchorDone={onAnchorDone}
-                onSelectAnn={setSelectedAnn}
-                onAddMarkup={(m) => addPdfMarkup(key, m)}
-                onUpdateMarkup={(id, patch, typing) => updatePdfMarkup(key, id, patch, typing)}
-                onRemoveMarkup={(id) => removePdfMarkup(key, id)}
-                onChangeExisting={(change, typing) => changePdfAnnotation(key, change, typing)}
-                onToolDone={() => setTool("select")}
-                onPageSize={recordPageSize}
-                onAddAnn={(ann) => addPdfAnnotation(key, ann)}
-                onUpdateAnn={(id, patch) => updatePdfAnnotation(key, id, patch)}
-                onDeleteAnn={(id) => removePdfAnnotation(key, id)}
-                onFormChange={(name, val) => setPdfFormValue(key, name, val)}
-              />
-            ))
+            spread === "none"
+              ? pages.map((spec, idx) => renderCard(spec, idx))
+              : rows.map((row) => <div key={pages[row[0]].id} className="pdf-spread-row">{row.map((i) => renderCard(pages[i], i))}</div>)
           )}
         </div>
       </div>
