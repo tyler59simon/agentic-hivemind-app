@@ -103,6 +103,10 @@ describe("PdfTab & PdfStore", () => {
     expect(calls.some((c) => c.cmd === "file_read")).toBe(false);
     expect([...el.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual(["View", "Edit", "History"]);
     expect(document.querySelector("iframe")).toBeNull();
+    // PDF-3 Stage B: the tab carries the status line of the file's text index (the mocked index has no row for it).
+    await until(() => el.querySelector(".pdf-text-status"));
+    expect(calls.some((c) => c.cmd === "index_pdf_text" && JSON.stringify(c.args) === JSON.stringify({ notebook: "nb-1", path: "Report.pdf" }))).toBe(true);
+    expect(el.querySelector(".pdf-text-status")?.textContent).toBe("Text not indexed yet");
     // optionList renders as a multi-select <select multiple>
     const listEl = el.querySelector<HTMLSelectElement>('select[aria-label="tags"]');
     expect(listEl?.multiple).toBe(true);

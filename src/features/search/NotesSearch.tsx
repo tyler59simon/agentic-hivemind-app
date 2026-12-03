@@ -57,7 +57,7 @@ function Marked({ text }: { text: string }) {
 /** Open what a result row names, switching to the Notes workspace when needed. */
 export function openRow(row: ResultRow, split: boolean) {
   const target = row.open;
-  if ("page" in target) openPage(target.page, { split });
+  if ("page" in target) openPage(target.page, { split, ...(row.page ? { place: { page: row.page } } : {}) });
   else {
     useApp.getState().setDomain(target.note.domain);
     useWorkspace.getState().openNote(target.note.ref, { split, title: target.note.title });

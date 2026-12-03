@@ -1,6 +1,6 @@
 # PDF-3: the native PDF engine
 
-Status: design written 2026-12-03. Stage A is built; the rest is planned.
+Status: design written 2026-12-03. Stages A and B are built; the rest is planned.
 
 The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read annotations, PDF-2 tied PDFs to the notes. PDF-3 adds a native engine behind them for five things the webview cannot do: PDF text in the notes index, OCR of scanned pages, true redaction, printing from the PDF tab, and signature verification. References: Acrobat (all five), Obsidian (core has no PDF text search; the Omnisearch and Text Extractor community plugins add it, Text Extractor also runs OCR through its own helper).
 
@@ -36,7 +36,7 @@ An earlier spike, recorded in the user's notes and not in the repo, measured PDF
 - Licence: PDFium is BSD-3-Clause plus Apache-2.0 for parts of its third-party code. The release archive carries `LICENSE` and a `licenses/` folder. Hivemind ships those files beside the DLL and lists PDFium in its about and third-party notices (Stage B does the packaging). `pdfium-render` is MIT OR Apache-2.0.
 - Not committed: the binary is 7.5 MB and per platform. `scripts/fetch-pdfium.mjs` downloads the pinned archive from `https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8125/<asset>` only, checks the SHA-256 before it unpacks anything, and unpacks the library into the git-ignored `src-tauri/resources/pdfium/`. It refuses any other host and any asset not in its table. Run `node scripts/fetch-pdfium.mjs` (it detects the platform; `--platform win-x64` forces one).
 - Loaded at runtime, searched in this order: the environment variable `HIVEMIND_PDFIUM` (a file or a folder), the folder `pdfium` next to the executable (the installed layout), then in a debug build `src-tauri/resources/pdfium`. When none loads, the engine is "absent": the build, the tests and the app all work, and PDF text is skipped with one logged line (`PDF text is not indexed: <reason>`). The reason is also written to the `pdf_docs` row so Settings can say so later.
-- Shipping: Stage B adds the files to `bundle.resources` (an overlay config, so a build without the fetched folder still works) and makes `scripts/install-local.mjs` and the release build run the fetch first.
+- Shipping: Stage B adds the files to `bundle.resources` (an overlay config, so a build without the fetched folder still works) and makes `scripts/install-local.mjs` and the release build run the fetch first. Built; see "Stage B as built".
 
 ### Rust and pdf.js split
 
@@ -48,7 +48,7 @@ An earlier spike, recorded in the user's notes and not in the repo, measured PDF
 
 Why a page of the index per PDF and rows per PDF page. Search results, the quick switcher, related pages and the graph work per file, and one `fts` row per file keeps all of them working with no change to `query.rs`. A hit must open the PDF at the page that matched, so the page text is kept per page as well.
 
-Schema (index `VERSION` 13):
+Schema (index `VERSION` 13 in Stage A, 14 in Stage B, which adds `pdf_fts`, below):
 
 ```
 CREATE TABLE pdf_docs  (page INTEGER PRIMARY KEY, pages INTEGER NOT NULL, indexed INTEGER NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL);
@@ -58,7 +58,7 @@ CREATE TABLE pdf_pages (page INTEGER NOT NULL, n INTEGER NOT NULL, source TEXT N
 - A PDF is a `pages` row with `kind = 'pdf'`, title the file name without `.pdf`, and the same `sha256`, `size` and `mtime_ms` as any page. `fts.body` is the text of all indexed pages joined with a line feed, so a page break is a line break for `line:`, `section:` and `/regex/` and a `line:` match cannot span two pages (a form feed does not split `str::lines()`); a PDF has no meaning-search units (its title is a file name and it has no structure), so the embedding pass never reads one; `headings` holds the document outline titles later (not in Stage A); `title` is the file name.
 - `pdf_docs.page` is `pages.id`. `status` is `ok`, `truncated` (a limit stopped it; `indexed` of `pages` pages are in), `empty` (no page has text: a scan, a candidate for OCR), `encrypted` (needs a password), `error` (PDFium could not open it; `note` says why) or `no-engine`.
 - `pdf_pages` has one row per page that has text. `n` counts from 1, the number in `#page=N`. `source` is `text` or, from Stage C, `ocr`.
-- Stage B adds an FTS5 table over `pdf_pages.text` so a hit names its page: a `Hit` for a PDF carries `page`, the snippet is from that page, and the result opens `file.pdf#page=N` through the existing `openPage(ref, { page })`. Until then a hit opens the file at page 1.
+- Stage B adds an FTS5 table over `pdf_pages.text` (`pdf_fts`) so a hit names its page: a `Hit` for a PDF carries `page`, the snippet is from that page, and the result opens that page through the existing `openPage(ref, { place: { page } })`. Before Stage B a hit opens the file at page 1.
 
 Limits (constants in `notes_index/pdftext.rs`):
 
@@ -140,7 +140,7 @@ Each stage is one commit plus review.
 | Stage | Contents | Done when |
 | --- | --- | --- |
 | A | `fetch-pdfium.mjs`, the runtime loader and an engine trait (`notes_index/pdftext.rs`), index `VERSION` 13 with `pdf_docs` and `pdf_pages`, PDF files indexed as kind `pdf` with limits, retry once the engine appears, tests with a fake engine, and with a PDF generated in the test (the four annotation fixtures in `src/features/pdf/fixtures` have no text layer) when the binary is present | a PDF's words are found by search (and skipped with a logged reason when the binary is missing) |
-| B | Per-page FTS, `Hit.page`, results open at `#page=N`, the `pdf` kind in the filter and the quick switcher, bundling the DLL and its licence files (`bundle.resources` overlay), the status line in the PDF tab and Settings | clicking a hit opens the matching page; an installed build has the text |
+| B (built) | Per-page FTS, `Hit.page`, results open at `#page=N`, the `pdf` kind in the filter and the quick switcher, bundling the DLL and its licence files (`bundle.resources` overlay), the status line in the PDF tab and Settings | clicking a hit opens the matching page; an installed build has the text |
 | C | `OcrEngine` trait, Windows implementation, rasterising, the `ocr\<sha256>.json` store, "Recognize text" command and progress, index reads OCR pages | a scanned fixture is found by search after Recognize text |
 | D | Redaction: the marked-area tool, content removal in PDFium, verification, signature warning, output as a new file | the verification passes on text, image and vector fixtures; the white box warning points to it |
 | E | Print from the PDF tab | prints a range through the dialog, in batches |
@@ -168,8 +168,39 @@ Not done (tracked as deferred):
 - Starting the 20 second budget before the document is opened (R8).
 - Removing the temporary files of `scripts/fetch-pdfium.mjs` when unpacking fails (R10).
 
+## Stage B as built (2026-12-03)
+
+Index. `VERSION` is 14. `pdf_fts` is `fts5(body, tokenize = 'porter unicode61')` and its rowid is the rowid of the matching `pdf_pages` row. The column is called `body` so the `content:` operator (`{body} : (...)`) works on it as on `fts`. `pdf_pages.text` is kept as well (the page text is stored twice) because the `line:` and regex tests and a later OCR stage read it as plain rows. `writer.rs` `clear_pdf` deletes the `pdf_fts` rows first (they are found through `pdf_pages`) and then `pdf_pages` and `pdf_docs`; `remove_page` and a re-read both use it.
+
+Per-page hits. A PDF is one hit per file, never one per page, so a long book does not fill the list. `query.rs` `place_pdf_hits` runs after the file-level search (and after `mark_words`) and, for each PDF hit, sets `Hit.page` and replaces the snippet with one from that page:
+
+- The page is the best `bm25` page of the file for the query's words. The "all words" expression is tried first (words joined by AND must sit on one page); if no page has all of them, the "any word" expression is used (OR), so a file found because `alpha` is on page 1 and `beta` on page 2 opens at one of them rather than at no page.
+- A hit with a `line:`, `section:` or `/regex/` match takes the page that holds the matched line (the first page where the line is a whole line); when the words also match that page, its snippet is used. A PDF has no headings, so `section:` sees the whole text as one section.
+- A PDF no page of which matches (its file name matched) has no `page` and opens at page 1.
+- The kind filter (`kind: "pdf"`) and every other operator (`path:`, `file:`, `tag:`, `-word`, `a OR b`, `content:`) work as for other pages, because the file-level search is unchanged. A page break is still a line break, so `line:(a b)` never joins two pages.
+
+Frontend. `IndexHit.page` and `ResultRow.page` carry it. `src/features/search/groups.ts` `pageRow` shows a PDF as `Title.pdf` (`pdfSuffix` in `src/lib/noteindex.ts`, the file's own extension) with `page N` at the end of the detail, and `openRow` in `NotesSearch.tsx` calls `openPage(ref, { split, place: { page } })`, which the PDF-2 Stage A plumbing turns into `requestPdfPage` (the tab takes it once it has drawn the pages). The Related section does the same. The quick switcher already shows a PDF as `Name.pdf` (its label is the file name, and only `.md` loses its extension), so it needs no change and a test keeps it so. Title matches in a PDF row are marked before the extension.
+
+Status line. `index_pdf_text(notebook, path)` (`notes_index/commands.rs`, `query::pdf_text_status`) returns `{ status, pages, indexed, textPages, note }` from `pdf_docs`, or null when the index has no row. `src/features/pdf/PdfTextStatus.tsx` shows `pdfTextLine` under the banners of the PDF tab in View and Edit mode (not in History, and not for a file opened from outside a notebook): `Text indexed: N of M pages`, `Text partly indexed: N of M pages, truncated (<note>)`, `No text layer: search finds this file by name only`, `Text not indexed: the PDF engine is missing (<note>)`, `Text not indexed: the file needs a password`, `Text not indexed: <error>`, and `Text not indexed yet` while there is no row (asked again every 10 seconds until there is).
+
+Bundling. `src-tauri/tauri.pdfium.conf.json` is an overlay config with `bundle.resources = { "resources/pdfium": "pdfium" }`. Tauri walks a directory source and keeps its structure, so the library, `LICENSE`, `licenses/` and the `.pinned` stamp go to `<resources>/pdfium/`. The base `tauri.conf.json` has no resources, so `npm run tauri dev`, `cargo build` and `cargo test` never need the fetched folder. The overlay is used by `npm run build:app` (fetch, then `tauri build --config src-tauri/tauri.pdfium.conf.json`) and by `scripts/install-local.mjs` (fetch, then the same `--config`). The fetch downloads only the build for the machine it runs on, so a Windows build ships `pdfium.dll`, a macOS build `libpdfium.dylib` and a Linux build `libpdfium.so`, each built on its own platform. Tauri puts resources next to the executable on Windows, in `Contents/Resources` on macOS and in `/usr/lib/Hivemind` for a Linux package, so `pdftext.rs` `candidates_in` tries, in order: `HIVEMIND_PDFIUM`, `<exe dir>/pdfium`, `<exe dir>`, `<exe dir>/../Resources/pdfium`, `<exe dir>/../lib/Hivemind/pdfium`, and in a debug build `src-tauri/resources/pdfium`.
+
+Tests: `notes_index/writer.rs` (page and snippet, several pages, operators across pages, same-name Markdown page, `pdf_fts` follows changes and removal, status for each outcome), `notes_index/pdftext.rs` (library load order), `src/features/pdf/bundle.test.ts` (overlay config, base config, fetch and build scripts), `src/features/search/groups.pdf.test.ts` and `NotesSearch.pdf.test.tsx` (search pane), `src/features/links/RelatedPanel.pdf.test.tsx`, `src/features/palette/Palette.pdfname.test.tsx` (quick switcher), `src/lib/noteindex.pdf.test.ts` and `src/features/pdf/PdfTextStatus.test.tsx` (status line), and an assertion in `PdfTab.test.tsx` that the tab shows it.
+
+Not done in Stage B:
+
+- A real bundle build was not run (an installer build is slow and memory-heavy). The overlay config is checked by a test and by reading how Tauri expands a directory resource (`tauri-utils` `resources.rs`), not by an installed build. Whether the installed app finds `pdfium\pdfium.dll` is untested.
+- The status line is in the PDF tab only. The "Settings" half of the Stage B row (a list of PDFs with their status, a Rebuild button for them) is not built: Rebuild index in Settings already reads PDFs again.
+- Pages after the first match are not listed under a hit (no "3 more pages"); the best page opens and the others are reached through find in the PDF.
+- `.pinned` is bundled with the library (87 bytes, harmless).
+- PDFium's `LICENSE` and `licenses/` are shipped, but the about and third-party notices screen does not list PDFium yet.
+- A PDF has no icon in the lists; the `.pdf` extension tells it apart.
+- macOS and Linux paths for the library are written from Tauri's documented resource locations and were not run on those systems.
+
 ## What needs the running app
 
+- That an installed build (`node scripts/install-local.mjs`) has `pdfium\pdfium.dll`, `LICENSE` and `licenses\` beside the executable, loads it, and searches PDF text; and that `node scripts/fetch-pdfium.mjs` then `npm run build:app` works from a clean checkout.
+- That clicking a PDF hit in the search pane opens the PDF scrolled to the page shown in the detail, and that the PDF tab's status line matches `pdf_docs` for a text PDF, a scan and a build without the DLL.
 - That the dev app, after Stage A, indexes the PDFs of a real notebook with the fetched DLL (status `ok`, counts in `pdf_docs`) and that a word from inside a PDF finds the file in the search pane and the quick switcher.
 - That a build without the DLL starts, logs `PDF text is not indexed`, and still lists the PDFs by name.
 - Time to index a large real PDF folder.

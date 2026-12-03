@@ -16,6 +16,8 @@ import { saveBinaryCopy, trashPath } from "../notes/actions";
 import { DeleteConfirm } from "../notes/DeleteConfirm";
 import { discardPdfOffer, discardPdfRestored, dismissPdfNotice, openPdf, pdfBytesWithEdits, pdfKey, restorePdfOffer, restorePdfSnapshot, savePdfSession, usePdfStore } from "./store";
 
+import { PdfTextStatus } from "./PdfTextStatus";
+
 const PdfViewer = lazy(() => import("./PdfViewer"));
 
 const PDF_MODES: { id: Mode; label: string }[] = [
@@ -172,6 +174,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
       )}
       {session.draftWarn && <div className="banner warn note-banner">{session.draftWarn}</div>}
       {session.error && <div className="banner error note-banner">{session.error}</div>}
+      {mode !== "history" && <PdfTextStatus file={ref} />}
 
       {mode === "history" ? (
         <BinaryHistory

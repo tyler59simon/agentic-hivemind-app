@@ -14,6 +14,35 @@ export interface LineMatch { kind: "line" | "section" | "regex"; heading: string
 export interface IndexHit {
   notebook: string; path: string; kind: PageKind; title: string; titleMarked: string; mtimeMs: number; snippet: string;
   matches?: LineMatch[];
+  /** For a PDF: the page (from 1) that matched best; `snippet` is from that page. Absent when no page matched (the name did). */
+  page?: number;
+}
+
+/** A PDF's index title is its file name without `.pdf`. Results show the extension so a PDF is told apart from a Markdown page
+ *  of the same name; this is the suffix to put after the title (empty for other pages). */
+export const pdfSuffix = (kind: PageKind, path: string): string => (kind === "pdf" ? path.slice(-4) : "");
+
+/** The text status of a PDF in the index (PDF-3 Stage B). `status` is `ok`, `truncated`, `empty`, `encrypted`, `error` or `no-engine`. */
+export interface PdfTextStatus {
+  status: "ok" | "truncated" | "empty" | "encrypted" | "error" | "no-engine";
+  /** Pages in the file, pages whose text was read, and pages that have text. */
+  pages: number; indexed: number; textPages: number;
+  /** Why the status is not plain `ok`. */
+  note: string;
+}
+
+/** The one line the PDF tab shows for a file's text index. */
+export function pdfTextLine(s: PdfTextStatus | null | undefined): string {
+  if (!s) return "Text not indexed yet";
+  const of = `${s.indexed} of ${s.pages} pages`;
+  switch (s.status) {
+    case "ok": return s.note ? `Text indexed: ${of} (${s.note})` : `Text indexed: ${of}`;
+    case "truncated": return `Text partly indexed: ${of}, truncated${s.note ? ` (${s.note})` : ""}`;
+    case "empty": return "No text layer: search finds this file by name only";
+    case "encrypted": return "Text not indexed: the file needs a password";
+    case "no-engine": return `Text not indexed: the PDF engine is missing${s.note ? ` (${s.note})` : ""}`;
+    default: return `Text not indexed: ${s.note || "the file could not be read"}`;
+  }
 }
 export interface IndexFilters {
   notebook?: string;
@@ -62,6 +91,7 @@ export const indexSearch = (query: string, filters: IndexFilters = {}, limit = 3
   invoke<IndexSearch>("index_search", { query, filters, limit, ...(meaning ? { meaning: true } : {}) }).then((r) => r ?? { hits: [], ms: 0, state: "idle" as const });
 export const indexRelated = (notebook: string, path: string) =>
   invoke<RelatedPages>("index_related", { notebook, path }).then((r) => r ?? { pages: [], query: "", meaning: "off" as const });
+export const indexPdfText = (notebook: string, path: string) => invoke<PdfTextStatus | null>("index_pdf_text", { notebook, path }).then((r) => r ?? null);
 export const indexLinks = (notebook: string, path: string) =>
   invoke<IndexLinks>("index_links", { notebook, path }).then((r) => ({ outgoing: r?.outgoing ?? [], incoming: r?.incoming ?? [], unlinked: r?.unlinked ?? [] }));
 export const indexIncoming = (paths: string[]) => invoke<IncomingLink[]>("index_incoming", { paths }).then((r) => r ?? []);
@@ -88,6 +118,7 @@ export const tagsQuery = () => ({ queryKey: [INDEX_KEY, "tags"], queryFn: () => 
 export const graphQuery = () => ({ queryKey: [INDEX_KEY, "graph"], queryFn: () => indexGraph(), staleTime: 30_000 });
 export const statusQuery = () => ({ queryKey: [INDEX_KEY, "status"], queryFn: indexStatus });
 export const relatedQuery = (notebook: string, path: string) => ({ queryKey: [INDEX_KEY, "related", notebook, path], queryFn: () => indexRelated(notebook, path) });
+export const pdfTextQuery = (notebook: string, path: string) => ({ queryKey: [INDEX_KEY, "pdf-text", notebook, path], queryFn: () => indexPdfText(notebook, path) });
 export const linksQuery = (notebook: string, path: string) => ({ queryKey: [INDEX_KEY, "links", notebook, path], queryFn: () => indexLinks(notebook, path) });
 
 /** A title or snippet split at the index's marks: the pieces, with `on` set for the matched ones. */

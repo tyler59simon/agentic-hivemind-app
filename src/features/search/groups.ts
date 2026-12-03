@@ -4,7 +4,7 @@
 // Scores of different origins are never compared: each group keeps the order its own source gave.
 import type { FileRef } from "../../documents/keys";
 import type { SearchHit } from "../../lib/lm";
-import { markWords, type IndexHit, type LineMatch } from "../../lib/noteindex";
+import { markWords, pdfSuffix, type IndexHit, type LineMatch } from "../../lib/noteindex";
 import { fromSearchHit, memoryProjectLabel, type MemoryItem } from "./memory";
 
 /** The cosine at which a result found by meaning counts: `min_similarity` of Living Memory's model. */
@@ -39,6 +39,8 @@ export interface ResultRow {
   snippet?: string;
   /** Where `line:`, `section:` or a regex of the query matched in the page. */
   matches?: LineMatch[];
+  /** For a PDF hit: the page that matched, where the result opens. */
+  page?: number;
   open: Target;
 }
 
@@ -63,10 +65,13 @@ const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.last
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
 function pageRow(hit: IndexHit, group: GroupId, titles: Map<string, string>, showNotebook: boolean): ResultRow {
-  const detail = [showNotebook ? titles.get(hit.notebook) ?? hit.notebook : "", folderOf(hit.path)].filter(Boolean).join(" · ");
+  const detail = [showNotebook ? titles.get(hit.notebook) ?? hit.notebook : "", folderOf(hit.path), hit.page ? `page ${hit.page}` : ""].filter(Boolean).join(" · ");
+  // A PDF's title is its file name without `.pdf`: it is shown with it, so it is not mistaken for a Markdown page of the same name.
+  const ext = pdfSuffix(hit.kind, hit.path);
   return {
-    key: `page:${hit.notebook}:${hit.path}`, group, title: hit.title, marked: hit.titleMarked, detail, snippet: hit.snippet || undefined,
+    key: `page:${hit.notebook}:${hit.path}`, group, title: hit.title + ext, marked: hit.titleMarked + ext, detail, snippet: hit.snippet || undefined,
     matches: hit.matches?.length ? hit.matches : undefined,
+    page: hit.page,
     open: { page: { notebook: hit.notebook, path: hit.path } },
   };
 }

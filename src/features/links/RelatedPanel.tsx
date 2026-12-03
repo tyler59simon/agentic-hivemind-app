@@ -3,7 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FileRef } from "../../documents/keys";
 import { search } from "../../lib/lm";
-import { relatedQuery } from "../../lib/noteindex";
+import { pdfSuffix, relatedQuery } from "../../lib/noteindex";
 import { useApp } from "../../store";
 import { isRelatedNote } from "../search/groups";
 import { SemanticHint } from "../search/SemanticHint";
@@ -32,8 +32,8 @@ export function RelatedPages({ file }: { file: FileRef }) {
         <h3>Pages <span className="muted">{pages.length}</span></h3>
         {pages.map((p) => (
           <button key={`${p.notebook}:${p.path}`} className="back-row" title={p.path}
-            onClick={(e) => openPage({ notebook: p.notebook, path: p.path }, { split: e.ctrlKey || e.metaKey })}>
-            <span className="back-title">{p.title}{p.notebook !== file.notebook && <span className="muted small"> · {p.path}</span>}</span>
+            onClick={(e) => openPage({ notebook: p.notebook, path: p.path }, { split: e.ctrlKey || e.metaKey, ...(p.page ? { place: { page: p.page } } : {}) })}>
+            <span className="back-title">{p.title}{pdfSuffix(p.kind, p.path)}{p.notebook !== file.notebook && <span className="muted small"> · {p.path}</span>}</span>
             {p.snippet && <span className="back-context muted small">{p.snippet}</span>}
           </button>
         ))}

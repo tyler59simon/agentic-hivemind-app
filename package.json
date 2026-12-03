@@ -8,6 +8,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "fetch-pdfium": "node scripts/fetch-pdfium.mjs",
+    "build:app": "node scripts/fetch-pdfium.mjs && tauri build --config src-tauri/tauri.pdfium.conf.json",
     "test": "vitest run"
   },
   "dependencies": {

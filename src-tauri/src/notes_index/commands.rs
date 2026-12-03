@@ -147,6 +147,14 @@ pub async fn index_graph(state: State<'_, AppState>) -> Result<GraphData, String
     blocking(move || index.read(query::graph)).await
 }
 
+/// How far the text of a PDF is in the index (its status line): pages read, no text layer, a limit, the missing PDFium library
+/// or an error with its reason. None when the index has no row for the file yet.
+#[tauri::command]
+pub async fn index_pdf_text(state: State<'_, AppState>, notebook: String, path: String) -> Result<Option<query::PdfTextStatus>, String> {
+    let index = state.index.clone();
+    blocking(move || index.read(|c| query::pdf_text_status(c, &notebook, &path))).await
+}
+
 #[tauri::command]
 pub async fn index_status(state: State<'_, AppState>) -> Result<Status, String> {
     let index = state.index.clone();

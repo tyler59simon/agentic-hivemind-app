@@ -93,6 +93,10 @@ pub struct Hit {
     /// Where `line:`, `section:` or a `/regex/` of the query matched in the page (at most three), for the results.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub matches: Vec<LineMatch>,
+    /// For a PDF, the page (from 1) that matched best, which is also where `snippet` is taken from. A PDF is one hit however
+    /// many of its pages match. Not set for other pages, nor for a PDF whose pages the query did not match (a title match).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
 }
 
 /// The tag as the index keeps it: no `#`, lowercase.
@@ -229,7 +233,7 @@ const HIT_FIELDS: &str = "p.id, p.notebook, p.path, p.kind, p.title, p.mtime_ms"
 fn hit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Hit)> {
     Ok((
         row.get(0)?,
-        Hit { notebook: row.get(1)?, path: row.get(2)?, kind: row.get(3)?, title: row.get(4)?, mtime_ms: row.get(5)?, title_marked: row.get(6)?, snippet: row.get(7)?, matches: Vec::new() },
+        Hit { notebook: row.get(1)?, path: row.get(2)?, kind: row.get(3)?, title: row.get(4)?, mtime_ms: row.get(5)?, title_marked: row.get(6)?, snippet: row.get(7)?, matches: Vec::new(), page: None },
     ))
 }
 
@@ -247,6 +251,7 @@ pub fn search_capped(conn: &Connection, input: &str, filters: &Filters, limit: u
     let mut order = " ORDER BY p.mtime_ms DESC, p.path";
     let mut joined = false;
     let mut root = None;
+    let mut and_expr = None;
     if input.trim().is_empty() {
         sql = format!("SELECT {HIT_FIELDS}, p.title, '' FROM pages p WHERE 1 = 1");
         apply_filters(filters, &mut sql, &mut b.args);
@@ -262,7 +267,9 @@ pub fn search_capped(conn: &Connection, input: &str, filters: &Filters, limit: u
         if pure.is_empty() {
             sql = format!("SELECT {HIT_FIELDS}, p.title, '' FROM pages p WHERE 1 = 1");
         } else {
-            let a = b.arg(pure.iter().map(|n| syntax::fts_expr(n)).collect::<Vec<_>>().join(" AND "));
+            let words = pure.iter().map(|n| syntax::fts_expr(n)).collect::<Vec<_>>().join(" AND ");
+            and_expr = Some(words.clone());
+            let a = b.arg(words);
             sql = format!(
                 "SELECT {HIT_FIELDS}, highlight(fts, 0, '{MARK_OPEN}', '{MARK_CLOSE}'), snippet(fts, 2, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) \
                  FROM fts JOIN pages p ON p.id = fts.rowid WHERE fts MATCH {a}"
@@ -329,6 +336,10 @@ pub fn search_capped(conn: &Connection, input: &str, filters: &Filters, limit: u
     if let (false, Some(node)) = (joined, &root) {
         mark_words(conn, node, &mut rows)?;
     }
+    if rows.iter().any(|(_, h)| h.kind == "pdf") {
+        let any = root.as_ref().map(any_word_expr).unwrap_or_default();
+        place_pdf_hits(conn, &mut rows, &[and_expr.unwrap_or_default(), any])?;
+    }
     Ok(Found { hits: rows.into_iter().map(|(_, h)| h).collect(), scan_capped, text_reads })
 }
 
@@ -355,6 +366,92 @@ fn mark_words(conn: &Connection, node: &Node, rows: &mut [(i64, Hit)]) -> rusqli
         }
     }
     Ok(())
+}
+
+/// The words and phrases of the query outside any exclusion, joined by OR (empty when it has none).
+fn any_word_expr(node: &Node) -> String {
+    let mut words = Vec::new();
+    syntax::positive_words(node, &mut words);
+    words.iter().map(syntax::fts_expr).filter(|e| !e.is_empty()).collect::<Vec<_>>().join(" OR ")
+}
+
+/// The page of PDF `id` that holds `line` as a whole line (the first one), for a `line:`, `section:` or regex match.
+fn page_of_line(conn: &Connection, id: i64, line: &str) -> rusqlite::Result<Option<u32>> {
+    let mut stmt = conn.prepare("SELECT n, text FROM pdf_pages WHERE page = ?1 ORDER BY n")?;
+    let pages = stmt.query_map([id], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))?;
+    for page in pages {
+        let (n, text) = page?;
+        if text.lines().any(|l| l == line) {
+            return Ok(Some(n));
+        }
+    }
+    Ok(None)
+}
+
+/// A PDF is one hit however many pages match. Give each PDF hit the page that fits the query best and the snippet of that
+/// page. `exprs` are tried in order against the page text (all words, then any word); the first that matches a page of the
+/// PDF decides. A hit with a `line:`, `section:` or regex match names the page of that line when the words also match it (the
+/// page of the line otherwise), so the result opens where the operator matched. A PDF no page of which matches (the words are
+/// in its file name) has no page and keeps its snippet.
+fn place_pdf_hits(conn: &Connection, rows: &mut [(i64, Hit)], exprs: &[String]) -> rusqlite::Result<()> {
+    let mut found: HashMap<i64, Vec<(u32, String)>> = HashMap::new();
+    for expr in exprs.iter().filter(|e| !e.is_empty()) {
+        let ids: Vec<i64> = rows.iter().filter(|(id, h)| h.kind == "pdf" && !found.contains_key(id)).map(|(id, _)| *id).collect();
+        if ids.is_empty() {
+            break;
+        }
+        let marks = vec!["?"; ids.len()].join(",");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT pp.page, pp.n, snippet(pdf_fts, 0, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) FROM pdf_fts JOIN pdf_pages pp ON pp.rowid = pdf_fts.rowid \
+             WHERE pdf_fts MATCH ? AND pp.page IN ({marks}) ORDER BY bm25(pdf_fts), pp.page, pp.n"
+        ))?;
+        let mut args = vec![Sql::Text(expr.clone())];
+        args.extend(ids.into_iter().map(Sql::Integer));
+        let got = stmt.query_map(params_from_iter(args), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, n, snippet) in got {
+            found.entry(id).or_default().push((n, snippet));
+        }
+    }
+    for (id, hit) in rows.iter_mut().filter(|(_, h)| h.kind == "pdf") {
+        let candidates = found.get(id).map(Vec::as_slice).unwrap_or_default();
+        let by_line = match hit.matches.first() {
+            Some(m) => page_of_line(conn, *id, &m.text.replace([MARK_OPEN, MARK_CLOSE], ""))?,
+            None => None,
+        };
+        let chosen = by_line.and_then(|n| candidates.iter().find(|(c, _)| *c == n)).or(if by_line.is_some() { None } else { candidates.first() });
+        match (chosen, by_line) {
+            (Some((n, snippet)), _) => (hit.page, hit.snippet) = (Some(*n), snippet.clone()),
+            (None, Some(n)) => hit.page = Some(n),
+            (None, None) => {}
+        }
+    }
+    Ok(())
+}
+
+/// What the index holds about the text of one PDF, for the status line of its tab.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfTextStatus {
+    /// `ok`, `truncated`, `empty`, `encrypted`, `error` or `no-engine` (`pdftext::Status`).
+    pub status: String,
+    /// Pages in the file, and pages whose text was read.
+    pub pages: u32,
+    pub indexed: u32,
+    /// Pages that have text.
+    pub text_pages: u32,
+    /// Why the status is not plain `ok`: a limit, an error or the missing library.
+    pub note: String,
+}
+
+/// The text status of the PDF `path` of `notebook`; None when the index has no row for it (not read yet, or not a PDF).
+pub fn pdf_text_status(conn: &Connection, notebook: &str, path: &str) -> rusqlite::Result<Option<PdfTextStatus>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT d.status, d.pages, d.indexed, d.note, (SELECT count(*) FROM pdf_pages g WHERE g.page = p.id) FROM pages p JOIN pdf_docs d ON d.page = p.id WHERE p.notebook = ?1 AND p.path = ?2",
+        params![notebook, path],
+        |r| Ok(PdfTextStatus { status: r.get(0)?, pages: r.get(1)?, indexed: r.get(2)?, note: r.get(3)?, text_pages: r.get(4)? }),
+    )
+    .optional()
 }
 
 // ---- search by meaning -----------------------------------------------------------------------------------------------
@@ -405,6 +502,7 @@ fn hit_of(info: &PageInfo, snippet: String) -> Hit {
         mtime_ms: info.mtime_ms,
         snippet,
         matches: Vec::new(),
+        page: None,
     }
 }
 

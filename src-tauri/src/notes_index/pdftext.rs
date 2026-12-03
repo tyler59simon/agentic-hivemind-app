@@ -198,17 +198,29 @@ fn library_name() -> std::ffi::OsString {
 /// Where the library may be, in the order it is tried: `HIVEMIND_PDFIUM` (a file or a folder), the `pdfium` folder next to the
 /// executable and the executable's own folder (an installed build), then in a debug build `src-tauri/resources/pdfium`.
 fn candidates() -> Vec<PathBuf> {
+    let var = std::env::var_os("HIVEMIND_PDFIUM").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
+    let dev = cfg!(debug_assertions).then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("pdfium"));
+    candidates_in(var, exe_dir, dev, &library_name())
+}
+
+/// `candidates` for given places. The bundle puts its resource folder `pdfium` where Tauri puts resources: next to the executable
+/// on Windows, in `Contents/Resources` of the app on macOS (the executable is in `Contents/MacOS`), and in `/usr/lib/Hivemind`
+/// for a Linux package (the executable is in `/usr/bin`).
+fn candidates_in(var: Option<PathBuf>, exe_dir: Option<PathBuf>, dev: Option<PathBuf>, library: &std::ffi::OsStr) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(var) = std::env::var_os("HIVEMIND_PDFIUM").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(var);
-        out.push(if path.is_dir() { path.join(library_name()) } else { path });
+    if let Some(path) = var {
+        out.push(if path.is_dir() { path.join(library) } else { path });
     }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
-        out.push(dir.join("pdfium").join(library_name()));
-        out.push(dir.join(library_name()));
+    if let Some(dir) = exe_dir {
+        out.push(dir.join("pdfium").join(library));
+        out.push(dir.join(library));
+        out.push(dir.join("..").join("Resources").join("pdfium").join(library));
+        out.push(dir.join("..").join("lib").join("Hivemind").join("pdfium").join(library));
     }
-    #[cfg(debug_assertions)]
-    out.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("pdfium").join(library_name()));
+    if let Some(dir) = dev {
+        out.push(dir.join(library));
+    }
     out
 }
 
@@ -369,6 +381,20 @@ pub mod tests {
         let got = collect(3, &Limits::default(), |i| if i == 1 { Err("page 2: broken".into()) } else { Ok("fine".into()) });
         assert_eq!((got.status, got.pages, got.indexed, got.texts.len()), (Status::Ok, 3, 2, 2));
         assert!(got.note.contains("page 2: broken"), "{}", got.note);
+    }
+
+    #[test]
+    fn the_library_is_looked_for_in_the_installed_places_before_the_source_tree() {
+        use std::ffi::OsStr;
+        let lib = OsStr::new("pdfium.dll");
+        let got = candidates_in(Some(PathBuf::from("/no/such/file.dll")), Some(PathBuf::from("/app")), Some(PathBuf::from("/src/resources/pdfium")), lib);
+        let at = |p: &str| got.iter().position(|c| c == &PathBuf::from(p)).unwrap_or_else(|| panic!("{p} is not a candidate: {got:?}"));
+        assert_eq!(at("/no/such/file.dll"), 0, "HIVEMIND_PDFIUM first");
+        assert!(at("/app/pdfium/pdfium.dll") < at("/app/pdfium.dll"), "the installed folder, then the executable's own");
+        assert!(got.contains(&PathBuf::from("/app/../Resources/pdfium/pdfium.dll")), "macOS bundle");
+        assert!(got.contains(&PathBuf::from("/app/../lib/Hivemind/pdfium/pdfium.dll")), "Linux package");
+        assert_eq!(got.last(), Some(&PathBuf::from("/src/resources/pdfium/pdfium.dll")), "the source tree last");
+        assert!(candidates_in(None, None, None, lib).is_empty());
     }
 
     struct Nothing;

@@ -114,7 +114,10 @@ if (branch !== "main") fail(`on branch ${branch}; switch to main first`);
 
 run("git", ["pull", "--ff-only"]);
 npm("ci");
-npm(`run tauri build -- --bundles ${platform.bundle}`);
+// PDF-3: the installed build carries PDFium (and its licence files) so PDF text is searchable. The fetch is skipped when the pinned
+// library is already in src-tauri/resources/pdfium; the overlay config adds that folder to the bundle resources.
+run("node", [join("scripts", "fetch-pdfium.mjs")]);
+npm(`run tauri build -- --bundles ${platform.bundle} --config src-tauri/tauri.pdfium.conf.json`);
 
 if (platform.isRunning()) fail("Hivemind is running; close it and run this script again");
 

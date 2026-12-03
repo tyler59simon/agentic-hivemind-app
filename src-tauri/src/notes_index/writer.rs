@@ -126,9 +126,16 @@ pub fn remove_page(conn: &Connection, sem: &Semantic, id: i64) -> rusqlite::Resu
     conn.prepare_cached("DELETE FROM fields WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM aliases WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM heads WHERE page = ?1")?.execute([id])?;
+    clear_pdf(conn, id)?;
+    conn.prepare_cached("DELETE FROM pages WHERE id = ?1")?.execute([id])?;
+    Ok(())
+}
+
+/// Drop the text rows of PDF `id`. The `pdf_fts` rows go first: they are found through the `pdf_pages` rows.
+fn clear_pdf(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.prepare_cached("DELETE FROM pdf_fts WHERE rowid IN (SELECT rowid FROM pdf_pages WHERE page = ?1)")?.execute([id])?;
     conn.prepare_cached("DELETE FROM pdf_pages WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM pdf_docs WHERE page = ?1")?.execute([id])?;
-    conn.prepare_cached("DELETE FROM pages WHERE id = ?1")?.execute([id])?;
     Ok(())
 }
 
@@ -314,13 +321,14 @@ pub fn index_file_with(conn: &Connection, sem: &Semantic, reach: &Reach, noteboo
             insert.execute(params![id, alias, super::query::alias_key(alias)]).map_err(sql)?;
         }
     }
-    conn.prepare_cached("DELETE FROM pdf_pages WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;
-    conn.prepare_cached("DELETE FROM pdf_docs WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;
+    clear_pdf(conn, id).map_err(sql)?;
     if let Some(pdf) = &pdf {
         conn.prepare_cached("INSERT INTO pdf_docs (page, pages, indexed, status, note) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(sql)?.execute(params![id, pdf.pages, pdf.indexed, pdf.status.as_str(), pdf.note]).map_err(sql)?;
         let mut insert = conn.prepare_cached("INSERT INTO pdf_pages (page, n, source, text) VALUES (?1, ?2, 'text', ?3)").map_err(sql)?;
+        let mut insert_fts = conn.prepare_cached("INSERT INTO pdf_fts (rowid, body) VALUES (?1, ?2)").map_err(sql)?;
         for (n, text) in &pdf.texts {
             insert.execute(params![id, n, text]).map_err(sql)?;
+            insert_fts.execute(params![conn.last_insert_rowid(), text]).map_err(sql)?;
         }
     }
     // A PDF has no structure to cut and its title is a file name: no meaning-search units (and no re-reading to embed one).
@@ -660,7 +668,7 @@ pub fn embed_pass(conn: &mut Connection, sem: &Semantic, roots: &[Root], progres
 
 #[cfg(test)]
 mod tests {
-    use super::super::pdftext::{tests::Fake, Engine, Extracted, Limits};
+    use super::super::pdftext::{tests::Fake, Engine, Extracted, Limits, Status};
     use super::super::{query, schema};
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -819,8 +827,160 @@ mod tests {
         s.index(Mode::Compare, Ok(&Fake));
         let id = known_page(&s.conn, "nb", "a.pdf").unwrap().id;
         remove_page(&s.conn, &s.sem, id).unwrap();
-        for table in ["pages", "pdf_docs", "pdf_pages"] {
+        for table in ["pages", "pdf_docs", "pdf_pages", "pdf_fts"] {
             assert_eq!(s.conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
         }
+    }
+
+    impl Setup {
+        fn hits(&self, text: &str) -> Vec<query::Hit> {
+            query::search(&self.conn, text, &query::Filters::default(), 10).unwrap()
+        }
+
+        /// The single hit for `text`, as `(page, snippet)`.
+        fn place(&self, text: &str) -> (Option<u32>, String) {
+            let hits = self.hits(text);
+            assert_eq!(hits.len(), 1, "{text}: {hits:?}");
+            (hits[0].page, hits[0].snippet.replace([query::MARK_OPEN, query::MARK_CLOSE], "*"))
+        }
+    }
+
+    const BOOK: &[u8] = b"alpha one\x0cbeta two\x0cgamma zebra here";
+
+    #[test]
+    fn a_pdf_hit_names_its_page_and_the_snippet_comes_from_that_page() {
+        let s = setup();
+        s.put(BOOK);
+        s.index(Mode::Scan, Ok(&Fake));
+        let (page, snippet) = s.place("zebra");
+        assert_eq!(page, Some(3));
+        assert_eq!(snippet, "gamma *zebra* here");
+        assert_eq!(s.place("beta"), (Some(2), "*beta* two".to_string()));
+        // The page is the one in the file, counting pages without text.
+        s.put(b"alpha\x0c\x0c\x0cdelta zebra");
+        s.index(Mode::Compare, Ok(&Fake));
+        assert_eq!(s.place("delta").0, Some(4));
+        // Other kinds of page carry no page.
+        let hit = &s.hits("delta")[0];
+        assert_eq!((hit.kind.as_str(), hit.title.as_str()), ("pdf", "a"));
+    }
+
+    #[test]
+    fn several_pages_matching_make_one_hit_with_the_best_page() {
+        let s = setup();
+        s.put(b"zebra and quite a few other words that make this first page longer\x0czebra\x0cnothing");
+        s.index(Mode::Scan, Ok(&Fake));
+        let hits = s.hits("zebra");
+        assert_eq!(hits.len(), 1);
+        // The short page where the word is the whole page ranks first.
+        assert_eq!(hits[0].page, Some(2));
+        assert_eq!(hits[0].snippet, format!("{}zebra{}", query::MARK_OPEN, query::MARK_CLOSE));
+        // Words that never share a page still find the file; the page is one that has one of them.
+        s.put(BOOK);
+        s.index(Mode::Compare, Ok(&Fake));
+        let (page, _) = s.place("alpha zebra");
+        assert!(matches!(page, Some(1) | Some(3)), "{page:?}");
+        // A phrase and a prefix are placed too.
+        assert_eq!(s.place("\"gamma zebra\"").0, Some(3));
+        assert_eq!(s.place("zeb").0, Some(3));
+    }
+
+    #[test]
+    fn a_page_is_found_by_the_operators_of_the_search() {
+        let s = setup();
+        s.put(BOOK);
+        s.index(Mode::Scan, Ok(&Fake));
+        // `line:` and a regex name the page of the line they matched, and the line is shown.
+        let hits = s.hits("line:zebra");
+        assert_eq!((hits.len(), hits[0].page), (1, Some(3)));
+        assert_eq!(hits[0].matches.len(), 1);
+        assert_eq!(s.hits("/ze.ra/")[0].page, Some(3));
+        assert_eq!(s.hits("section:beta")[0].page, Some(2));
+        // `line:` does not join two pages: a page break is a line break.
+        assert!(s.hits("line:(alpha beta)").is_empty());
+        // Operators beside words: the words decide the snippet, the operator the file.
+        assert_eq!(s.place("file:a.pdf zebra"), (Some(3), "gamma *zebra* here".to_string()));
+        assert_eq!(s.place("path:a.pdf zebra").0, Some(3));
+        assert_eq!(s.place("content:zebra").0, Some(3));
+        assert!(s.place("zebra OR beta").0.is_some());
+        // A word and a `line:` on different pages: the page of the line.
+        let both = s.hits("alpha line:zebra");
+        assert_eq!((both.len(), both[0].page), (1, Some(3)));
+        // An exclusion drops the file, as for any page.
+        assert!(s.hits("zebra -beta").is_empty());
+        assert_eq!(s.place("zebra -omega").0, Some(3));
+        // A match in the file name only has no page.
+        assert_eq!(s.hits("file:a.pdf")[0].page, None);
+    }
+
+    #[test]
+    fn a_pdf_and_a_markdown_page_with_one_name_are_told_apart_by_kind_and_path() {
+        let s = setup();
+        s.put(BOOK);
+        s.index(Mode::Scan, Ok(&Fake));
+        let root = s.dir.join("nb");
+        std::fs::write(root.join("a.md"), "A page about the zebra\n").unwrap();
+        let meta = std::fs::metadata(root.join("a.md")).unwrap();
+        index_file_with(&s.conn, &s.sem, &Reach::new(&root, &s.protected), "nb", "a.md", "md", meta.len(), mtime_of(&meta), None, Mode::Scan, Err("not a PDF")).unwrap();
+        let hits = s.hits("zebra");
+        assert_eq!(hits.len(), 2);
+        let pdf = hits.iter().find(|h| h.kind == "pdf").unwrap();
+        let md = hits.iter().find(|h| h.kind == "md").unwrap();
+        assert_eq!((pdf.title.as_str(), md.title.as_str()), ("a", "a"));
+        assert_eq!((pdf.path.as_str(), md.path.as_str()), ("a.pdf", "a.md"));
+        assert_eq!((pdf.page, md.page), (Some(3), None));
+        // The kind filter keeps either.
+        let only = query::Filters { kind: Some("pdf".into()), ..Default::default() };
+        assert_eq!(query::search(&s.conn, "zebra", &only, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_page_text_follows_the_file_when_it_changes_or_goes() {
+        let s = setup();
+        s.put(BOOK);
+        s.index(Mode::Scan, Ok(&Fake));
+        let count = |s: &Setup| s.conn.query_row("SELECT count(*) FROM pdf_fts", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count(&s), 3);
+        s.put(b"only one page about kiwi");
+        s.index(Mode::Compare, Ok(&Fake));
+        assert_eq!(count(&s), 1);
+        assert!(s.hits("zebra").is_empty());
+        assert_eq!(s.place("kiwi").0, Some(1));
+    }
+
+    /// An engine that answers every file with the same result.
+    struct Said(Status, u32, u32, &'static str);
+
+    impl Engine for Said {
+        fn extract(&self, _: &[u8], _: &Limits) -> Extracted {
+            let texts = if matches!(self.0, Status::Ok | Status::Truncated) { (1..=self.2).map(|n| (n, format!("page {n}"))).collect() } else { Vec::new() };
+            Extracted { pages: self.1, indexed: self.2, texts, status: self.0, note: self.3.to_string() }
+        }
+    }
+
+    #[test]
+    fn the_status_of_a_pdf_says_what_the_index_holds_for_each_outcome() {
+        let s = setup();
+        let status = |s: &Setup| query::pdf_text_status(&s.conn, "nb", "a.pdf").unwrap();
+        assert_eq!(status(&s), None, "not read yet");
+        s.put(BOOK);
+        s.index(Mode::Scan, Ok(&Fake));
+        let ok = status(&s).unwrap();
+        assert_eq!((ok.status.as_str(), ok.pages, ok.indexed, ok.text_pages, ok.note.as_str()), ("ok", 3, 3, 3, ""));
+        let cases: [(Said, &str, u32, u32, u32); 5] = [
+            (Said(Status::Truncated, 40, 10, "only the first 10 pages are read"), "truncated", 40, 10, 10),
+            (Said(Status::Empty, 7, 7, "no page has text"), "empty", 7, 7, 0),
+            (Said(Status::Encrypted, 0, 0, "needs a password"), "encrypted", 0, 0, 0),
+            (Said(Status::Error, 0, 0, "page 1: broken"), "error", 0, 0, 0),
+            (Said(Status::NoEngine, 0, 0, "no PDFium library found"), "no-engine", 0, 0, 0),
+        ];
+        for (engine, name, pages, indexed, text_pages) in cases {
+            s.put(name.as_bytes());
+            s.index(Mode::Force, Ok(&engine));
+            let got = status(&s).unwrap();
+            assert_eq!((got.status.as_str(), got.pages, got.indexed, got.text_pages), (name, pages, indexed, text_pages));
+            assert_eq!(got.note, engine.3);
+        }
+        assert_eq!(query::pdf_text_status(&s.conn, "nb", "other.pdf").unwrap(), None);
     }
 }
