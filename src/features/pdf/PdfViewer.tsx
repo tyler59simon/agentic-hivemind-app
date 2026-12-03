@@ -5,7 +5,7 @@ import type { PDFDocumentProxy, PDFPageProxy, PageViewport, RenderTask } from "p
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, ChevronRight, Eraser, FilePlus, Files, Highlighter, ImagePlus,
-  Layers, Link2, MessageSquare, Move, NotebookPen, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
+  Layers, Link2, MessageSquare, Move, NotebookPen, PenTool, Redo2, RotateCcw, RotateCw, Search, ShieldX, Slash, Square, StickyNote, Strikethrough,
   Trash2, Type, Underline, Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -33,18 +33,20 @@ import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex,
 import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
 import { clampPlace, getPlace, putPlace, type ReadingPlace } from "../../lib/pdfState";
 import { SignatureModal } from "./SignatureModal";
+import { RedactDialog } from "./RedactDialog";
+import { liveMarks, quadRects } from "./redaction";
 import { READING_MODES, SPREAD_GAP, SPREAD_MIN_WIDTH, SPREAD_MODES, parseMode, parseSpread, rowOfPage, spreadRows, usePdfView, type ReadingMode } from "./readingView";
 import { PageThumb, THUMB_CONCURRENCY, createThumbQueue } from "./PageThumb";
 import {
-  addPdfAnnotation, addPdfMarkup, changePdfAnnotation, clearPdfPage, deletePdfPage, removePdfMarkup, updatePdfMarkup, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
-  CERTIFIED_REASON, forbidsMarkup, reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
+  addPdfAnnotation, addPdfMarkup, addRedactions, changePdfAnnotation, clearPdfPage, clearRedactions, deletePdfPage, removePdfMarkup, removeRedaction, updatePdfMarkup, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
+  CERTIFIED_REASON, forbidsMarkup, isPdfDirty, reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession, type RedactMark,
 } from "./store";
 import {
   annotationBounds, arrowHeadSvgPoints, centeredBoxOnPage, extractNestedOutline, findSpanMatches, notePopoverStyle,
   panelPlacement, resizeAnnotationBox, translateAnnotation, type OutlineItem, type SearchMatch,
 } from "./viewerModel";
 
-type Tool = "select" | "highlight" | "underline" | "strikeout" | "note" | "textbox" | "whiteout" | "ink" | "rect" | "line" | "arrow";
+type Tool = "select" | "highlight" | "underline" | "strikeout" | "note" | "textbox" | "whiteout" | "redact" | "ink" | "rect" | "line" | "arrow";
 type Corner = "nw" | "ne" | "sw" | "se";
 
 type MarkupTool = "highlight" | "underline" | "strikeout";
@@ -277,6 +279,10 @@ interface PageCardProps {
   onAnchorDone: (rev: number, found: boolean) => void;
   onSelectAnn: (id: string | null) => void;
   onAddMarkup: (m: PdfMarkup) => void;
+  /** Areas marked for redaction on this page, drawn as red outlines (PDF-3 Stage D). */
+  redactions: RedactMark[];
+  onAddRedaction: (rect: [number, number, number, number]) => void;
+  onRemoveRedaction: (id: string) => void;
   onUpdateMarkup: (id: string, patch: Partial<PdfMarkup>, typing?: string) => void;
   onRemoveMarkup: (id: string) => void;
   onChangeExisting: (change: Omit<PdfAnnotEdit, "eid" | "created">, typing?: string) => void;
@@ -292,7 +298,7 @@ interface PageCardProps {
 function PdfPageCard({
   spec, index, inWindow, baseDoc, mergedDocs, scale, displayScale, editing, tool, color, selectedAnn,
   annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, locked, canEditExisting, formsLocked, linksLive, onLink, resolveLink, flash, registerMarkupSource, registerAnchorSource, anchor, onAnchorDone,
-  onSelectAnn, onAddMarkup, onUpdateMarkup, onRemoveMarkup, onChangeExisting, onToolDone, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
+  onSelectAnn, onAddMarkup, redactions, onAddRedaction, onRemoveRedaction, onUpdateMarkup, onRemoveMarkup, onChangeExisting, onToolDone, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
 }: PageCardProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -745,7 +751,10 @@ function PdfPageCard({
         onToolDone();
       } else if (vw > 4 || vh > 4) {
         const pdfRect = viewBoxToPdfRect(draftBox.x1, draftBox.y1, draftBox.x2, draftBox.y2, mapper);
-        if (tool === "whiteout") {
+        if (tool === "redact") {
+          // A mark only: nothing leaves the file until the redactions are applied.
+          onAddRedaction([pdfRect.x, pdfRect.y, pdfRect.x + pdfRect.width, pdfRect.y + pdfRect.height]);
+        } else if (tool === "whiteout") {
           const bgColor = sampleCanvasBg(canvasRef.current, Math.min(draftBox.x1, draftBox.x2), Math.min(draftBox.y1, draftBox.y2), mapper.width, mapper.height);
           const id = uid("wo");
           onAddAnn({
@@ -996,6 +1005,11 @@ function PdfPageCard({
             return <line key={key} className="pdf-markup-pending" data-markup={m.id} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={m.color} strokeWidth={Math.max(1, scale)} />;
           });
         })}
+        {redactions.map((m) => {
+          const a = mapper.toView(m.rect[0], m.rect[1]);
+          const b = mapper.toView(m.rect[2], m.rect[3]);
+          return <rect key={m.id} className="pdf-redact-mark" data-redact={m.id} x={Math.min(a.x, b.x)} y={Math.min(a.y, b.y)} width={Math.abs(b.x - a.x)} height={Math.abs(b.y - a.y)} fill="#dc2626" fillOpacity={0.1} stroke="#dc2626" strokeWidth={2} />;
+        })}
         {draftInk && <polyline points={draftInk.map((p) => `${p.x},${p.y}`).join(" ")} fill="none" stroke={color === "#fef08a" ? "#dc2626" : color} strokeWidth={2.5 * scale} />}
         {draftBox && (tool === "line" || tool === "arrow" ? (
           <g>
@@ -1021,14 +1035,31 @@ function PdfPageCard({
             y={Math.min(draftBox.y1, draftBox.y2)}
             width={Math.abs(draftBox.x2 - draftBox.x1)}
             height={Math.abs(draftBox.y2 - draftBox.y1)}
-            fill={tool === "whiteout" ? "#ffffff" : tool === "textbox" ? "none" : color}
-            fillOpacity={tool === "whiteout" ? 0.9 : 0.25}
-            stroke="var(--accent)"
+            fill={tool === "whiteout" ? "#ffffff" : tool === "textbox" ? "none" : tool === "redact" ? "#dc2626" : color}
+            fillOpacity={tool === "whiteout" ? 0.9 : tool === "redact" ? 0.12 : 0.25}
+            stroke={tool === "redact" ? "#dc2626" : "var(--accent)"}
             strokeWidth={1.5}
             strokeDasharray="6 4"
           />
         ))}
       </svg>
+
+      {/* A button to take back each redaction mark */}
+      {editing && redactions.map((m) => {
+        const a = mapper.toView(m.rect[0], m.rect[1]);
+        const b = mapper.toView(m.rect[2], m.rect[3]);
+        return (
+          <button
+            key={m.id}
+            type="button"
+            className="pdf-ann-del pdf-redact-del"
+            style={{ left: Math.max(a.x, b.x) - 9, top: Math.min(a.y, b.y) - 9, right: "auto", zIndex: 5 }}
+            onClick={() => onRemoveRedaction(m.id)}
+            title="Remove this redaction mark"
+            aria-label="Remove redaction mark"
+          >×</button>
+        );
+      })}
 
       {/* Selection frame, resize/endpoint handles, and delete button for selected vector annotation */}
       {selectedVectorAnn && (() => {
@@ -1483,6 +1514,37 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   const lock = (title: string) => (signed ? SIGNED_REASON : title);
   const markups = session.edits.markups ?? [];
   const annotEdits = session.edits.annotEdits ?? [];
+
+  // Redaction (PDF-3 Stage D). Marks are drawn here; nothing leaves the file until "Apply redactions" runs `pdf_redact` in Rust.
+  const redactions = session.redactions ?? [];
+  const [showRedact, setShowRedact] = useState(false);
+  const markForRedaction = (spec: PdfPageSpec, rects: [number, number, number, number][]) => {
+    if (spec.source !== "base") {
+      toast("This page was added in this editing session. Save the PDF first, then mark it for redaction.", "error");
+      return;
+    }
+    addRedactions(key, rects.map((rect) => ({ id: uid("rd"), pageId: spec.id, page: (spec.sourcePageIndex ?? 0) + 1, rect })));
+  };
+  /** Mark the text selected now, a mark for each line of it on each page it touches. */
+  const markSelectedText = () => {
+    const sel = window.getSelection();
+    if (!editing || !sel || sel.isCollapsed || !sel.rangeCount) {
+      toast("Select some text first, then mark it for redaction.", "info");
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    let made = false;
+    for (const spec of pages) {
+      const { quads } = markupSources.current.get(spec.id)?.(range) ?? { quads: [] as number[] };
+      const rects = quadRects(quads);
+      if (!rects.length) continue;
+      markForRedaction(spec, rects);
+      made = true;
+    }
+    if (made) sel.removeAllRanges();
+    else toast("No selected text was found on a page that is drawn.", "info");
+  };
+  const marked = liveMarks(redactions, pages);
 
   // Zoom (DOC-ZOOM). The document keeps its zoom; a fit mode follows the size of the scrolling area and page 1.
   const { zoom, setZoom } = useDocZoom(tab);
@@ -2277,6 +2339,9 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
       onAnchorDone={onAnchorDone}
       onSelectAnn={setSelectedAnn}
       onAddMarkup={(m) => addPdfMarkup(key, m)}
+      redactions={redactions.filter((m) => m.pageId === spec.id)}
+      onAddRedaction={(rect) => markForRedaction(spec, [rect])}
+      onRemoveRedaction={(id) => removeRedaction(key, id)}
       onUpdateMarkup={(id, patch, typing) => updatePdfMarkup(key, id, patch, typing)}
       onRemoveMarkup={(id) => removePdfMarkup(key, id)}
       onChangeExisting={(change, typing) => changePdfAnnotation(key, change, typing)}
@@ -2388,7 +2453,8 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
           <button type="button" className={tool === "strikeout" ? "on" : ""} disabled={noMarkup} onClick={() => chooseTool("strikeout")} title={noMarkup ? CERTIFIED_REASON : "Strikethrough"}><Strikethrough size="1em" aria-hidden /></button>
           <button type="button" className={tool === "note" ? "on" : ""} disabled={noMarkup} onClick={() => setTool("note")} title={noMarkup ? CERTIFIED_REASON : "Sticky note"}><StickyNote size="1em" aria-hidden /></button>
           <button type="button" className={tool === "textbox" ? "on" : ""} disabled={noMarkup} onClick={() => setTool("textbox")} title={noMarkup ? CERTIFIED_REASON : "Text box"}><Type size="1em" aria-hidden /></button>
-          <button type="button" className={tool === "whiteout" ? "on" : ""} disabled={signed} onClick={() => setTool("whiteout")} title={lock("Cover with white box: hides text on screen and in print, but does not remove the text underneath; it can still be selected or extracted from the file")} aria-label="Cover with white box. The text underneath is not removed."><Eraser size="1em" aria-hidden /> Cover with white box</button>
+          <button type="button" className={tool === "whiteout" ? "on" : ""} disabled={signed} onClick={() => setTool("whiteout")} title={lock("Cover with white box: hides text on screen and in print, but does not remove the text underneath; it can still be selected or extracted from the file. To remove content for good, use Redact")} aria-label="Cover with white box. The text underneath is not removed; use Redact to remove it."><Eraser size="1em" aria-hidden /> Cover with white box</button>
+          <button type="button" className={`pdf-redact-tool${tool === "redact" ? " on" : ""}`} disabled={noMarkup} onClick={() => setTool("redact")} title={noMarkup ? "Redaction is not possible: the author certified this PDF so that no changes are allowed" : "Redact: drag over an area to mark it. When you apply the redactions, the text, picture pixels and drawings under every mark are removed from a new copy of the file, not just hidden"} aria-label="Mark an area for redaction. Applying removes what is under it."><ShieldX size="1em" aria-hidden /> Redact</button>
           <button type="button" className={tool === "ink" ? "on" : ""} disabled={noMarkup} onClick={() => setTool("ink")} title={noMarkup ? CERTIFIED_REASON : "Freehand draw"}><PenTool size="1em" aria-hidden /></button>
           <button type="button" className={tool === "rect" ? "on" : ""} disabled={signed} onClick={() => setTool("rect")} title={lock("Rectangle")}><Square size="1em" aria-hidden /></button>
           <button type="button" className={tool === "line" ? "on" : ""} disabled={signed} onClick={() => setTool("line")} title={lock("Line")}><Slash size="1em" aria-hidden /> Line</button>
@@ -2412,6 +2478,34 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
           <button type="button" disabled={signed} onClick={() => void handleMergePdf()} title={lock("Merge another PDF")}><Files size="1em" aria-hidden /> Merge PDF…</button>
           <button type="button" onClick={() => void handleExtractPages()} title="Extract selected/current pages to a new PDF">Extract…</button>
         </div>
+      )}
+      {editing && (tool === "redact" || redactions.length > 0) && (
+        <div className="pdf-redact-bar small" role="region" aria-label="Redaction">
+          <ShieldX size="1em" aria-hidden />
+          <span>
+            {redactions.length === 0
+              ? "Drag over an area to mark it for redaction, or select text and use Mark selected text. Nothing is removed until you apply the redactions."
+              : `${redactions.length} ${redactions.length === 1 ? "mark" : "marks"} waiting. Nothing is removed from the file until you apply the redactions.`}
+          </span>
+          <span className="fill" />
+          <button type="button" onClick={markSelectedText} title="Mark the text that is selected now">Mark selected text</button>
+          <button type="button" disabled={!redactions.length} onClick={() => clearRedactions(key)} title="Take back every mark">Clear marks</button>
+          <button type="button" className="primary pdf-redact-apply" disabled={!marked.marks.length || !session.baseBytes || !session.stamp || session.saving} onClick={() => setShowRedact(true)} title="Remove what is under the marks, in a new checked copy of the file">Apply redactions…</button>
+        </div>
+      )}
+      {showRedact && session.baseBytes && session.stamp && (
+        <RedactDialog
+          file={file}
+          bytes={session.baseBytes}
+          stamp={session.stamp}
+          marks={marked.marks}
+          ignored={marked.ignored}
+          signed={signed}
+          dirty={isPdfDirty(session)}
+          loose={isLoose(file)}
+          onClose={() => setShowRedact(false)}
+          onDone={() => clearRedactions(key)}
+        />
       )}
       {editing && markups.length + annotEdits.length > 0 && (
         <details className="pdf-unsaved small" open>

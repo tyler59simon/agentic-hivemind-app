@@ -1,6 +1,6 @@
 # PDF-3: the native PDF engine
 
-Status: design written 2026-12-03. Stages A, B and C are built; the rest is planned.
+Status: design written 2026-12-03. Stages A, B, C and D are built; the rest is planned.
 
 The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read annotations, PDF-2 tied PDFs to the notes. PDF-3 adds a native engine behind them for five things the webview cannot do: PDF text in the notes index, OCR of scanned pages, true redaction, printing from the PDF tab, and signature verification. References: Acrobat (all five), Obsidian (core has no PDF text search; the Omnisearch and Text Extractor community plugins add it, Text Extractor also runs OCR through its own helper).
 
@@ -22,7 +22,7 @@ An earlier spike, recorded in the user's notes and not in the repo, measured PDF
 | --- | --- | --- | --- | --- |
 | PDF text in the index | Search across a folder of PDFs (Advanced Search) | None in core; Omnisearch with Text Extractor | none | Stage A to B |
 | OCR | Recognize Text, many languages, can save a searchable PDF | Text Extractor plugin (Tesseract helper) | none | Stage C |
-| Redaction | Removes text, images and vector art under marks; sanitises metadata | None | white box only, with a warning | Stage D |
+| Redaction | Removes text, images and vector art under marks; sanitises metadata | None | Redact tool (Stage D, built); the white box stays, with its warning | Stage D |
 | Print | Page range, copies, scale, booklet | Print PDF through Electron | none | Stage E |
 | Signature verification | Validity, signer, "unchanged since signing" | None | only detects `signed` and `certified` | Stage F |
 
@@ -142,7 +142,7 @@ Each stage is one commit plus review.
 | A | `fetch-pdfium.mjs`, the runtime loader and an engine trait (`notes_index/pdftext.rs`), index `VERSION` 13 with `pdf_docs` and `pdf_pages`, PDF files indexed as kind `pdf` with limits, retry once the engine appears, tests with a fake engine, and with a PDF generated in the test (the four annotation fixtures in `src/features/pdf/fixtures` have no text layer) when the binary is present | a PDF's words are found by search (and skipped with a logged reason when the binary is missing) |
 | B (built) | Per-page FTS, `Hit.page`, results open at `#page=N`, the `pdf` kind in the filter and the quick switcher, bundling the DLL and its licence files (`bundle.resources` overlay), the status line in the PDF tab and Settings | clicking a hit opens the matching page; an installed build has the text |
 | C (built) | `OcrEngine` trait, Windows implementation, rasterising, the `ocr\<sha256>.json` store, "Recognize text" command and progress, index reads OCR pages | a scanned fixture is found by search after Recognize text |
-| D | Redaction: the marked-area tool, content removal in PDFium, verification, signature warning, output as a new file | the verification passes on text, image and vector fixtures; the white box warning points to it |
+| D (built) | Redaction: the marked-area tool, content removal in PDFium, verification, signature warning, output as a new file | the verification passes on text, image and vector fixtures; the white box warning points to it |
 | E | Print from the PDF tab | prints a range through the dialog, in batches |
 | F | Signature verification on Windows, the panel, the unchanged-since-signing check | the signed fixtures show their states |
 | G | Apple Vision OCR and macOS verification | the same tests on macOS |
@@ -251,8 +251,73 @@ Deferred from the review of `20c4daa` (R9 is fixed: the message and note above):
 - R10: the stored result keeps the requested language (`auto`), not the tag the engine picked.
 - R11: the OCR page count is not shown when the PDF engine is missing.
 
+## Stage D as built (2026-12-03)
+
+The design in "Redaction (Stage D)" above holds, with the changes and limits below. Two commits: the engine and its checks (`eeae409`), then the tab.
+
+Code (all under `src-tauri/src/redact/`).
+
+- `mod.rs`: `Mark` (page from 1, `[x1, y1, x2, y2]` in default user space), `Rect`, `Options` (`stripMetadata`, on by default; `acceptSignatures`), `Report`, `Error`, and `redact(engine, bytes, marks, opts)`, which refuses a certified file (DocMDP 1 or 2), asks for consent when the file is signed, runs the three steps and returns the bytes only when every check passed. `Engine` (in `notes_index/pdftext.rs`) gained `pdfium()` so redaction uses the loaded library; an engine without it gives "the PDF engine is not available".
+- `edit.rs` (PDFium): the removal, per page that has marks. See the table below.
+- `clean.rs` (`lopdf`, on the file PDFium saved): annotations whose `/Rect` touches a mark (with their pop-ups), form fields whose widget was removed (the field leaves the form, and a field that lost one of several widgets loses its value), signature fields and `/Perms` when the file is signed, `/Info`, `/Metadata`, `/PieceInfo`, `/Thumb` and `/LastModified` when metadata is stripped, the `/Outlines` when a bookmark title holds removed text, then the unused `/XObject` entries of the edited pages, then `prune_objects`, then one full write with one classic cross-reference table.
+- `scan.rs`, `verify.rs`: the checks below.
+- `commands.rs`: `pdf_redact`.
+
+Removal by kind of content.
+
+| Content | Method | Why |
+| --- | --- | --- |
+| Text | The text object's characters are read with their boxes. A character is removed when its glyph box (PDFium's tight box) shares area with a mark. The runs of characters that stay are written back as new text objects with the same font, size, matrix, colours and render mode, each moved to where its first character was, in the object's old place in the drawing order. An object with no character left is deleted. | Whole glyphs, as designed. Characters cannot be cut out of a PDF string through PDFium's API; the survivors are written again with `set_text`, which maps back through the font's Unicode map. |
+| Pictures | A picture inside one mark is deleted. Otherwise its pixels that touch a mark (a whole source pixel is taken) are set to black and the object gets the new bitmap (`FPDFImageObj_SetBitmap`), so the old data is no longer referenced. A picture that cannot be edited is deleted. | The design allowed either. Editing keeps the rest of a scan. |
+| Paths, shadings, form XObjects, anything else | Deleted whole when their bounds touch a mark. | PDFium cannot cut a path or clip an object, and the doc's rule is to over-remove rather than leak. A warning names it. |
+| Black boxes | A black rectangle is drawn over each mark, last. | Cosmetic; the content is already gone. |
+
+PDFium keeps what it no longer uses: the old content streams, the old picture streams, and the resource entries that name them. The `lopdf` step drops the unused `/XObject` entries of the edited pages and every object nothing refers to. Without that the original picture would still be in the file.
+
+Full rewrite. PDFium writes a whole file, not an append, and `lopdf` then writes the pruned document again: one `startxref`, one `%%EOF`, no `/Prev`. A test starts from a file with two revisions and the earlier text in the first, and the output has neither.
+
+Verification, in `verify::run`, on the bytes in memory and again on the file read back after it was written. Any failure stops the redaction with the list of problems.
+
+1. One revision (one `%%EOF`, one `startxref`) and no signature (`security()` finds none).
+2. The text layer, read by PDFium from the output: no character box shares area with a mark, and none of the removed words is in a marked page's text.
+3. A scan of the whole file (`scan::leaks`): the file's bytes, every stream decompressed, every string (UTF-8, Latin-1, UTF-16BE), and the text of every page and form content as a reader shows it, with the codes of each shown string decoded through the font's `ToUnicode` map or `/Differences`, so words split by kerning or written as glyph codes are found.
+4. Pixels: the marked pages of the original and the output are drawn at 100 dpi. Inside each mark (one pixel in) the pixels must be black. Outside the marks, and outside what was removed whole (an image's changed source pixels, a deleted object's bounds, removed glyph boxes), plus 3 pixels, no more than `max(30, pixels / 2000)` pixels may differ by more than 40 in a channel.
+
+The words searched for are the removed runs of text, and each word of them of 3 or more characters, lower case with white space removed. A word that the document still shows elsewhere (the text that stays on any page of the original) is left out, because no search of the file can tell the two apart; the text-layer check by position still covers it.
+
+Where the result goes. The command builds and checks the result in memory first and writes nothing when that fails. "Redact and save a copy" opens the native Save as dialog (suggested name `name (redacted).pdf`, in the original's folder; the original itself is refused as a target), writes through the same guards and History as Save a copy as, reads the file back, runs the checks again and deletes the file if they fail. "Replace the original" is offered only for a file in a notebook, with no other unsaved edits, after a second confirmation; it writes with the file's stamp (a changed file is refused), keeps the old version in History, and reads the file back. The tab reloads the file afterwards.
+
+Signatures. A signed file asks for consent (a checkbox in the dialog, and Rust refuses without `acceptSignatures`). The output has no signature field, no `/ByteRange` and no `/Perms`. A file certified with DocMDP 1 or 2 is refused by Rust and the Redact button is disabled; DocMDP 3 is treated as signed.
+
+OCR. A redacted file is a different file: the OCR result is stored by the file's SHA-256 (Stage C), so the new file has none and the old result is not copied (a test saves a result for the original and finds none for the output). For a replaced original the index reads the new hash and drops the old OCR text, as for any changed file. The pictures of a scan are edited like any other picture, so the pixels of recognised text under a mark are black.
+
+The tab (`PdfViewer.tsx`, `RedactDialog.tsx`, `redaction.ts`, `store.ts`).
+
+- Edit mode has a red "Redact" button next to the white "Cover with white box" button; the white box's title and label say the text is not removed and point to Redact. The tool drags a rectangle; "Mark selected text" (in a red bar that shows while the tool is on or marks exist) turns the current text selection into one mark per line and page. Marks are red outlines with a button to take each back, and "Clear marks".
+- The bar says "Nothing is removed from the file until you apply the redactions". "Apply redactions…" opens the dialog: what will happen, the signature consent when signed, the metadata checkbox, the two buttons, and the result (what was removed, warnings, the checks that passed) or the error.
+- Marks live in the session (`PdfSession.redactions`), not in `edits`: no undo step, no unsaved-changes flag, no draft. They go when the file is read again (after a save or a change on disk). Marks can be made only on pages of the file as it is on disk; a page added in the session is refused with a message, and marks on a page deleted in the session are left out when applying.
+- The redacted copy is made from the saved file (`baseBytes`). Other unsaved edits are not in it; the dialog says so and does not offer Replace.
+
+Tests. Rust (`redact/tests.rs`, generated fixtures in `redact/fixtures.rs`): text removed and text outside kept (a line cut in the middle, and a glyph-coded line); the raw scan finds a word in a compressed stream and in `ToUnicode` glyph codes and not after redaction; a picture changed with a pixel check inside and outside, a picture inside a mark deleted, the old picture not in the file; paths (the crossing rectangle and the square inside go, a separate line stays); annotations and form fields under marks; a full rewrite of a file with history; metadata stripped and kept; a signed file refused without consent and cleaned with it, certified levels 1 and 2 refused; a written file that fails the checks is deleted; a scan blacked out and no OCR result for the new file; the rectangle, marks, needle and bookmark rules; the copy's file name. The PDFium tests print a skip line and pass when the library is not fetched. TypeScript: `PdfViewer.redact.test.tsx` (the two buttons, marking, taking marks back, selected text, the dialog, the request sent, signature consent, metadata option, a failed check, a cancelled Save as, Replace, unsaved edits, a certified file) and `redaction.test.ts`.
+
+Not done in Stage D.
+
+- Paths are deleted whole, not cut; a page-wide background rectangle that crosses a mark goes with it. Form XObjects and shadings are deleted whole too. The result tells the user (a warning), and verification allows the changed area.
+- A picture's soft mask and alpha are not kept: the new bitmap is written by PDFium as it decides.
+- Embedded font subsets keep their glyph outlines and `ToUnicode` maps for letters that were removed; no sequence of removed text survives, but the font file is not rebuilt.
+- Not scrubbed: embedded file attachments, page labels, structure tree text (tagged PDF alternate text), JavaScript, named destinations. The scan reads every stream and every string, so a removed word in an attachment, alternate text, JavaScript or a page label fails the check instead of passing silently, but nothing removes it and the user must clean the file by other means. A word that is only a name object (a named destination) is not read.
+- A bookmark is not matched to a mark by position; the outline goes as a whole when a title holds a removed word.
+- Kept text is written back with PDFium's Unicode mapping; a font that cannot map a character back drops it (over-removal, not a leak), and the user is not told. Text rise and other text state that is not part of the object's matrix are not reproduced.
+- Rotated pages, form XObject text, and fonts embedded as real subsets were not tested; the fixtures use Helvetica and a composite font without an embedded program.
+- Encrypted files are refused (no password handling). A file over 64 MB is not opened for editing, so it cannot be redacted.
+- Pages added in the session cannot be marked until saved; marks are not kept in drafts and are lost when the tab reloads the file.
+- No page range or "search and mark" (find all occurrences of a word); no marks from the keyboard.
+- The scan could not be run against a very large file; time and memory for a 60 MB file are untested.
+- The pixel check allows a small number of differing pixels, so a one-glyph shift on a page with thousands of pixels of text could pass it. The text-layer and file scans do not depend on it.
+
 ## What needs the running app
 
+- Stage D: in the dev app, a real text PDF (one made by Word or a browser, with embedded fonts), a real scan and a signed PDF. That Redact marks show as red outlines in the right place on a rotated page and a cropped page; that Mark selected text covers the selected words and not their neighbours; that Apply asks for the signature consent on a signed file; that "Redact and save a copy" opens the native Save as dialog in the original's folder and the copy opens in a tab; that the text in the copy cannot be selected or found by the PDF search and the search pane; that Replace the original keeps the old version in History; that cancelling Save as saves nothing; and that the messages read well.
 - Stage C: that "Recognize text" on a real scanned PDF in the dev app shows progress and Cancel, ends with the toast, changes the line to "Text from OCR: N of M pages", and that a word from the scan then finds the PDF in the search pane and opens it at the right page; that closing and reopening the window during a job picks the progress up (`ocr_state`); that `%APPDATA%\dev.hivemind.app\ocr\<sha256>.json` appears; and what the message says on a machine with no OCR language pack.
 - That an installed build (`node scripts/install-local.mjs`) has `pdfium\pdfium.dll`, `LICENSE` and `licenses\` beside the executable, loads it, and searches PDF text; and that `node scripts/fetch-pdfium.mjs` then `npm run build:app` works from a clean checkout.
 - That clicking a PDF hit in the search pane opens the PDF scrolled to the page shown in the detail, and that the PDF tab's status line matches `pdf_docs` for a text PDF, a scan and a build without the DLL.

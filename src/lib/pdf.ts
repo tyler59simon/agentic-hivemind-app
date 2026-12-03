@@ -94,6 +94,56 @@ export interface NewPdfAnnotation {
 export const pdfAnnotate = (notebook: string, path: string, pre: Stamp, annotations: NewPdfAnnotation[], source = "you") =>
   invoke<SaveOutcome>("pdf_annotate", { notebook, path, pre, annotations, source });
 
+/** An area to redact: `page` counts from 1 and `rect` is `[x1, y1, x2, y2]` in the page's default user space. Mirrors `Mark` in
+ *  `src-tauri/src/redact/mod.rs`. */
+export interface RedactionMark {
+  page: number;
+  rect: [number, number, number, number];
+}
+
+/** What a redaction did, for the message. Mirrors `Report` in `src-tauri/src/redact/mod.rs`. */
+export interface RedactionReport {
+  pages: number;
+  marks: number;
+  charsRemoved: number;
+  textObjectsCut: number;
+  imagesEdited: number;
+  objectsRemoved: number;
+  annotationsRemoved: number;
+  fieldsCleared: number;
+  signaturesRemoved: number;
+  metadataStripped: boolean;
+  warnings: string[];
+  checks: string[];
+}
+
+export interface RedactionOutcome {
+  /** The redacted file; null when the user cancelled the Save as dialog. */
+  saved: { notebook: string; path: string } | null;
+  replaced: boolean;
+  report: RedactionReport;
+}
+
+/** Remove the marked areas from `bytes` (the PDF as it is on disk). Rust checks the result and writes it only when it passes: `copy` asks
+ *  where to save a new file, `replace` writes over the original (the old version goes to History) and needs the `pre` stamp of the file. */
+export const redactPdf = (
+  notebook: string,
+  path: string,
+  bytes: Uint8Array,
+  marks: RedactionMark[],
+  options: { stripMetadata: boolean; acceptSignatures: boolean },
+  mode: "copy" | "replace",
+  pre?: Stamp,
+) => {
+  const json = new TextEncoder().encode(JSON.stringify({ marks, options }));
+  const body = new Uint8Array(json.length + bytes.length);
+  body.set(json, 0);
+  body.set(bytes, json.length);
+  const headers: Record<string, string> = { notebook: encodeURIComponent(notebook), path: encodeURIComponent(path), mode, jsonlen: String(json.length) };
+  if (mode === "replace" && pre) Object.assign(headers, { sha256: encodeURIComponent(pre.sha256), size: String(pre.size), mtimeMs: String(pre.mtimeMs) });
+  return invoke<RedactionOutcome>("pdf_redact", body, { headers });
+};
+
 export const createPdfBytes = (notebook: string, path: string, bytes: Uint8Array) =>
   invoke<Stamp>("pdf_create", bytes, {
     headers: {

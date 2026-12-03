@@ -50,7 +50,19 @@ export interface PdfSession {
   /** The file the edits are made against (the one `baseBytes` is). It is `stamp` until a save ends while the user went on editing: the
    *  stamp then moves to the saved file but the edits still start from the old one, and a draft is stamped with this. */
   draftStamp?: Stamp | null;
+  /** Areas marked for redaction (PDF-3 Stage D). Not edits: they do not make the file dirty, are not saved in a draft and go when the file
+   *  is read again. Nothing is removed from the PDF until the marks are applied. */
+  redactions?: RedactMark[];
   error: string | null;
+}
+
+/** An area marked for redaction on a page of the file as it is on disk: `page` counts from 1, `rect` is `[x1, y1, x2, y2]` in user space. */
+export interface RedactMark {
+  id: string;
+  /** The page card the mark was drawn on (`base-N`). */
+  pageId: string;
+  page: number;
+  rect: [number, number, number, number];
 }
 
 const emptyEdits = (): PdfEdits => ({ pages: [], annotations: [], markups: [], annotEdits: [], formValues: {} });
@@ -400,6 +412,20 @@ export function addPdfAnnotation(key: string, ann: PdfAnnotation) {
 /** A text markup made from a selection, a freehand drawing, a sticky note or a text box: it is saved as a real annotation, appended to the file. */
 export function addPdfMarkup(key: string, markup: PdfMarkup) {
   mutatePdf(key, (e) => ({ ...e, markups: [...(e.markups ?? []), markup] }));
+}
+
+/** Mark areas for redaction. Marks are not edits: no undo step, no dirty file, no draft. */
+export function addRedactions(key: string, marks: RedactMark[]) {
+  if (!marks.length) return;
+  setSession(key, (p) => (p.status === "loading" || p.status === "error" ? p : { ...p, redactions: [...(p.redactions ?? []), ...marks] }));
+}
+
+export function removeRedaction(key: string, id: string) {
+  setSession(key, (p) => ((p.redactions ?? []).some((m) => m.id === id) ? { ...p, redactions: (p.redactions ?? []).filter((m) => m.id !== id) } : p));
+}
+
+export function clearRedactions(key: string) {
+  setSession(key, (p) => ((p.redactions ?? []).length ? { ...p, redactions: [] } : p));
 }
 
 /** While a save is in flight the pending annotations are locked: the save records each as written, so a later change to one would be
