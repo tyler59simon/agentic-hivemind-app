@@ -247,7 +247,7 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
   if (name === "FencedCode") {
     const info = node.getChild("CodeInfo");
     const word = info ? state.sliceDoc(info.from, info.to).trim().toLowerCase() : "";
-    if (word !== "mermaid" && !(ctx && fenceKind(word)) && !(ctx?.renderQuery && word === "dataview")) return;
+    if (word !== "mermaid" && !(ctx && fenceKind(word)) && !(ctx?.renderQuery && (word === "dataview" || word === "tasks"))) return;
   }
   const at = nestedBlock(state, chain, node);
   if (!at) return;
@@ -274,8 +274,9 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
         if (spec) draw(new MdEmbedWidget(spec, source, lines, body, ctx, d.stamp, marksFor(source, lens)));
         return;
       }
-      if (ctx?.renderQuery && info && state.sliceDoc(info.from, info.to).trim().toLowerCase() === "dataview") {
-        draw(new DataviewWidget(body.join("\n"), source, ctx));
+      const queryWord = ctx?.renderQuery && info ? state.sliceDoc(info.from, info.to).trim().toLowerCase() : "";
+      if (ctx?.renderQuery && (queryWord === "dataview" || queryWord === "tasks")) {
+        draw(new DataviewWidget(body.join("\n"), source, ctx, queryWord));
         return;
       }
       draw(new MermaidWidget(body.join("\n"), d.dark));
@@ -349,9 +350,9 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
         out.push(replaceBlock(new MdEmbedWidget(spec, source, source.split("\n"), fenceBody, ctx, d.stamp, { first: "", rest: "" })).range(from, to));
         return;
       }
-      if (lang === "dataview" && ctx?.renderQuery && !active) {
+      if ((lang === "dataview" || lang === "tasks") && ctx?.renderQuery && !active) {
         const source = state.sliceDoc(from, to);
-        out.push(replaceBlock(new DataviewWidget(fenceBody.join("\n"), source, ctx)).range(from, to));
+        out.push(replaceBlock(new DataviewWidget(fenceBody.join("\n"), source, ctx, lang)).range(from, to));
         return;
       }
       if (lang === "mermaid" && !active) {

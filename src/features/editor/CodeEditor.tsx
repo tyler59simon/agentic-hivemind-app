@@ -258,8 +258,8 @@ export function latestRich(latest: MutableRefObject<CodeEditorProps>): RichConte
     watchEmbed: (target, onChange) => rich()?.watchEmbed?.(target, onChange) ?? (() => {}),
     openPage: (target, split) => rich()?.openPage(target, split),
     openHref: (href, split) => rich()?.openHref(href, split),
-    // Absent when the page does not run `dataview` blocks, so the fence stays code (OBS-2).
-    get renderQuery(): RichContext["renderQuery"] { const render = rich()?.renderQuery; return render ? (el, source) => render(el, source) : undefined; },
+    // Absent when the page does not run `dataview` and `tasks` blocks, so the fence stays code (OBS-2).
+    get renderQuery(): RichContext["renderQuery"] { const render = rich()?.renderQuery; return render ? (...args) => render(...args) : undefined; },
     get attach() { return rich()?.attach; },
     get attachDropped() { return rich()?.attachDropped; },
     get attachPath() { return rich()?.attachPath; },

@@ -22,12 +22,14 @@ describe("latestRich", () => {
     expect(ctx.notebook).toBe(rich.notebook);
   });
 
-  it("calls the page's own renderQuery with the element and the source, and has none when the page has none", () => {
+  it("calls the page's own renderQuery with the element, the source and the fence's language, and has none when the page has none", () => {
     const render = vi.fn(() => () => {});
     const latest = { current: { rich: { renderQuery: render } } } as unknown as MutableRefObject<CodeEditorProps>;
     const el = document.createElement("div");
     latestRich(latest).renderQuery!(el, "LIST");
     expect(render).toHaveBeenCalledWith(el, "LIST");
+    latestRich(latest).renderQuery!(el, "not done", "tasks");
+    expect(render).toHaveBeenLastCalledWith(el, "not done", "tasks");
     latest.current = { rich: {} } as unknown as CodeEditorProps;
     expect(latestRich(latest).renderQuery).toBeUndefined();
   });

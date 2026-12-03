@@ -20,6 +20,7 @@ import { remarkWikilinks, WIKI_PREFIX } from "../viewer/remarkWikilinks";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
 import { openTag } from "../tags/openTag";
 import { DataviewBlock, InlineField } from "./DataviewBlock";
+import { TasksBlock } from "./TasksBlock";
 import { QueryBlock } from "./QueryView";
 import { remarkSafeHtml } from "./safeHtml";
 import { folderOf, isMarkdown, readFile } from "../../lib/notebooks";
@@ -296,6 +297,10 @@ export function PageView({ text, tabId, onLink, onPreview, pictures, embed, watc
         // A ```dataview block is a Dataview query (OBS-2), drawn as the list or tasks it asks for.
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-dataview")) {
           return <DataviewBlock source={String(children.props.children ?? "").replace(/\n$/, "")} />;
+        }
+        // A ```tasks block is a Tasks plugin query (OBS-2 stage D), drawn as the tasks it asks for.
+        if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-tasks")) {
+          return <TasksBlock source={String(children.props.children ?? "").replace(/\n$/, "")} />;
         }
         // A ```query block is a saved query (NS-7B), drawn as the table or board it asks for.
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-query")) {

@@ -71,9 +71,13 @@ export const indexGraph = () => invoke<IndexGraph>("index_graph").then((r) => r 
 /** A task line of a folder notebook's page (NS-7B). `sha256` is the page's hash when it was indexed. */
 export interface IndexTask { notebook: string; path: string; title: string; line: number; done: boolean; text: string; due: string | null; owner: string | null; priority: string | null; sha256: string;
   /** The character in the box and its type (`TODO`, `DONE`, `IN_PROGRESS`, `CANCELLED`), the other Tasks plugin dates and the recurrence. */
-  status: string; statusType: string; scheduled: string | null; start: string | null; created: string | null; doneDate: string | null; cancelled: string | null; recurrence: string | null }
+  status: string; statusType: string; scheduled: string | null; start: string | null; created: string | null; doneDate: string | null; cancelled: string | null; recurrence: string | null;
+  /** The text of the nearest heading above the task (OBS-2 Stage D); null before the first heading. */
+  heading: string | null }
 /** The task lines of the folder notebooks' pages, open before done; `done` limits them to one kind. */
-export const indexTasks = (filters: { notebook?: string; done?: boolean; text?: string; limit?: number } = {}) => invoke<IndexTask[]>("index_tasks", { filters }).then((r) => r ?? []);
+/** A condition the index narrows tasks with (OBS-2 Stage D, `tasks` blocks); the rows that come back all meet every one. */
+export interface IndexTaskCond { field: string; op: string; value?: string }
+export const indexTasks = (filters: { notebook?: string; done?: boolean; text?: string; limit?: number; conds?: IndexTaskCond[] } = {}) => invoke<IndexTask[]>("index_tasks", { filters }).then((r) => r ?? []);
 export const indexStatus = () => invoke<IndexStatus>("index_status");
 export const indexRebuild = (notebook?: string) => invoke<void>("index_rebuild", { notebook: notebook ?? null });
 

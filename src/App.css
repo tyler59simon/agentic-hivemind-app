@@ -1646,6 +1646,8 @@ sup.wiki-cite .removed { color: var(--muted); text-decoration: line-through; }
 .continue-bar:hover { background: var(--bg-hover); }
 .continue-bar strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-group h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: var(--sp-18) 0 var(--sp-5); }
+.task-group h4 { font-size: .8rem; color: var(--muted); margin: var(--sp-10) 0 var(--sp-4); }
+.tasks-explain { margin: var(--sp-4) var(--sp-8); font-size: .85rem; white-space: pre-wrap; }
 .task-group h3 .link { text-transform: none; letter-spacing: 0; font-size: 1rem; }
 .milestone-row svg { flex: none; color: var(--accent); }
 .undated-group { flex-direction: column; align-items: stretch; gap: var(--sp-2); }

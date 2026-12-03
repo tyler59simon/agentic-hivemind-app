@@ -429,6 +429,7 @@ pub fn scan_markdown(text: &str) -> Scanned {
     found.tasks = props::tasks(&lines, first);
     found.fields = props::fields(&lines, first);
     let mut body: Vec<String> = Vec::new();
+    let mut heads: Vec<(u32, String)> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     for (at, raw) in lines.iter().enumerate().skip(first) {
         let line_no = (at + 1) as u32;
@@ -458,6 +459,7 @@ pub fn scan_markdown(text: &str) -> Scanned {
             let shown = inline(text, &mut cx).trim().to_string();
             if !shown.is_empty() {
                 found.title.get_or_insert_with(|| shown.clone());
+                heads.push((line_no, shown.clone()));
                 found.heading_lines.push(body.len() as u32);
                 body.push(shown.clone());
                 found.lines.push(Line::Heading(level, shown.clone()));
@@ -476,6 +478,9 @@ pub fn scan_markdown(text: &str) -> Scanned {
         } else if raw.trim().is_empty() {
             found.lines.push(Line::Break);
         }
+    }
+    for task in &mut found.tasks {
+        task.heading = heads.iter().rev().find(|(at, _)| *at < task.line).map(|(_, h)| h.clone());
     }
     found.body = body.join("\n");
     found

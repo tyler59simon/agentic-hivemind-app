@@ -1819,6 +1819,47 @@ aliases: [Only one]
     }
 
     #[test]
+    fn task_conditions_narrow_the_rows_in_the_index_and_a_task_knows_its_heading() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Home/Plan.md", "- [ ] before any heading\n# Week\n- [ ] water 🔁 every week 📅 2026-12-07 #garden\n- [x] paid ✅ 2026-12-02\n```\n# not a heading\n```\n## Later\n- [/] writing ⏳ 2026-12-09 ⏫\n- [-] dropped\n");
+        write(&nb.path, "Other.md", "# Misc\n- [ ] call 📅 2026-12-01 🔼\n");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let cond = |field: &str, op: &str, value: Option<&str>| structured::TaskCond { field: field.into(), op: op.into(), value: value.map(str::to_string) };
+        let ask = |conds: Vec<structured::TaskCond>| -> Result<Vec<(String, u32)>, String> {
+            index.read(|c| structured::tasks(c, &structured::TaskFilters { conds, ..Default::default() })).map(|rows| rows.into_iter().map(|t| (t.path, t.line)).collect()).map_err(|e| e.to_string())
+        };
+        let plan = |lines: &[u32]| lines.iter().map(|l| ("Home/Plan.md".to_string(), *l)).collect::<Vec<_>>();
+        // The heading is the nearest one above, and code does not make one.
+        let all = index.read(|c| structured::tasks(c, &structured::TaskFilters::default())).unwrap();
+        let headings: Vec<_> = all.iter().filter(|t| t.path == "Home/Plan.md").map(|t| (t.line, t.heading.as_deref())).collect();
+        assert_eq!(headings, [(3, Some("Week")), (1, None), (9, Some("Later")), (10, Some("Later")), (4, Some("Week"))]);
+        // Dates: a task with no date is in neither a `before` nor an `after`.
+        assert_eq!(ask(vec![cond("due", "before", Some("2026-12-08"))]).unwrap(), [("Other.md".to_string(), 2), ("Home/Plan.md".to_string(), 3)]);
+        assert_eq!(ask(vec![cond("due", "onOrAfter", Some("2026-12-07"))]).unwrap(), plan(&[3]));
+        assert_eq!(ask(vec![cond("scheduled", "has", None)]).unwrap(), plan(&[9]));
+        assert_eq!(ask(vec![cond("done", "on", Some("2026-12-02"))]).unwrap(), plan(&[4]));
+        assert_eq!(ask(vec![cond("due", "none", None), cond("statusType", "isNot", Some("DONE")), cond("statusType", "isNot", Some("CANCELLED"))]).unwrap(), plan(&[1, 9]));
+        // Priority, recurrence, path, heading and tag.
+        assert_eq!(ask(vec![cond("priority", "is", Some("high"))]).unwrap(), plan(&[9]));
+        assert_eq!(ask(vec![cond("priority", "is", Some("none"))]).unwrap().len(), 4);
+        assert_eq!(ask(vec![cond("priority", "isNot", Some("high"))]).unwrap().len(), 5);
+        assert_eq!(ask(vec![cond("recurrence", "has", None)]).unwrap(), plan(&[3]));
+        assert_eq!(ask(vec![cond("path", "includes", Some("home/"))]).unwrap().len(), 5);
+        assert_eq!(ask(vec![cond("heading", "includes", Some("later"))]).unwrap(), plan(&[9, 10]));
+        assert_eq!(ask(vec![cond("tag", "includes", Some("garden"))]).unwrap(), plan(&[3]));
+        // A wildcard in a value is text, and a condition the index does not read is refused.
+        assert!(ask(vec![cond("path", "includes", Some("%"))]).unwrap().is_empty());
+        assert!(ask(vec![cond("text; DROP TABLE tasks", "is", Some("x"))]).is_err());
+        assert!(ask(vec![cond("due", "before", None)]).is_err());
+        assert!(ask(vec![cond("due", "sideways", Some("2026-12-01"))]).is_err());
+        assert!(ask((0..41).map(|_| cond("due", "has", None)).collect()).is_err());
+        finish(index, &dir);
+    }
+
+    #[test]
     fn a_dataview_source_keeps_a_page_named_like_a_folder_and_the_tags_under_a_tag() {
         let dir = scratch();
         let nb = root(&dir, "nb-1");

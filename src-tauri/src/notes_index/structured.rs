@@ -31,6 +31,75 @@ pub struct TaskFilters {
     /// Pages and tasks whose text holds this, ignoring case.
     pub text: Option<String>,
     pub limit: Option<usize>,
+    /// Conditions every returned task meets (OBS-2 Stage D, `tasks` blocks); see `TaskCond`.
+    pub conds: Vec<TaskCond>,
+}
+
+/// Conditions a `tasks` block's filters are narrowed with in the index. All of them must hold. The webview still checks every
+/// filter on the rows it gets, so a condition here only has to keep every task the filter keeps (it may keep more).
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskCond {
+    /// `due`, `scheduled`, `start`, `created`, `done` or `cancelled` (the date columns), `statusType`, `priority`, `recurrence`, or
+    /// `path`, `heading` and `tag` (a text the task, its page path or its heading holds).
+    pub field: String,
+    /// Dates: `before`, `after`, `on`, `onOrBefore`, `onOrAfter`, `has`, `none`. `statusType` and `priority`: `is`, `isNot`.
+    /// `recurrence`: `has`. Text: `includes`.
+    pub op: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// The most conditions one request may carry.
+pub const MAX_TASK_CONDS: usize = 40;
+
+/// The SQL of one condition, with its value pushed on `args`. An unknown field or operator is an error: the column comes from a
+/// fixed list, never from the request's text.
+fn task_cond(cond: &TaskCond, args: &mut Vec<Sql>) -> Result<String, String> {
+    let bad = || format!("The task condition {} {} is not one the index reads", cond.field, cond.op);
+    let value = || cond.value.clone().filter(|v| !v.is_empty()).ok_or_else(bad);
+    let mut push = |v: String| {
+        args.push(Sql::Text(v));
+        args.len()
+    };
+    let date = match cond.field.as_str() {
+        "due" => Some("t.due"),
+        "scheduled" => Some("t.scheduled"),
+        "start" => Some("t.start_date"),
+        "created" => Some("t.created"),
+        "done" => Some("t.done_date"),
+        "cancelled" => Some("t.cancelled"),
+        _ => None,
+    };
+    if let Some(col) = date {
+        let cmp = match cond.op.as_str() {
+            "has" => return Ok(format!("{col} IS NOT NULL")),
+            "none" => return Ok(format!("{col} IS NULL")),
+            "before" => "<",
+            "after" => ">",
+            "on" => "=",
+            "onOrBefore" => "<=",
+            "onOrAfter" => ">=",
+            _ => return Err(bad()),
+        };
+        return Ok(format!("{col} {cmp} ?{}", push(value()?)));
+    }
+    match (cond.field.as_str(), cond.op.as_str()) {
+        ("statusType", "is") => Ok(format!("t.status_type = ?{}", push(value()?))),
+        ("statusType", "isNot") => Ok(format!("t.status_type != ?{}", push(value()?))),
+        ("priority", "is") => {
+            let v = value()?;
+            if v == "none" { Ok("t.priority IS NULL".into()) } else { Ok(format!("t.priority = ?{}", push(v))) }
+        }
+        ("priority", "isNot") => {
+            let v = value()?;
+            if v == "none" { Ok("t.priority IS NOT NULL".into()) } else { Ok(format!("(t.priority IS NULL OR t.priority != ?{})", push(v))) }
+        }
+        ("recurrence", "has") => Ok("t.recurrence IS NOT NULL".into()),
+        ("path", "includes") => Ok(format!("p.path LIKE ?{} ESCAPE '\\'", push(format!("%{}%", like_escape(&value()?))))),
+        ("heading", "includes") => Ok(format!("t.heading LIKE ?{} ESCAPE '\\'", push(format!("%{}%", like_escape(&value()?))))),
+        ("tag", "includes") => Ok(format!("t.text LIKE ?{} ESCAPE '\\'", push(format!("%{}%", like_escape(&value()?))))),
+        _ => Err(bad()),
+    }
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -54,6 +123,8 @@ pub struct TaskRow {
     pub done_date: Option<String>,
     pub cancelled: Option<String>,
     pub recurrence: Option<String>,
+    /// The text of the nearest heading above the task.
+    pub heading: Option<String>,
     /// The hash of the page when it was indexed: a write checks it against the file.
     pub sha256: String,
 }
@@ -61,7 +132,7 @@ pub struct TaskRow {
 /// The tasks of the indexed pages, open before done, then by due date (those with none last), notebook, page and line: the
 /// order `doc tasks` had before CON-18 removed it.
 pub fn tasks(conn: &Connection, filters: &TaskFilters) -> rusqlite::Result<Vec<TaskRow>> {
-    let mut sql = String::from("SELECT p.notebook, p.path, p.title, t.line, t.done, t.text, t.due, t.owner, t.priority, p.sha256, t.status, t.status_type, t.scheduled, t.start_date, t.created, t.done_date, t.cancelled, t.recurrence FROM tasks t JOIN pages p ON p.id = t.page WHERE 1 = 1");
+    let mut sql = String::from("SELECT p.notebook, p.path, p.title, t.line, t.done, t.text, t.due, t.owner, t.priority, p.sha256, t.status, t.status_type, t.scheduled, t.start_date, t.created, t.done_date, t.cancelled, t.recurrence, t.heading FROM tasks t JOIN pages p ON p.id = t.page WHERE 1 = 1");
     let mut args: Vec<Sql> = Vec::new();
     if let Some(v) = &filters.notebook {
         args.push(Sql::Text(v.clone()));
@@ -74,10 +145,18 @@ pub fn tasks(conn: &Connection, filters: &TaskFilters) -> rusqlite::Result<Vec<T
         args.push(Sql::Text(format!("%{}%", like_escape(text))));
         sql.push_str(&format!(" AND (t.text LIKE ?{0} ESCAPE '\\' OR p.title LIKE ?{0} ESCAPE '\\')", args.len()));
     }
+    if filters.conds.len() > MAX_TASK_CONDS {
+        return Err(rusqlite::Error::InvalidParameterName(format!("A task request may carry at most {MAX_TASK_CONDS} conditions")));
+    }
+    for cond in &filters.conds {
+        let clause = task_cond(cond, &mut args).map_err(rusqlite::Error::InvalidParameterName)?;
+        sql.push_str(" AND ");
+        sql.push_str(&clause);
+    }
     sql.push_str(&format!(" ORDER BY t.done, t.due IS NULL, t.due, p.notebook, p.path, t.line LIMIT {}", filters.limit.unwrap_or(MAX_TASKS).clamp(1, MAX_TASKS)));
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(args), |r| {
-        Ok(TaskRow { notebook: r.get(0)?, path: r.get(1)?, title: r.get(2)?, line: r.get(3)?, done: r.get(4)?, text: r.get(5)?, due: r.get(6)?, owner: r.get(7)?, priority: r.get(8)?, sha256: r.get(9)?, status: r.get(10)?, status_type: r.get(11)?, scheduled: r.get(12)?, start: r.get(13)?, created: r.get(14)?, done_date: r.get(15)?, cancelled: r.get(16)?, recurrence: r.get(17)? })
+        Ok(TaskRow { notebook: r.get(0)?, path: r.get(1)?, title: r.get(2)?, line: r.get(3)?, done: r.get(4)?, text: r.get(5)?, due: r.get(6)?, owner: r.get(7)?, priority: r.get(8)?, sha256: r.get(9)?, status: r.get(10)?, status_type: r.get(11)?, scheduled: r.get(12)?, start: r.get(13)?, created: r.get(14)?, done_date: r.get(15)?, cancelled: r.get(16)?, recurrence: r.get(17)?, heading: r.get(18)? })
     })?;
     rows.collect()
 }

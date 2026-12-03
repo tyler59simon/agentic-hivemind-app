@@ -257,9 +257,9 @@ pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &s
     }
     conn.prepare_cached("DELETE FROM tasks WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;
     {
-        let mut insert = conn.prepare_cached("INSERT INTO tasks (page, line, done, text, due, owner, priority, status, status_type, scheduled, start_date, created, done_date, cancelled, recurrence) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)").map_err(sql)?;
+        let mut insert = conn.prepare_cached("INSERT INTO tasks (page, line, done, text, due, owner, priority, status, status_type, scheduled, start_date, created, done_date, cancelled, recurrence, heading) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)").map_err(sql)?;
         for task in &page.tasks {
-            insert.execute(params![id, task.line, task.done, task.text, task.due, task.owner, task.priority, task.status.to_string(), task.status_type, task.scheduled, task.start, task.created, task.done_date, task.cancelled, task.recurrence]).map_err(sql)?;
+            insert.execute(params![id, task.line, task.done, task.text, task.due, task.owner, task.priority, task.status.to_string(), task.status_type, task.scheduled, task.start, task.created, task.done_date, task.cancelled, task.recurrence, task.heading]).map_err(sql)?;
         }
     }
     conn.prepare_cached("DELETE FROM props WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;

@@ -37,6 +37,8 @@ pub struct Task {
     pub done_date: Option<String>,
     pub cancelled: Option<String>,
     pub recurrence: Option<String>,
+    /// The text of the nearest heading above the task (OBS-2 Stage D); set by `scan_markdown`, which sees the headings.
+    pub heading: Option<String>,
 }
 
 /// The type of a status character: the Tasks plugin's defaults. A character outside this table is not a task box.
@@ -271,7 +273,7 @@ pub fn tasks(lines: &[&str], skip: usize) -> Vec<Task> {
             let (due, owner, priority) = fields_of(&text);
             let Marks { scheduled, start, created, done_date, cancelled, recurrence } = marks_of(&text);
             let status_type = status_type(status).unwrap_or("TODO");
-            out.push(Task { line: (at + 1) as u32, done: status_type == "DONE", text, due, owner, priority, status, status_type, scheduled, start, created, done_date, cancelled, recurrence });
+            out.push(Task { line: (at + 1) as u32, done: status_type == "DONE", text, due, owner, priority, status, status_type, scheduled, start, created, done_date, cancelled, recurrence, heading: None });
             if out.len() >= MAX_TASKS {
                 break;
             }

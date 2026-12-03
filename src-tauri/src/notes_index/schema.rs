@@ -19,7 +19,8 @@ use std::path::Path;
 /// 10 (2026-12-02): `pages.ctime_ms` (the file's creation time, for Dataview's `file.ctime`), so a version 9 database is dropped and read again.
 ///
 /// 11 (2026-12-02): the Tasks plugin columns of `tasks` (status character and type, scheduled, start, created, done and cancelled dates, recurrence), so a version 10 database is dropped and read again.
-pub const VERSION: u32 = 11;
+/// 12 (2026-12-02): `tasks.heading` (the nearest heading above a task, for `heading includes` in `tasks` blocks), so a version 11 database is dropped and read again.
+pub const VERSION: u32 = 12;
 
 const TABLES: &str = "
 CREATE TABLE pages (
@@ -65,7 +66,8 @@ CREATE TABLE tasks (
   created TEXT,
   done_date TEXT,
   cancelled TEXT,
-  recurrence TEXT
+  recurrence TEXT,
+  heading TEXT
 );
 CREATE INDEX tasks_page ON tasks (page);
 CREATE TABLE aliases (page INTEGER NOT NULL, alias TEXT NOT NULL, key TEXT NOT NULL);

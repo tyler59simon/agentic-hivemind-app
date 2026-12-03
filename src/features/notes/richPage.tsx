@@ -17,6 +17,7 @@ import { linkTo, type LinkStyle } from "../links/linkStyle";
 import { resolvePage } from "../links/resolve";
 import { openPage } from "./actions";
 import { DataviewBlock } from "./DataviewBlock";
+import { TasksBlock } from "./TasksBlock";
 import { PageView } from "./PageView";
 import { findFile, linkedFile, pictureUrl } from "./pictures";
 
@@ -74,9 +75,9 @@ export function useRichPage(page: RichPage): RichContext {
         // Unmounted after the editor's own update, never in the middle of a render.
         return () => queueMicrotask(() => root.unmount());
       },
-      renderQuery: (el, source) => {
+      renderQuery: (el, source, lang) => {
         const root = createRoot(el);
-        root.render(<QueryClientProvider client={queryClient}><DataviewBlock source={source} /></QueryClientProvider>);
+        root.render(<QueryClientProvider client={queryClient}>{lang === "tasks" ? <TasksBlock source={source} /> : <DataviewBlock source={source} />}</QueryClientProvider>);
         return () => queueMicrotask(() => root.unmount());
       },
       openPage: follow,

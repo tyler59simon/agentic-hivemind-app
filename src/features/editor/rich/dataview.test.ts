@@ -105,3 +105,55 @@ describe("inline fields in Live", () => {
     expect(pills(view)).toEqual([]);
   });
 });
+
+describe("a tasks fence in Live (OBS-2 stage D)", () => {
+  const TASKS = "```tasks\nnot done\ndue before today\n```";
+  const lang = (c: RichContext) => {
+    const seen: [string, string | undefined][] = [];
+    const base = c.renderQuery!;
+    c.renderQuery = (el, source, kind) => { seen.push([source, kind]); return base(el, source, kind); };
+    return seen;
+  };
+
+  for (const [label, wrap] of [["top level", (t: string) => t], ["a list item", itemed], ["a quote", quoted]] as const) {
+    it(`draws the answer in ${label}, telling the page it is a tasks block`, () => {
+      const c = ctx();
+      const seen = lang(c);
+      const { view } = editor(`Intro\n\n${wrap(TASKS)}\n\nEnd`, 0, c);
+      const box = view.dom.querySelector(".cm-rich-dataview");
+      expect(box).not.toBeNull();
+      expect(box!.textContent).toContain("answer of not done\ndue before today");
+      expect(seen).toEqual([["not done\ndue before today", "tasks"]]);
+    });
+  }
+
+  it("tells the page a dataview fence is a dataview block", () => {
+    const c = ctx();
+    const seen = lang(c);
+    editor(`Intro\n\n${BLOCK}\n\nEnd`, 0, c);
+    expect(seen).toEqual([['LIST FROM "Books"', "dataview"]]);
+  });
+
+  it("shows the source while the cursor is in the fence, and draws it again when the cursor leaves", () => {
+    const doc = `Intro\n\n${TASKS}\n\nEnd`;
+    const { view } = editor(doc, 10);
+    expect(view.dom.querySelector(".cm-rich-dataview")).toBeNull();
+    expect(view.dom.textContent).toContain("not done");
+    view.dispatch({ selection: { anchor: doc.length } });
+    expect(view.dom.querySelector(".cm-rich-dataview")).not.toBeNull();
+  });
+
+  it("is plain code where the page cannot run blocks", () => {
+    const { view } = editor(`${TASKS}\n\nEnd`, 0, ctx(false));
+    expect(view.dom.querySelector(".cm-rich-dataview")).toBeNull();
+    expect(view.dom.textContent).toContain("due before today");
+  });
+
+  it("redraws when the query changes", () => {
+    const c = ctx();
+    const doc = `${TASKS}\n\nEnd`;
+    const { view } = editor(doc, doc.length, c);
+    view.dispatch({ changes: { from: doc.indexOf("not done"), to: doc.indexOf("not done") + 8, insert: "done" } });
+    expect(c.drawn).toEqual(["not done\ndue before today", "done\ndue before today"]);
+  });
+});
