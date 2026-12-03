@@ -2,7 +2,7 @@
 // template, and reading a template. No workspace or tab code here, so the Quick capture window can use it too.
 import { createDoc, readDoc } from "../../documents/io";
 import { listNotebooks, notebookMeta, obsidianSetting, pageTitle } from "../../lib/notebooks";
-import { dailyPath, expandTemplate, resolveDaily, templatePath, type DailySettings } from "./daily";
+import { dailyPath, dailyPathLegacy, expandTemplate, resolveDaily, templatePath, type DailySettings } from "./daily";
 
 /** A notebook's name and daily settings. */
 export interface NotebookInfo {
@@ -38,6 +38,12 @@ export interface DailyPage { path: string; created: boolean; text: string; curso
 export async function ensureDaily(notebook: string, date: Date, info?: NotebookInfo): Promise<DailyPage> {
   const { title, settings } = info ?? await loadNotebookInfo(notebook);
   const path = dailyPath(settings, date);
+  // A page named with the old week-of-year count (late December, formats with `w` or `ww`) is still the day's page.
+  const legacy = dailyPathLegacy(settings, date);
+  if (legacy) {
+    const there = (p: string) => readDoc({ notebook, path: p }).then(() => true, () => false);
+    if (!(await there(path)) && (await there(legacy))) return { path: legacy, created: false, text: "", cursor: null, missingTemplate: null };
+  }
   let text = "";
   let cursor: number | null = null;
   let missingTemplate: string | null = null;

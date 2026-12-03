@@ -6,7 +6,7 @@ import { DEFAULT_PERIODIC, periodDateOf, periodOfPage, periodPath, periodicPatch
 
 const at = (y: number, m: number, d: number) => new Date(y, m - 1, d);
 const mine = (over: Partial<PeriodicSettings> = {}): PeriodicSettings => ({
-  ...DEFAULT_PERIODIC, weekly: { ...DEFAULT_PERIODIC.weekly, enabled: true }, monthly: { ...DEFAULT_PERIODIC.monthly, enabled: true }, ...over,
+  ...DEFAULT_PERIODIC, weekStart: 1, weekly: { ...DEFAULT_PERIODIC.weekly, enabled: true }, monthly: { ...DEFAULT_PERIODIC.monthly, enabled: true }, ...over,
 });
 
 describe("week tokens", () => {
@@ -88,6 +88,28 @@ describe("the page of a period", () => {
   });
 });
 
+describe("a week's page name and the week it names agree", () => {
+  // Every day from December 2025 to February 2027 (two year ends, a 53-week year): the page made for a day parses back to the
+  // start of that day's week, for each week start and each way of numbering weeks.
+  for (const weekStart of [0, 1] as const) {
+    for (const format of ["gggg-[W]ww", "GGGG-[W]WW"]) {
+      it(`${weekStart ? "Monday" : "Sunday"} weeks written ${format}`, () => {
+        const s = mine({ weekStart, weekly: { ...DEFAULT_PERIODIC.weekly, enabled: true, format } });
+        for (let d = at(2025, 12, 1); d < at(2027, 2, 1); d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+          const path = periodPath("weekly", s, d);
+          expect(periodDateOf("weekly", s, path), `${path} for ${d.toDateString()}`).toEqual(periodStart("weekly", d, weekStart));
+        }
+      });
+    }
+  }
+
+  it("number a Sunday week by the ISO week of its Sunday", () => {
+    const s = mine({ weekStart: 0, weekly: { ...DEFAULT_PERIODIC.weekly, enabled: true, format: "GGGG-[W]WW" } });
+    expect(periodPath("weekly", s, at(2026, 6, 10))).toBe("Weekly/2026-W23.md");
+    expect(periodDateOf("weekly", s, "Weekly/2026-W23.md")).toEqual(at(2026, 6, 7));
+  });
+});
+
 describe("the settings a notebook resolves to", () => {
   const plugin = {
     daily: { format: "YYYY-MM-DD", folder: "Journal" },
@@ -105,7 +127,7 @@ describe("the settings a notebook resolves to", () => {
     expect(r.weekly).toEqual({ enabled: true, folder: "Reviews/Weeks", format: "YYYY-[W]WW", template: "Templates/Week.md" });
     // The plugin's empty folder is the notebook's top level, and its off switch is kept.
     expect(r.monthly).toEqual({ enabled: false, folder: "", format: "MMMM YYYY", template: null });
-    expect(r.weekStart).toBe(1);
+    expect(r.weekStart).toBe(0);
   });
 
   it("let a field set in Hivemind win over the plugin's, one field at a time", () => {
@@ -113,6 +135,15 @@ describe("the settings a notebook resolves to", () => {
     expect(r.weekly).toEqual({ enabled: false, folder: "Mine", format: "gggg-[W]ww", template: "Templates/Week.md" });
     expect(r.monthly).toEqual({ enabled: true, folder: "", format: "MMMM YYYY", template: null });
     expect(r.weekStart).toBe(0);
+  });
+
+  it("start the week on Sunday unless Hivemind, the Calendar plugin or app.json says otherwise, in that order", () => {
+    expect(resolvePeriodic(undefined, null).weekStart).toBe(0);
+    expect(resolvePeriodic(undefined, null, { calendar: { weekStart: "monday" } }).weekStart).toBe(1);
+    expect(resolvePeriodic(undefined, null, { calendar: { weekStart: "locale" }, app: { firstDayOfWeek: 1 } }).weekStart).toBe(1);
+    expect(resolvePeriodic(undefined, null, { app: { firstDayOfWeek: 3 } }).weekStart).toBe(0);
+    expect(resolvePeriodic({ weekStart: "sunday" }, null, { calendar: { weekStart: "monday" } }).weekStart).toBe(0);
+    expect(resolvePeriodic({ weekStart: "monday" }, null, { calendar: { weekStart: "sunday" } }).weekStart).toBe(1);
   });
 
   it("ignore fields of the wrong kind and blank ones", () => {

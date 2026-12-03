@@ -24,7 +24,7 @@ export interface PeriodSettings {
 export interface PeriodicSettings { weekStart: WeekStart; weekly: PeriodSettings; monthly: PeriodSettings }
 
 export const DEFAULT_PERIODIC: PeriodicSettings = {
-  weekStart: 1,
+  weekStart: 0,
   weekly: { enabled: false, folder: "Weekly", format: "gggg-[W]ww", template: null },
   monthly: { enabled: false, folder: "Monthly", format: "YYYY-MM", template: null },
 };
@@ -43,7 +43,7 @@ const first = <T>(...values: (T | undefined)[]): T | undefined => values.find((v
  *  (`.obsidian/plugins/periodic-notes/data.json`, read-only, passed as `plugin`), then the default. A blank folder or format
  *  counts as not set, except that the plugin's empty folder means the notebook's top level. `enabled` follows the same order,
  *  so a notebook whose plugin has weekly notes on has them on here until Hivemind says otherwise. */
-export function resolvePeriodic(stored: unknown, plugin: unknown = null): PeriodicSettings {
+export function resolvePeriodic(stored: unknown, plugin: unknown = null, obsidian: { calendar?: unknown; app?: unknown } = {}): PeriodicSettings {
   const mine = obj(stored);
   const theirs = obj(plugin);
   const one = (period: Period): PeriodSettings => {
@@ -58,7 +58,10 @@ export function resolvePeriodic(stored: unknown, plugin: unknown = null): Period
       template: template ?? null,
     };
   };
-  const ws = mine.weekStart === "sunday" ? 0 : mine.weekStart === "monday" ? 1 : DEFAULT_PERIODIC.weekStart;
+  // Week start: Hivemind's, then the Calendar plugin's `weekStart`, then Obsidian's `firstDayOfWeek` (only Sunday and Monday are
+  // weeks Hivemind has; "locale" and other days are not read), then Sunday, which the calendar always used.
+  const named = (v: unknown): WeekStart | undefined => (v === "sunday" ? 0 : v === "monday" ? 1 : undefined);
+  const ws = named(mine.weekStart) ?? named(obj(obsidian.calendar).weekStart) ?? ((v) => (v === 0 || v === 1 ? v : undefined))(obj(obsidian.app).firstDayOfWeek) ?? DEFAULT_PERIODIC.weekStart;
   return { weekStart: ws, weekly: one("weekly"), monthly: one("monthly") };
 }
 
@@ -161,7 +164,8 @@ export function periodDateOf(period: Period, settings: PeriodicSettings, path: s
   } else if (week !== null) {
     const iso = parts.includes("GGGG") || (parts.includes("W") && !parts.includes("w"));
     const one = weekOne(Number(year), settings.weekStart, iso);
-    date = addDays(one, (Number(week) - 1) * 7);
+    // An ISO week number written for a week that starts on Sunday is the ISO week of that Sunday, the last day of the ISO week.
+    date = addDays(one, (Number(week) - 1) * 7 + (iso && settings.weekStart === 0 ? 6 : 0));
   }
   if (!date || Number.isNaN(date.getTime())) return null;
   const start = periodStart(period, date, settings.weekStart);

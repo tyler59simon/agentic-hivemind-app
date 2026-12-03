@@ -13,7 +13,7 @@ import { isLoose } from "../../lib/opens";
 import { Modal } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
 import { projectsQuery } from "../projects/useProject";
-import { addDays, dailyDateOf, dailyPath, formatDate, type WeekStart } from "./daily";
+import { addDays, dailyDateOf, dailyPath, dailyPathLegacy, formatDate, type WeekStart } from "./daily";
 import { listTemplates, newPageFromTemplate, openDay } from "./dailyActions";
 import { dailyQuery } from "./dailyPages";
 import { periodOfPage, periodPath, PERIOD_NAME, weekNumber } from "./periodic";
@@ -136,7 +136,7 @@ export function monthGrid(first: Date, weekStart: WeekStart = 0): (Date | null)[
 /** A month of the notebook's days, marking the ones that have a daily page and how many open tasks are due. A click on a day
  *  opens it, making its page when it is missing. With weekly notes on, the week numbers open the week's note; with monthly
  *  notes on, the month's name opens the month's note. Arrow keys move between days (into the next or previous month at its
- *  edge), Page Up and Page Down change month. */
+ *  edge, and Left from a row's first day to its week number), Page Up and Page Down change month. */
 export function DailyCalendar({ notebook, page }: { notebook: string; page?: string }) {
   const client = useQueryClient();
   const info = useQuery(dailyQuery(notebook));
@@ -180,10 +180,23 @@ export function DailyCalendar({ notebook, page }: { notebook: string; page?: str
   const inMonth = today.getFullYear() === month.getFullYear() && today.getMonth() === month.getMonth();
   const stop = focus !== null && focus <= days ? focus : inMonth ? today.getDate() : 1;
   const go = (target: Date) => { refocus.current = true; setFocus(target.getDate()); setMonth(new Date(target.getFullYear(), target.getMonth(), 1)); };
+  const rows = monthGrid(month, weekStart);
+  const rowDays = (w: number) => rows[w].filter((d): d is Date => !!d);
+  const focusIn = (selector: string) => gridRef.current?.querySelector<HTMLElement>(selector)?.focus();
   const onKey = (e: React.KeyboardEvent) => {
-    const day = (e.target as HTMLElement).dataset.day;
+    const t = e.target as HTMLElement;
+    // A week button is reached by the arrow keys, not by Tab: Right goes to the row's first day, Up and Down to the next week.
+    if (t.dataset.week !== undefined) {
+      const w = Number(t.dataset.week);
+      const next = e.key === "ArrowRight" ? `[data-day="${rowDays(w)[0].getDate()}"]` : e.key === "ArrowDown" && w + 1 < rows.length ? `[data-week="${w + 1}"]` : e.key === "ArrowUp" && w > 0 ? `[data-week="${w - 1}"]` : null;
+      if (next) { e.preventDefault(); focusIn(next); }
+      return;
+    }
+    const day = t.dataset.day;
     if (!day) return;
     const at = new Date(month.getFullYear(), month.getMonth(), Number(day));
+    const row = rows.findIndex((r) => r.some((d) => d?.getDate() === at.getDate()));
+    if (e.key === "ArrowLeft" && weeksOn && rowDays(row)[0].getDate() === at.getDate()) { e.preventDefault(); focusIn(`[data-week="${row}"]`); return; }
     const moves: Record<string, Date> = {
       ArrowLeft: addDays(at, -1), ArrowRight: addDays(at, 1), ArrowUp: addDays(at, -7), ArrowDown: addDays(at, 7),
       PageUp: new Date(at.getFullYear(), at.getMonth() - 1, Math.min(at.getDate(), new Date(at.getFullYear(), at.getMonth(), 0).getDate())),
@@ -205,17 +218,18 @@ export function DailyCalendar({ notebook, page }: { notebook: string; page?: str
       <div ref={gridRef} className={`calendar-grid${weeksOn ? " weeks" : ""}`} role="grid" aria-label={title} onKeyDown={onKey}>
         {weeksOn && <span className="calendar-dow" role="columnheader" aria-label="Week">Wk</span>}
         {Array.from({ length: 7 }, (_, i) => <span key={i} className="calendar-dow" role="columnheader">{DOW[(i + weekStart) % 7]}</span>)}
-        {monthGrid(month, weekStart).map((week, w) => {
+        {rows.map((week, w) => {
           const lead = week.find(Boolean) as Date;
           const hasWeek = weeksOn && existing.has(periodPath("weekly", ps, lead).toLowerCase());
           return [
             weeksOn && (
-              <button key={`w${w}`} className={`calendar-week${hasWeek ? " has-page" : ""}`} aria-label={`Week ${weekNumber(lead, weekStart)}${hasWeek ? ", has a note" : ""}, open the weekly note`}
+              <button key={`w${w}`} className={`calendar-week${hasWeek ? " has-page" : ""}`} data-week={w} tabIndex={-1} aria-label={`Week ${weekNumber(lead, weekStart)}${hasWeek ? ", has a note" : ""}, open the weekly note`}
                 onClick={() => openPeriod(client, notebook, "weekly", lead).catch(fail)}>{weekNumber(lead, weekStart)}</button>
             ),
             ...week.map((day, i) => {
               if (!day) return <span key={`${w}-${i}`} />;
-              const has = existing.has(dailyPath(settings, day).toLowerCase());
+              const old = dailyPathLegacy(settings, day);
+              const has = existing.has(dailyPath(settings, day).toLowerCase()) || (!!old && existing.has(old.toLowerCase()));
               const count = dueCount.get(ymd(day)) ?? 0;
               const cls = ["calendar-day", has ? "has-page" : "", same(day, today) ? "today" : "", shown && same(day, shown) ? "shown" : ""].filter(Boolean).join(" ");
               const label = `${formatDate(day, "D MMMM YYYY")}${has ? ", has a page" : ""}${count ? `, ${count} ${count === 1 ? "task" : "tasks"} due` : ""}`;

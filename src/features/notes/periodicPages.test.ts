@@ -25,7 +25,7 @@ const loaded = (text: string) => ({ text, sha256: "s", size: text.length, mtimeM
 const notebook = (periodic: unknown, plugin: unknown) => {
   rust.notebooks_list = () => [{ id: "nb-1", title: "Work", path: "C:\\work", added: "" }];
   rust.notebook_meta_get = () => (periodic ? { periodic } : {});
-  rust.obsidian_setting = ({ name }) => { expect(name).toBe("periodic-notes.json"); return plugin; };
+  rust.obsidian_setting = ({ name }) => (name === "periodic-notes.json" ? plugin : null);
 };
 
 describe("a notebook's weekly and monthly settings", () => {
@@ -35,7 +35,8 @@ describe("a notebook's weekly and monthly settings", () => {
     expect(info).toMatchObject({ title: "Work", plugin: true, stored: { weekly: { folder: "Mine" } } });
     expect(info.settings.weekly).toEqual({ enabled: true, folder: "Mine", format: "YYYY-[W]WW", template: null });
     expect(info.settings.monthly).toEqual({ ...DEFAULT_PERIODIC.monthly, format: "MMM YYYY" });
-    expect(sent.find((s) => s.cmd === "obsidian_setting")?.args).toEqual({ notebook: "nb-1", name: "periodic-notes.json" });
+    expect(sent.filter((s) => s.cmd === "obsidian_setting").map((s) => s.args.name).sort()).toEqual(["app.json", "calendar.json", "periodic-notes.json"]);
+    expect(info.settings.weekStart).toBe(0);
   });
 
   it("are the defaults for a vault without the plugin, and a damaged plugin file counts as none", async () => {
@@ -50,7 +51,7 @@ describe("making a week's or month's page", () => {
   const TEMPLATE = "# {{title}}\n{{date}} {{date:gggg-[W]ww}} {{date:MMMM}} {{notebook}}\n\n{{cursor}}";
 
   it("fills a weekly template with the week's first day, not today", async () => {
-    notebook({ weekly: { enabled: true, template: "Templates/Weekly" } }, null);
+    notebook({ weekStart: "monday", weekly: { enabled: true, template: "Templates/Weekly" } }, null);
     rust.file_read = ({ path }) => { expect(path).toBe("Templates/Weekly.md"); return loaded(TEMPLATE); };
     rust.file_create = () => ({ sha256: "s", size: 1, mtimeMs: 1 });
     // Thursday Dec 31 2026 is in the week that started on Monday Dec 28 and is ISO week 53.
@@ -58,6 +59,12 @@ describe("making a week's or month's page", () => {
     expect(page).toMatchObject({ path: "Weekly/2026-W53.md", created: true, text: "# 2026-W53\n2026-12-28 2026-W53 December Work\n\n", missingTemplate: null });
     expect(page.cursor).toBe(page.text.length);
     expect(sent.find((s) => s.cmd === "file_create")?.args).toEqual({ notebook: "nb-1", path: "Weekly/2026-W53.md", text: page.text });
+  });
+
+  it("takes the week start from the Calendar plugin's file when Hivemind has none", async () => {
+    notebook({ weekly: { enabled: true } }, null);
+    rust.obsidian_setting = ({ name }) => (name === "calendar.json" ? { weekStart: "monday" } : null);
+    expect((await loadPeriodicInfo("nb-1")).settings.weekStart).toBe(1);
   });
 
   it("fills a monthly template with the first of the month, and a week on Sunday with Sunday", async () => {

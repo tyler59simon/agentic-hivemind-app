@@ -1,6 +1,6 @@
 // NS-7A: date tokens, the daily path and the date it names, the settings a notebook resolves to, and template expansion.
 import { describe, expect, it } from "vitest";
-import { addDays, dailyDateOf, dailyPatch, dailyPath, DEFAULT_DAILY, expandTemplate, formatDate, lineAndColumn, resolveDaily, templatePath, templatesIn, type DailySettings } from "./daily";
+import { addDays, dailyDateOf, dailyPatch, dailyPath, dailyPathLegacy, DEFAULT_DAILY, expandTemplate, formatDate, lineAndColumn, resolveDaily, templatePath, templatesIn, type DailySettings } from "./daily";
 
 // Local time on purpose: the functions use the local zone, so the tests build local dates.
 const at = (y: number, m: number, d: number, h = 0, min = 0, s = 0) => new Date(y, m - 1, d, h, min, s);
@@ -162,5 +162,21 @@ describe("template expansion", () => {
     expect(templatesIn(["Templates/B.md", "Templates/A.md", "Templates/img.png", "Other/C.md", "templates2/D.md", "Templates/Sub/E.markdown"], "Templates"))
       .toEqual(["Templates/A.md", "Templates/B.md", "Templates/Sub/E.markdown"]);
     expect(templatesIn(["a.md", "B/c.md"], "")).toEqual(["a.md", "B/c.md"]);
+  });
+});
+
+describe("the daily page named with the old week count", () => {
+  const withWeek = settings({ format: "YYYY-MM-DD-[W]ww" });
+
+  it("has a legacy path only where the count changed (the last days of December)", () => {
+    expect(dailyPath(withWeek, at(2025, 12, 28))).toBe("Daily/2025-12-28-W01.md");
+    expect(dailyPathLegacy(withWeek, at(2025, 12, 28))).toBe("Daily/2025-12-28-W53.md");
+    expect(dailyPathLegacy(withWeek, at(2026, 6, 10))).toBeNull();
+    expect(dailyPathLegacy(settings(), at(2025, 12, 28))).toBeNull();
+  });
+
+  it("is still read as that day's page", () => {
+    expect(dailyDateOf(withWeek, "Daily/2025-12-28-W53.md")).toEqual(at(2025, 12, 28));
+    expect(dailyDateOf(withWeek, "Daily/2025-12-28-W01.md")).toEqual(at(2025, 12, 28));
   });
 });

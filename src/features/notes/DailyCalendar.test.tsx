@@ -13,6 +13,7 @@ vi.mock("./actions", async (orig) => ({ ...(await orig<typeof import("./actions"
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let periodic: Record<string, unknown> | undefined;
+let daily: Record<string, unknown> | undefined;
 const sent: { cmd: string; args: Record<string, unknown> }[] = [];
 const entry = (path: string) => ({ path, kind: "page", size: 1, mtimeMs: 1 });
 const task = (due: string) => ({ notebook: "nb", path: "A.md", title: "A", line: 1, done: false, text: "- [ ] t", due, owner: null, priority: null, sha256: "s", status: " ", statusType: "TODO" });
@@ -23,12 +24,13 @@ beforeEach(() => {
   vi.setSystemTime(new Date(2026, 11, 2, 10));
   sent.length = 0;
   vi.mocked(openPage).mockClear();
-  periodic = { weekly: { enabled: true }, monthly: { enabled: true } };
+  periodic = { weekStart: "monday", weekly: { enabled: true }, monthly: { enabled: true } };
+  daily = undefined;
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     sent.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb", title: "Work", path: "C:\\work", added: "" }];
-      case "notebook_meta_get": return periodic ? { periodic } : {};
+      case "notebook_meta_get": return { ...(periodic ? { periodic } : {}), ...(daily ? { daily } : {}) };
       case "obsidian_setting": return null;
       case "notebook_tree": return { entries: [entry("Daily/2026-12-01.md"), entry("Weekly/2026-W49.md")], truncated: false };
       case "index_tasks": return [task("2026-12-03"), task("2026-12-03"), task("2026-12-10")];
@@ -126,12 +128,65 @@ describe("the calendar with weekly and monthly notes on", () => {
     expect((document.activeElement as HTMLElement).dataset.day).toBe("6");
   });
 
+  it("keeps the week buttons in the arrow key order, with the grid still one tab stop", async () => {
+    const el = await show();
+    const stops = () => [...el.querySelectorAll<HTMLElement>(".calendar-grid button")].filter((b) => b.tabIndex === 0);
+    expect(stops().map((b) => b.dataset.day)).toEqual(["2"]);
+    expect([...el.querySelectorAll<HTMLElement>(".calendar-week")].every((b) => b.tabIndex === -1)).toBe(true);
+    // Left from the first day of a row goes to its week number, Right from the number to the row's first day.
+    const seven = el.querySelector<HTMLElement>('[data-day="7"]')!;
+    seven.focus();
+    await press(seven, "ArrowLeft");
+    expect(document.activeElement).toBe(el.querySelector('[data-week="1"]'));
+    expect(document.activeElement?.textContent).toBe("50");
+    await press(document.activeElement!, "ArrowDown");
+    expect(document.activeElement?.textContent).toBe("51");
+    await press(document.activeElement!, "ArrowUp");
+    await press(document.activeElement!, "ArrowRight");
+    expect(document.activeElement).toBe(seven);
+    // The first row starts on Tuesday the 1st: Left from it goes to week 49 too, not into November.
+    const one = el.querySelector<HTMLElement>('[data-day="1"]')!;
+    one.focus();
+    await press(one, "ArrowLeft");
+    expect(document.activeElement?.textContent).toBe("49");
+    await press(document.activeElement!, "ArrowRight");
+    expect(document.activeElement).toBe(one);
+    // A day in the middle of a row still moves by one day.
+    await press(one, "ArrowRight");
+    expect((document.activeElement as HTMLElement).dataset.day).toBe("2");
+  });
+
+  it("finds a daily page named with the old week count in late December", async () => {
+    daily = { format: "YYYY-MM-DD-[W]ww" };
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      sent.push({ cmd, args: (args ?? {}) as Record<string, unknown> });
+      if (cmd === "notebook_tree") return { entries: [entry("Daily/2026-12-27-W53.md")], truncated: false };
+      if (cmd === "notebooks_list") return [{ id: "nb", title: "Work", path: "C:\work", added: "" }];
+      if (cmd === "notebook_meta_get") return { periodic, daily };
+      if (cmd === "index_tasks") return [];
+      return null;
+    });
+    const el = await show();
+    expect(button(el, "27 December 2026, has a page").classList.contains("has-page")).toBe(true);
+  });
+
   it("steps by month with the arrow buttons", async () => {
     const el = await show();
     await act(async () => { button(el, "Next month").click(); });
     expect(el.querySelector(".calendar-month")?.textContent).toBe("January 2027");
     // Week 53 of 2026 holds January 1 (a Friday), so the first row of January is still 53.
     expect(el.querySelector(".calendar-week")?.textContent).toBe("53");
+  });
+});
+
+describe("the calendar with no week start set", () => {
+  it("starts on Sunday, as it always did", async () => {
+    periodic = { weekly: { enabled: true } };
+    const el = await show();
+    expect([...el.querySelectorAll(".calendar-dow")].map((d) => d.textContent)).toEqual(["Wk", "S", "M", "T", "W", "T", "F", "S"]);
+    // December 2026 starts on a Tuesday: two blank cells, then the 1st, in the first row after the week number.
+    const cells = [...el.querySelectorAll(".calendar-grid > *")].slice(8, 17).map((c) => c.firstChild?.textContent ?? "");
+    expect(cells).toEqual(["49", "", "", "1", "2", "3", "4", "5", "50"]);
   });
 });
 

@@ -16,15 +16,17 @@ export interface PeriodicInfo {
 }
 
 /** Hivemind's own setting wins, then the Periodic Notes plugin's (`.obsidian/plugins/periodic-notes/data.json`), then the
- *  defaults. A vault without the plugin, or with a damaged file, simply has none. */
+ *  defaults. The week start also reads the Calendar plugin's `weekStart` and `app.json`'s `firstDayOfWeek`. A vault without the plugin, or with a damaged file, simply has none. */
 export async function loadPeriodicInfo(notebook: string): Promise<PeriodicInfo> {
-  const [meta, books, plugin] = await Promise.all([
+  const [meta, books, plugin, calendar, app] = await Promise.all([
     notebookMeta(notebook).catch(() => ({} as Awaited<ReturnType<typeof notebookMeta>>)),
     listNotebooks().catch(() => []),
     obsidianSetting(notebook, "periodic-notes.json").catch(() => null),
+    obsidianSetting(notebook, "calendar.json").catch(() => null),
+    obsidianSetting(notebook, "app.json").catch(() => null),
   ]);
   return {
-    title: books.find((b) => b.id === notebook)?.title ?? "", settings: resolvePeriodic(meta.periodic, plugin),
+    title: books.find((b) => b.id === notebook)?.title ?? "", settings: resolvePeriodic(meta.periodic, plugin, { calendar, app }),
     stored: meta.periodic && typeof meta.periodic === "object" ? (meta.periodic as Record<string, unknown>) : undefined, plugin: plugin !== null,
   };
 }

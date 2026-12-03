@@ -25,6 +25,14 @@ export function localWeek(d: Date, weekStart: WeekStart = 0): { year: number; we
   return { year: pivot.getFullYear(), week: Math.floor((dayOfYear(pivot) - 1) / 7) + 1 };
 }
 
+/** The week of the year as Hivemind counted it before Stage E (Sunday first, a count of 7-day blocks from the Sunday on or
+ *  before January 1, so the last days of December could be week 53 where Moment says week 1). Kept to find daily pages that
+ *  were named with it. */
+function legacyWeek(d: Date): number {
+  const jan1 = new Date(d.getFullYear(), 0, 1);
+  return Math.floor((dayOfYear(d) - 1 + jan1.getDay()) / 7) + 1;
+}
+
 /** The ISO 8601 week number and week-year (weeks start on Monday, week 1 holds the first Thursday), Moment's `W` and `GGGG`. */
 function isoWeek(d: Date): { year: number; week: number } { return localWeek(d, 1); }
 
@@ -34,9 +42,9 @@ const TOKEN = /\[([^\]]*)\]|YYYY|YY|GGGG|gggg|MMMM|MMM|MM|M|DD|D|dddd|ddd|dd|d|W
 /** `date` as Moment would write it with `format`: YYYY YY MMMM MMM MM M DD D dddd ddd dd d (day of the week) WW W (ISO week)
  *  ww w (week of the year, from Sunday unless `weekStart` is 1) gggg (the year of that week) GGGG (the ISO week's year) HH H hh h mm m ss s A a Q, and `[text]` for letters that are not tokens. Other
  *  characters, `/` and `-` included, are kept. */
-export function formatDate(date: Date, format: string, weekStart: WeekStart = 0): string {
+export function formatDate(date: Date, format: string, weekStart: WeekStart = 0, legacyWeeks = false): string {
   const iso = isoWeek(date);
-  const loc = localWeek(date, weekStart);
+  const loc = legacyWeeks ? { ...localWeek(date, 0), week: legacyWeek(date) } : localWeek(date, weekStart);
   const hours12 = date.getHours() % 12 || 12;
   const out: Record<string, string> = {
     YYYY: pad(date.getFullYear(), 4), YY: pad(date.getFullYear() % 100), MMMM: MONTHS[date.getMonth()], MMM: MONTHS[date.getMonth()].slice(0, 3),
@@ -112,6 +120,13 @@ export function dailyPath(settings: DailySettings, date: Date): string {
   return join(settings.folder, `${formatDate(date, settings.format)}.md`);
 }
 
+/** The path the daily page of `date` had before Stage E changed the week-of-year count (`w` and `ww`), or null when it is the
+ *  same path. A page made under the old name is still the day's page. */
+export function dailyPathLegacy(settings: DailySettings, date: Date): string | null {
+  const old = join(settings.folder, `${formatDate(date, settings.format, 0, true)}.md`);
+  return old === dailyPath(settings, date) ? null : old;
+}
+
 /** The path of the template page named by a setting: Obsidian writes it without the extension. */
 export function templatePath(name: string): string {
   return /\.(md|markdown)$/i.test(name) ? name : `${name}.md`;
@@ -152,7 +167,7 @@ export function dailyDateOf(settings: DailySettings, path: string): Date | null 
     else day = Number(v);
   });
   const date = new Date(year, month - 1, day);
-  return month >= 1 && date.getMonth() === month - 1 && date.getDate() === day && dailyPath(settings, date).toLowerCase() === path.toLowerCase() ? date : null;
+  return month >= 1 && date.getMonth() === month - 1 && date.getDate() === day && [dailyPath(settings, date), dailyPathLegacy(settings, date)].some((p) => p?.toLowerCase() === path.toLowerCase()) ? date : null;
 }
 
 /** The day before or after `date` (steps of whole days, so a change of clocks does not skip or repeat one). */

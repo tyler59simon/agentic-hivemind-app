@@ -73,6 +73,19 @@ describe("making a day's page", () => {
     expect(await ensureDaily("nb-1", day)).toMatchObject({ created: true, text: "", missingTemplate: "Templates/Gone" });
   });
 
+  it("uses a page named with the old week count instead of making a second one", async () => {
+    rust.notebooks_list = () => [{ id: "nb-1", title: "Work", path: "C:\work", added: "" }];
+    rust.notebook_meta_get = () => ({ daily: { format: "YYYY-MM-DD-[W]ww" } });
+    rust.obsidian_setting = () => null;
+    rust.file_read = ({ path }) => { if (path === "Daily/2025-12-28-W53.md") return loaded("old"); throw new Error("it does not exist"); };
+    rust.file_create = () => ({ sha256: "s", size: 0, mtimeMs: 1 });
+    expect(await ensureDaily("nb-1", new Date(2025, 11, 28))).toMatchObject({ path: "Daily/2025-12-28-W53.md", created: false });
+    expect(sent.some((s) => s.cmd === "file_create")).toBe(false);
+    // With neither page there, the day gets the new name.
+    rust.file_read = () => { throw new Error("it does not exist"); };
+    expect(await ensureDaily("nb-1", new Date(2025, 11, 28))).toMatchObject({ path: "Daily/2025-12-28-W01.md", created: true });
+  });
+
   it("reads no template when the notebook has none, and passes on any other failure", async () => {
     tree(null);
     rust.file_create = () => { throw new Error("The disk is full"); };
