@@ -26,8 +26,7 @@ import { extractPdfPageSpecs, type PdfAnnotEdit, type PdfAnnotation, type PdfFor
 import { annotKind, editLabel, markupLabel, markupOpacity, rectsToQuads, selectionInLayer, unsupportedChars } from "./markup";
 import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, noteAnnotations, nonEmptyDivs, noteTitle, pageLinkService, selectableAnnotations, textNotes, type NoteData } from "./pageLayers";
 import { AnnotationList } from "./AnnotationList";
-import { buildPdfLink, linkAlias, pageAlias, selectionFits, selectionOfRange, type PdfPlace, type PdfSelection } from "./pdfAnchor";
-import { wikiName } from "../embeds/syntax";
+import { buildPdfLink, linkableName, linkAlias, markSelection, pageAlias, pdfLinkName, selectionFits, selectionOfRange, type PdfPlace, type PdfSelection } from "./pdfAnchor";
 import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex, type FileAnnot, type ListEntry, type PageAnnots } from "./annotationEntries";
 import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
 import { SignatureModal } from "./SignatureModal";
@@ -466,18 +465,19 @@ function PdfPageCard({
     };
   }, [layerSrc]);
 
-  // A link named a selection: scroll to it and mark its elements for two seconds. A selection that no longer fits the page's text is a miss.
+  // A link named a selection: scroll to it and mark the selected characters for two seconds. The request is consumed at once (the viewer
+  // drops it in `onAnchorDone`), so a text layer built again later does not replay it; the mark has its own timer. A selection that no
+  // longer fits the page's text is a miss.
+  const markRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => markRef.current?.(), []);
   useEffect(() => {
     const items = itemsRef.current;
     if (!anchor || !items) return;
-    const [bi, , ei] = anchor.selection;
     if (!selectionFits(anchor.selection, items.strings)) { onAnchorDone(anchor.rev, false); return; }
-    const marked = items.divs.slice(bi, ei + 1);
-    marked.forEach((d) => d.classList.add("link-hit"));
-    marked[0]?.scrollIntoView?.({ block: "center", inline: "nearest" });
+    markRef.current?.();
+    markRef.current = markSelection(anchor.selection, items.divs);
+    items.divs[anchor.selection[0]]?.scrollIntoView?.({ block: "center", inline: "nearest" });
     onAnchorDone(anchor.rev, true);
-    const t = setTimeout(() => marked.forEach((d) => d.classList.remove("link-hit")), 2000);
-    return () => { clearTimeout(t); marked.forEach((d) => d.classList.remove("link-hit")); };
   }, [anchor, textRev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Search hits are classes on the text layer's elements.
@@ -1362,8 +1362,8 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   /** The selection a link just named, on one page; the card marks it. */
   const [linkSel, setLinkSel] = useState<{ pageId: string; selection: PdfSelection; rev: number } | null>(null);
   const onAnchorDone = useCallback((rev: number, found: boolean) => {
-    if (found) return;
     setLinkSel((cur) => (cur?.rev === rev ? null : cur));
+    if (found) return;
     toast("That selection is no longer in this PDF. The page is shown.", "warn");
   }, []);
 
@@ -1874,10 +1874,12 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   // Copy link (PDF-2 Stage A): a wiki link to the page, the selected text or an annotation, as Markdown to paste into a note.
   const copyLink = async (place: PdfPlace, alias: string) => {
     if (isLoose(file)) { toast("This PDF is not in a notebook, so a link to it would not open. Move it into a notebook first.", "warn"); return; }
-    const name = wikiName(file.path, linkFiles ?? []);
+    const { name, nearest } = pdfLinkName(file.path, linkFiles);
+    if (!linkableName(name)) { toast("A link cannot hold the characters # | [ ] in a file name, so no link was copied. Rename the file to link to it.", "warn"); return; }
     try {
       await navigator.clipboard.writeText(buildPdfLink(name, place, alias || pageAlias(name, place.page)));
-      toast("Link copied");
+      if (nearest) toast("Link copied. Another PDF has the same name, so the link opens the one nearest the note it is in.", "warn");
+      else toast("Link copied");
     } catch {
       toast("The link could not be copied.", "error");
     }

@@ -657,6 +657,31 @@ describe("links to a place in the PDF", () => {
     expect(toasts()).toEqual([]);
   });
 
+  it("marks only the selected characters when the Custom Highlight API is there", async () => {
+    const registry = new Map<string, { ranges: Range[] }>();
+    (globalThis as any).CSS = { highlights: registry };
+    (globalThis as any).Highlight = class { ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } };
+    try {
+      await mount("preview");
+      await ask({ page: 1, selection: [0, 6, 0, 10] });
+      await until(() => registry.get("pdf-link-hit"));
+      expect(registry.get("pdf-link-hit")!.ranges.map((r) => r.toString())).toEqual(["beta"]);
+      expect(el.querySelector(".pdf-text-layer span.link-hit")).toBeNull();
+    } finally {
+      delete (globalThis as any).CSS; delete (globalThis as any).Highlight;
+    }
+  });
+
+  it("does not mark the selection again when the text layer is built again", async () => {
+    await mount("edit");
+    await ask({ page: 1, selection: [0, 6, 0, 10] });
+    await until(() => el.querySelector(".pdf-text-layer span.link-hit"));
+    await act(async () => el.querySelector<HTMLButtonElement>('button[title="Rotate page right"]')!.click());
+    await settle(100);
+    expect(el.querySelector(".pdf-text-layer span")).not.toBeNull();
+    expect(el.querySelector(".pdf-text-layer span.link-hit")).toBeNull();
+  });
+
   it("opens the page and says so when the selection no longer fits the text", async () => {
     await mount("preview");
     await ask({ page: 2, selection: [0, 0, 5, 3] });
@@ -719,6 +744,45 @@ describe("links to a place in the PDF", () => {
     await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label^="Copy link to highlight"]')!.click());
     await until(() => written.length);
     expect(written).toEqual([`[[Report.pdf#page=1&annotation=${id}|beta]]`]);
+  });
+
+  it("keeps the list one tab stop and copies the link of the focused row with Ctrl+C", async () => {
+    await mount("preview");
+    await openSidebar();
+    const stops = [...el.querySelectorAll<HTMLButtonElement>(".pdf-annots button")].filter((b) => b.tabIndex === 0);
+    expect(stops).toHaveLength(1);
+    expect([...el.querySelectorAll<HTMLButtonElement>(".pdf-annots-copy")].every((b) => b.tabIndex === -1)).toBe(true);
+    const id = highlightKey();
+    await key({ key: "c", ctrlKey: true }, el.querySelector(`.pdf-annots-entry[data-key="${id}"]`)!);
+    await until(() => written.length);
+    expect(written).toEqual([`[[Report.pdf#page=1&annotation=${id}|beta]]`]);
+  });
+
+  it("refuses a file name a link cannot hold", async () => {
+    const was = FILE.path;
+    FILE.path = "Invoice #42.pdf";
+    try {
+      await mount("preview");
+      await act(async () => toolbarButton("Copy link").click());
+      await settle(20);
+      expect(written).toEqual([]);
+      expect(toasts().join(" ")).toContain("cannot hold the characters");
+    } finally {
+      FILE.path = was;
+    }
+  });
+
+  it("uses the whole path while the folder is still loading", async () => {
+    const was = FILE.path;
+    FILE.path = "Projects/Report.pdf";
+    try {
+      await mount("preview");
+      await act(async () => toolbarButton("Copy link").click());
+      await until(() => written.length);
+      expect(written).toEqual(["[[Projects/Report.pdf#page=1|Report.pdf, p. 1]]"]);
+    } finally {
+      FILE.path = was;
+    }
   });
 
   it("offers the copy button for each annotation that is in the file", async () => {

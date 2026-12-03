@@ -73,6 +73,7 @@ describe("what a link names", () => {
     expect(fragmentOf("Scan.pdf#page=3")).toEqual({});
     expect(fragmentOf("Scan.pdf#page=3&selection=1,0,2,5|quote")).toEqual({});
     expect(fragmentOf("Scan.pdf#page=3&annotation=12R")).toEqual({});
+    expect(fragmentOf("Scan.pdf#color=yellow&page=3&selection=1,0,2,5")).toEqual({});
   });
   it("cuts a page to its section or block, and says when the part is missing", () => {
     expect(cut(TARGET, "Target#Part").text).toContain("Inside the part.");

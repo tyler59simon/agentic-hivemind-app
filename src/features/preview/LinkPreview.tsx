@@ -13,6 +13,7 @@ import { assetBase } from "../../lib/opens";
 import { block, section } from "../editor/rich/parse";
 import { loadEnv } from "../links/env";
 import { pagePart, resolveLink } from "../links/resolve";
+import { parsePdfPlace } from "../pdf/pdfAnchor";
 import { PageView, type Follow, type Pictures } from "../notes/PageView";
 import { cardAt, HOVER_DELAY, PreviewCard } from "./HoverPreview";
 
@@ -27,7 +28,7 @@ export function fragmentOf(target: string): { heading?: string; blockId?: string
   const at = bar.indexOf("#");
   if (at < 0) return {};
   const rest = bar.slice(at + 1).trim();
-  if (!rest || /^page=\d+(&.*)?$/.test(rest)) return {};
+  if (!rest || parsePdfPlace(rest)) return {};
   return rest.startsWith("^") ? { blockId: rest.slice(1) } : { heading: rest };
 }
 

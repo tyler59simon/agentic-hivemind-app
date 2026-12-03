@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pdfPageOf } from "../links/resolve";
-import { buildPdfLink, isPdfFragment, linkAlias, pageAlias, parsePdfPlace, parseSelection, pdfFragment, pdfPlaceOf, selectionFits, selectionOfRange } from "./pdfAnchor";
+import { buildPdfLink, isPdfFragment, linkAlias, linkableName, markSelection, pageAlias, pdfLinkName, parsePdfPlace, parseSelection, pdfFragment, pdfPlaceOf, selectionFits, selectionOfRange } from "./pdfAnchor";
 
 describe("parsing a place", () => {
   it("reads a page, a selection and an annotation", () => {
@@ -96,5 +96,99 @@ describe("a DOM range as a selection", () => {
     const r = document.createRange();
     r.setStart(out.firstChild!, 0); r.setEnd(out.firstChild!, 1);
     expect(selectionOfRange(r, divs)).toBeNull();
+  });
+});
+
+describe("the alias stays literal in Reading", () => {
+  const readLinks = async (md: string) => {
+    const { unified } = await import("unified");
+    const { default: remarkParse } = await import("remark-parse");
+    const { default: remarkGfm } = await import("remark-gfm");
+    const { remarkWikilinks, WIKI_PREFIX } = await import("../viewer/remarkWikilinks");
+    const tree = unified().use(remarkParse).use(remarkGfm).use(remarkWikilinks).runSync(unified().use(remarkParse).use(remarkGfm).parse(md)) as { children: unknown[] };
+    const found: { url: string; label: string }[] = [];
+    const walk = (n: any) => {
+      if (n.type === "link" && String(n.url).startsWith(WIKI_PREFIX)) found.push({ url: decodeURIComponent(n.url.slice(WIKI_PREFIX.length)), label: n.children.map((c: any) => c.value).join("") });
+      (n.children ?? []).forEach(walk);
+    };
+    walk(tree);
+    return found;
+  };
+
+  it.each([
+    "*emphasis* and **strong** here",
+    "some `code` and a_b_c and ~~gone~~",
+    "see https://example.com/a_b and www.example.com and me@example.com",
+    "<b>html</b> and \*escaped\* text",
+  ])("one wiki link with the text as its label: %s", async (quote) => {
+    const link = buildPdfLink("x.pdf", { page: 1, selection: [2, 0, 2, 9] }, quote);
+    const found = await readLinks(`See ${link} now.`);
+    expect(found).toEqual([{ url: "x.pdf#page=1&selection=2,0,2,9", label: linkAlias(quote) }]);
+    expect(found[0].label.length).toBeGreaterThan(0);
+  });
+});
+
+describe("the file name in a link", () => {
+  it("is the file name when it is unique, the shortest unique tail when not, and the path while the tree loads", () => {
+    const files = ["Report.pdf", "Projects/Report.pdf", "Papers/a/Notes.pdf", "Other/b/Notes.pdf", "Solo.pdf"];
+    expect(pdfLinkName("Solo.pdf", files)).toEqual({ name: "Solo.pdf", nearest: false });
+    expect(pdfLinkName("Projects/Report.pdf", files)).toEqual({ name: "Projects/Report.pdf", nearest: false });
+    expect(pdfLinkName("Papers/a/Notes.pdf", files)).toEqual({ name: "a/Notes.pdf", nearest: false });
+    expect(pdfLinkName("Papers/a/Notes.pdf", undefined)).toEqual({ name: "Papers/a/Notes.pdf", nearest: false });
+  });
+  it("says so for a root file whose name another file has", () => {
+    expect(pdfLinkName("Report.pdf", ["Report.pdf", "Projects/Report.pdf"])).toEqual({ name: "Report.pdf", nearest: true });
+  });
+  it("refuses names a wiki link cannot hold", () => {
+    for (const n of ["Invoice #42.pdf", "a|b.pdf", "a[1].pdf", "a]b.pdf"]) expect(linkableName(n)).toBe(false);
+    expect(linkableName("Papers/Invoice 42.pdf")).toBe(true);
+  });
+});
+
+describe("a range that runs into another page", () => {
+  it("is not a selection of the first page", () => {
+    document.body.innerHTML = '<div id="a"><span>Hello </span><span>world</span></div><div id="b"><span>Next page</span></div>';
+    const a = document.getElementById("a")!;
+    const divs = [...a.querySelectorAll("span")] as HTMLElement[];
+    const r = document.createRange();
+    r.setStart(divs[0].firstChild!, 2);
+    r.setEnd(document.getElementById("b")!, 1);
+    expect(selectionOfRange(r, divs)).toBeNull();
+    r.setEnd(document.getElementById("b")!.firstChild!.firstChild!, 3);
+    expect(selectionOfRange(r, divs)).toBeNull();
+  });
+});
+
+describe("marking a selection", () => {
+  it("paints only the selected characters with the Custom Highlight API, and ends on time or on request", () => {
+    vi.useFakeTimers();
+    const registry = new Map<string, { ranges: Range[] }>();
+    class FakeHighlight { ranges: Range[]; constructor(...r: Range[]) { this.ranges = r; } }
+    (globalThis as any).CSS = { highlights: registry };
+    (globalThis as any).Highlight = FakeHighlight;
+    try {
+      document.body.innerHTML = '<div><span>The quick brown fox</span><span>jumps over</span><span>the lazy dog</span></div>';
+      const divs = [...document.querySelectorAll("span")] as HTMLElement[];
+      const stop = markSelection([0, 4, 2, 3], divs);
+      expect(registry.get("pdf-link-hit")!.ranges.map((r) => r.toString())).toEqual(["quick brown fox", "jumps over", "the"]);
+      expect(document.querySelector(".link-hit")).toBeNull();
+      vi.advanceTimersByTime(2001);
+      expect(registry.has("pdf-link-hit")).toBe(false);
+      const again = markSelection([1, 0, 1, 5], divs);
+      again();
+      expect(registry.has("pdf-link-hit")).toBe(false);
+      stop();
+    } finally {
+      delete (globalThis as any).CSS; delete (globalThis as any).Highlight;
+      vi.useRealTimers();
+    }
+  });
+  it("falls back to the elements when the API is missing", () => {
+    document.body.innerHTML = '<div><span>one</span><span>two</span></div>';
+    const divs = [...document.querySelectorAll("span")] as HTMLElement[];
+    const stop = markSelection([0, 1, 1, 2], divs);
+    expect(document.querySelectorAll(".link-hit")).toHaveLength(2);
+    stop();
+    expect(document.querySelectorAll(".link-hit")).toHaveLength(0);
   });
 });

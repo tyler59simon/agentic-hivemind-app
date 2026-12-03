@@ -7,6 +7,7 @@
 // `# 🎯 Title`, `## 📌 Executive Summary`, a `---` rule, `## 📝 Key Details`, `## 🗂️ Resource Links`,
 // `## 🟩 Action Items` and a closing `> ℹ️ **Important Note:**` callout; those still parse.
 import type { NoteType, NoteTypeDef } from "./lm";
+import { parsePdfPlace } from "../features/pdf/pdfAnchor";
 
 export type SectionKey = "summary" | "details" | "links" | "actions" | "important";
 export const HEADINGS: Record<"details" | "links" | "actions", string> = {
@@ -190,7 +191,7 @@ const WIKILINK_FULL = /\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]*))?\]\]/g;
 /** What a click on a rendered link hands on: the target, plus a PDF's `#page=N` and the place after it (`&selection=...`, `&annotation=...`) (a heading is not carried: it only names a
  *  place in the page, which opening it does not use). */
 export function clickTarget(link: WikiLink): string {
-  return link.heading && /^page=[1-9]\d*(&.*)?$/.test(link.heading.trim()) ? `${link.target}#${link.heading.trim()}` : link.target;
+  return link.heading && parsePdfPlace(link.heading.trim()) ? `${link.target}#${link.heading.trim()}` : link.target;
 }
 
 /** What a preview of a rendered link shows: the target with its `#heading` or `#^block` kept (a click does not need it). */

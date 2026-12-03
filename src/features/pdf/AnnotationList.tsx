@@ -34,6 +34,12 @@ export function AnnotationList({ entries, loading, selected, onPick, onCopyLink 
   const onKeyDown = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement;
     if (!target.matches("button[data-key]")) return;
+    // Copy link from the focused row: Ctrl or Cmd+C, so the list stays one tab stop.
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c" && onCopyLink) {
+      const entry = shown.find((x) => x.key === target.dataset.key);
+      if (entry && !entry.pending && !entry.deleted) { e.preventDefault(); onCopyLink(entry); }
+      return;
+    }
     let next: string | undefined;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") next = step(keys, target.dataset.key, e.key === "ArrowDown" ? 1 : -1);
     else if (e.key === "Home") next = keys[0];
@@ -75,6 +81,7 @@ export function AnnotationList({ entries, loading, selected, onPick, onCopyLink 
                       type="button" data-key={e.key} data-kind={e.subtype}
                       className={`pdf-annots-entry${selected === e.key ? " on" : ""}${e.pending ? " pending" : ""}${e.deleted ? " deleted" : ""}`}
                       aria-current={selected === e.key ? "true" : undefined}
+                      aria-keyshortcuts={onCopyLink && !e.pending && !e.deleted ? "Control+C" : undefined}
                       tabIndex={stop === e.key ? 0 : -1}
                       onFocus={() => setFocusKey(e.key)}
                       onClick={() => onPick(e)}
@@ -92,7 +99,7 @@ export function AnnotationList({ entries, loading, selected, onPick, onCopyLink 
                       {e.text && <span className="pdf-annots-text">{clip(e.text, 240)}</span>}
                     </button>
                     {onCopyLink && !e.pending && !e.deleted && (
-                      <button type="button" className="pdf-annots-copy" aria-label={`Copy link to ${e.kind} on page ${g.pageIndex + 1}`} title="Copy a link to this annotation"
+                      <button type="button" className="pdf-annots-copy" tabIndex={-1} aria-label={`Copy link to ${e.kind} on page ${g.pageIndex + 1}`} title="Copy a link to this annotation (Ctrl+C on the row)"
                         onClick={() => onCopyLink(e)}>
                         <Link2 size="0.9em" aria-hidden />
                       </button>

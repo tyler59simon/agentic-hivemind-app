@@ -200,5 +200,6 @@ describe("clickTarget for a PDF place", () => {
     expect(target("[[a.pdf#page=3&selection=1,0,2,5|quote]]")).toBe("a.pdf#page=3&selection=1,0,2,5");
     expect(target("[[a.pdf#page=3&annotation=12R]]")).toBe("a.pdf#page=3&annotation=12R");
     expect(target("[[a.md#Heading]]")).toBe("a.md");
+    expect(target("[[a.pdf#color=yellow&page=3&selection=1,0,2,5]]")).toBe("a.pdf#color=yellow&page=3&selection=1,0,2,5");
   });
 });

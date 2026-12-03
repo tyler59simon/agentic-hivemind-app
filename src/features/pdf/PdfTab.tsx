@@ -35,7 +35,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
 
   const loose = isLoose(ref);
   const tree = useQuery({ ...treeQuery(ref.notebook), enabled: !loose });
-  const files = useMemo(() => (tree.data?.entries ?? []).filter((e) => e.kind !== "dir").map((e) => e.path), [tree.data]);
+  const files = useMemo(() => (tree.data ? tree.data.entries.filter((e) => e.kind !== "dir").map((e) => e.path) : undefined), [tree.data]);
   const notebook = notebooks.data?.find((n) => n.id === ref.notebook);
   const mode: Mode = tab.mode === "hex" ? "hex" : tab.mode === "edit" || tab.mode === "history" ? tab.mode : "preview";
 

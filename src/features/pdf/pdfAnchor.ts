@@ -60,10 +60,31 @@ export function pdfFragment(place: PdfPlace): string {
   return [`page=${place.page}`, place.selection ? `selection=${place.selection.join(",")}` : "", place.annotation ? `annotation=${place.annotation}` : ""].filter(Boolean).join("&");
 }
 
-/** Text fit for the alias of a wiki link: one line, no brackets or bars, cut at `max` characters. */
+/** Text fit for the alias of a wiki link: one line, cut at `max` characters, and literal. Characters that Markdown reads before the wiki
+ *  link is (emphasis, code, HTML, escapes, autolinks) are dropped, as are brackets and bars, so Reading shows the text as it is. */
 export function linkAlias(text: string, max = 60): string {
-  const one = text.replace(/[\r\n\t]+/g, " ").replace(/[[\]|]/g, "").replace(/\s+/g, " ").trim();
+  const one = text
+    .replace(/\b(?:https?|ftp):\/\//gi, "").replace(/\bwww\./gi, "").replace(/@/g, " ")
+    .replace(/[[\]|*_`~<>\\]/g, "").replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max).trimEnd()}...` : one;
+}
+
+/** Can a wiki link hold the file name `name`? `#` starts the place, `|` the alias, and brackets end the link (Obsidian has the same limit). */
+export const linkableName = (name: string): boolean => !/[#|[\]]/.test(name);
+
+/** The name a link to `path` uses: the shortest trailing part of the path that no other file of `files` ends with (the file name when it
+ *  is unique), else the whole path. `files` undefined (the tree is still loading) gives the whole path. `nearest` is true when the
+ *  file sits in the root and another file has its name: a link then opens the one nearest the note, which the link cannot prevent. */
+export function pdfLinkName(path: string, files: readonly string[] | undefined): { name: string; nearest: boolean } {
+  if (!files) return { name: path, nearest: false };
+  const others = files.filter((f) => f.toLowerCase() !== path.toLowerCase()).map((f) => f.toLowerCase());
+  const parts = path.split("/");
+  for (let n = 1; n <= parts.length; n++) {
+    const tail = parts.slice(-n).join("/");
+    const low = tail.toLowerCase();
+    if (!others.some((o) => o === low || o.endsWith(`/${low}`))) return { name: tail, nearest: false };
+  }
+  return { name: path, nearest: parts.length === 1 };
 }
 
 /** The wiki link to a place in the file `name` (as `wikiName` writes it). */
@@ -84,6 +105,9 @@ export function selectionFits(selection: PdfSelection, strings: readonly string[
 
 /** The selection a DOM range makes over `divs` (the text layer's elements, in item order); null when it does not touch them. */
 export function selectionOfRange(range: Range, divs: readonly HTMLElement[]): PdfSelection | null {
+  // Both ends must be in this text layer: a range that runs on into another page is not a selection of this one.
+  const host = divs[0]?.parentElement;
+  if (!host || !host.contains(range.startContainer) || !host.contains(range.endContainer)) return null;
   const at = (node: Node, offset: number, end: boolean): [number, number] | null => {
     if (node.nodeType === Node.TEXT_NODE) {
       const i = divs.indexOf(node.parentElement as HTMLElement);
@@ -117,4 +141,35 @@ export function selectionOfRange(range: Range, divs: readonly HTMLElement[]): Pd
   if (bo >= (divs[bi].textContent?.length ?? 0) && bi < ei) { bi += 1; bo = 0; }
   if (bi > ei || (bi === ei && bo >= eo)) return null;
   return [bi, bo, ei, eo];
+}
+
+const HIGHLIGHT = "pdf-link-hit";
+
+/** Mark the characters `selection` names in `divs` for `ms` milliseconds, and return a function that ends the mark now. With the CSS
+ *  Custom Highlight API (`::highlight(pdf-link-hit)`) exactly the characters are painted; without it the elements are. */
+export function markSelection(selection: PdfSelection, divs: readonly HTMLElement[], ms = 2000): () => void {
+  const [bi, bo, ei, eo] = selection;
+  const registry = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+  const HighlightCtor = (globalThis as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+  let clear: () => void;
+  if (registry && HighlightCtor) {
+    const ranges: Range[] = [];
+    for (let i = bi; i <= ei; i++) {
+      const text = divs[i]?.firstChild;
+      if (!text || text.nodeType !== Node.TEXT_NODE) continue;
+      const range = document.createRange();
+      range.setStart(text, i === bi ? bo : 0);
+      range.setEnd(text, i === ei ? eo : (text.textContent?.length ?? 0));
+      ranges.push(range);
+    }
+    const mine = new HighlightCtor(...ranges);
+    registry.set(HIGHLIGHT, mine);
+    clear = () => { if (registry.get(HIGHLIGHT) === mine) registry.delete(HIGHLIGHT); };
+  } else {
+    const marked = divs.slice(bi, ei + 1);
+    marked.forEach((d) => d.classList.add("link-hit"));
+    clear = () => marked.forEach((d) => d.classList.remove("link-hit"));
+  }
+  const timer = setTimeout(clear, ms);
+  return () => { clearTimeout(timer); clear(); };
 }

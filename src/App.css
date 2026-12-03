@@ -2075,6 +2075,7 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
 .pdf-annots-list li { position: relative; }
 .pdf-annots-copy { position: absolute; top: var(--sp-4); right: var(--sp-4); padding: 2px 4px; opacity: 0; }
 .pdf-annots-list li:hover .pdf-annots-copy, .pdf-annots-copy:focus-visible { opacity: 1; }
+::highlight(pdf-link-hit) { background: rgba(26, 115, 232, .35); }
 .pdf-text-layer span.link-hit { background: rgba(26, 115, 232, .35); border-radius: 2px; }
 .pdf-annots-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
 .pdf-annots-entry { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: var(--sp-5) var(--sp-7); font-size: .82rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--bg); }
