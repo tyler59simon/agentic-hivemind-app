@@ -25,7 +25,8 @@ const TYPES: StatusType[] = ["IN_PROGRESS", "TODO", "DONE", "CANCELLED"];
 
 export type Filter =
   | { k: "done"; yes: boolean }
-  | { k: "date"; field: DateField; cmp: DateCmp; date: string; spoken: string }
+  /** `date` to `end` is the span the filter names: one day for most dates, a week, month or year for `next week` and the like. */
+  | { k: "date"; field: DateField; cmp: DateCmp; date: string; end: string; spoken: string }
   | { k: "has"; field: DateField; yes: boolean }
   | { k: "statusType"; type: StatusType; not: boolean }
   | { k: "priority"; cmp: "is" | "isNot" | "above" | "below"; value: Pri }
@@ -49,7 +50,8 @@ export interface TasksQuery {
   sorts: { key: SortKey; reverse: boolean }[];
   groups: { key: GroupKey; reverse: boolean }[];
   limit: number | null;
-  limitGroups: number | null;
+  /** `limit groups to N tasks`: at most N tasks in each group; nothing without a `group by`. */
+  limitPerGroup: number | null;
   hidden: HideKey[];
   short: boolean;
   explain: boolean;
@@ -83,32 +85,52 @@ function addMonths(iso: string, n: number): string {
 
 const move = (today: string, unit: string, n: number) => unit === "day" ? addDaysTo(today, n) : unit === "week" ? addDaysTo(today, 7 * n) : addMonths(today, unit === "month" ? n : 12 * n);
 
-/** A date the way a filter names it: `YYYY-MM-DD`, `today`, `tomorrow`, `yesterday`, `in 3 days` (or `in three days`, weeks, months,
- *  years), `2 weeks ago`, `next week`, `last month`, and a weekday (`monday` is the first one from today on, `next monday` the first
- *  after today, `last monday` the one before). Null when it is none of these. */
-export function parseDay(text: string, today: string): string | null {
+export interface Span { from: string; to: string }
+
+/** The week (Monday to Sunday, as the plugin counts it), month or year that holds `day`. */
+function spanOf(day: string, unit: string): Span {
+  if (unit === "week") {
+    const from = addDaysTo(day, -((weekdayOf(day) + 6) % 7));
+    return { from, to: addDaysTo(from, 6) };
+  }
+  const [y, m] = day.split("-").map(Number);
+  const two = (v: number) => String(v).padStart(2, "0");
+  const year = String(y).padStart(4, "0");
+  if (unit === "year") return { from: `${year}-01-01`, to: `${year}-12-31` };
+  return { from: `${year}-${two(m)}-01`, to: `${year}-${two(m)}-${two(new Date(Date.UTC(y, m, 0)).getUTCDate())}` };
+}
+
+/** What a filter's date names. `next week`, `last week`, `this week` and the month and year forms are ranges (a week is Monday to
+ *  Sunday); everything else is one day: `YYYY-MM-DD`, `today`, `tomorrow`, `yesterday`, `in 3 days` (or `in three days`, weeks,
+ *  months, years), `2 weeks ago`, and a weekday (`monday` is the first one from today on, `next monday` the first after today,
+ *  `last monday` the one before). Null when it is none of these. */
+export function parseSpan(text: string, today: string): Span | null {
+  const day = (d: string | null): Span | null => (d === null ? null : { from: d, to: d });
   const t = text.trim().toLowerCase().replace(/\s+/g, " ");
-  if (validIso(t)) return t;
-  if (t === "today") return today;
-  if (t === "tomorrow") return addDaysTo(today, 1);
-  if (t === "yesterday") return addDaysTo(today, -1);
+  if (validIso(t)) return day(t);
+  if (t === "today") return day(today);
+  if (t === "tomorrow") return day(addDaysTo(today, 1));
+  if (t === "yesterday") return day(addDaysTo(today, -1));
   const count = (w: string) => (/^\d+$/.test(w) ? Number(w) : NUMBER_WORDS[w]);
   let m = /^in (\d+|[a-z]+) (day|week|month|year)s?$/.exec(t);
-  if (m && count(m[1]) !== undefined) return move(today, m[2], count(m[1]));
+  if (m && count(m[1]) !== undefined) return day(move(today, m[2], count(m[1])));
   m = /^(\d+|[a-z]+) (day|week|month|year)s? ago$/.exec(t);
-  if (m && count(m[1]) !== undefined) return move(today, m[2], -count(m[1]));
-  m = /^(next|last) (week|month|year)$/.exec(t);
-  if (m) return move(today, m[2], m[1] === "next" ? 1 : -1);
+  if (m && count(m[1]) !== undefined) return day(move(today, m[2], -count(m[1])));
+  m = /^(next|last|this) (week|month|year)$/.exec(t);
+  if (m) return spanOf(m[1] === "this" ? today : move(today, m[2], m[1] === "next" ? 1 : -1), m[2]);
   m = /^(?:(next|last|this) )?([a-z]+)$/.exec(t);
-  const day = m ? WEEKDAYS.findIndex((w) => w === m![2] || w.slice(0, 3) === m![2]) : -1;
-  if (m && day >= 0) {
+  const wd = m ? WEEKDAYS.findIndex((w) => w === m![2] || w.slice(0, 3) === m![2]) : -1;
+  if (m && wd >= 0) {
     const here = weekdayOf(today);
-    if (m[1] === "last") return addDaysTo(today, -(((here - day + 7) % 7) || 7));
-    if (m[1] === "next") return addDaysTo(today, ((day - here + 7) % 7) || 7);
-    return addDaysTo(today, (day - here + 7) % 7);
+    if (m[1] === "last") return day(addDaysTo(today, -(((here - wd + 7) % 7) || 7)));
+    if (m[1] === "next") return day(addDaysTo(today, ((wd - here + 7) % 7) || 7));
+    return day(addDaysTo(today, (wd - here + 7) % 7));
   }
   return null;
 }
+
+/** The first day of what `parseSpan` reads. */
+export const parseDay = (text: string, today: string): string | null => parseSpan(text, today)?.from ?? null;
 
 const dayName = (iso: string) => `${iso} ${WEEKDAYS[weekdayOf(iso)][0].toUpperCase()}${WEEKDAYS[weekdayOf(iso)].slice(1)}`;
 
@@ -137,18 +159,19 @@ function leaf(text: string, today: string): Filter {
     if (!TYPES.includes(type)) throw new Bad(`"${s.split(" ").pop()}" is not a status type (TODO, IN_PROGRESS, DONE or CANCELLED)`);
     return { k: "statusType", type, not: m[1] === "is not" };
   }
-  if ((m = /^priority (is|is not|above|below) (\S+)$/.exec(low))) {
+  if ((m = /^priority (is not|is above|is below|is|above|below) (\S+)$/.exec(low))) {
     if (!PRI_ORDER.includes(m[2] as Pri)) throw new Bad(`"${m[2]}" is not a priority (highest, high, medium, none, low or lowest)`);
-    return { k: "priority", cmp: m[1] === "is not" ? "isNot" : (m[1] as "is" | "above" | "below"), value: m[2] as Pri };
+    const cmp = m[1] === "is not" ? "isNot" : m[1].replace("is ", "");
+    return { k: "priority", cmp: cmp as "is" | "isNot" | "above" | "below", value: m[2] as Pri };
   }
   if ((m = /^(path|folder|filename|description|heading) (includes|does not include) (.+)$/i.exec(s))) {
     return { k: "text", field: m[1].toLowerCase() as TextField, needle: m[3], not: /not/i.test(m[2]) };
   }
-  if ((m = /^tags? (includes?|do not include|does not include) (.+)$/i.exec(s))) return { k: "tag", needle: m[2].replace(/^#/, ""), not: /not/i.test(m[1]) };
+  if ((m = /^tags? (includes?|do not include|does not include) (.+)$/i.exec(s))) return { k: "tag", needle: m[2], not: /not/i.test(m[1]) };
   if ((m = new RegExp(`^${FIELD}(?: (before|after|on or before|on or after|on))? (.+)$`).exec(low))) {
-    const date = parseDay(m[3], today);
-    if (date === null) throw new Bad(`cannot read the date "${m[3]}" (write YYYY-MM-DD, today, tomorrow, in 3 days, next week, a weekday)`);
-    return { k: "date", field: field(m[1]), cmp: CMPS[m[2] ?? "on"], date, spoken: m[3] };
+    const span = parseSpan(m[3], today);
+    if (span === null) throw new Bad(`cannot read the date "${m[3]}" (write YYYY-MM-DD, today, tomorrow, in 3 days, next week, a weekday)`);
+    return { k: "date", field: field(m[1]), cmp: CMPS[m[2] ?? "on"], date: span.from, end: span.to, spoken: m[3] };
   }
   throw new Bad("this is not an instruction the Tasks query reads here");
 }
@@ -190,7 +213,7 @@ function boolean(text: string, today: string): Filter {
 
 /** The query of a block's text. Lines are read one by one; the first that is not an instruction ends the read with its number. */
 export function parseTasksQuery(source: string, today: string): ParsedTasks {
-  const query: TasksQuery = { filters: [], sorts: [], groups: [], limit: null, limitGroups: null, hidden: [], short: false, explain: false };
+  const query: TasksQuery = { filters: [], sorts: [], groups: [], limit: null, limitPerGroup: null, hidden: [], short: false, explain: false };
   const lines = source.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const s = lines[i].trim().replace(/\s+/g, " ");
@@ -207,7 +230,7 @@ export function parseTasksQuery(source: string, today: string): ParsedTasks {
         if (!key) throw new Bad(`"${m[2]}" is not something to ${m[1]} (${HIDE_KEYS.join(", ")})`);
         query.hidden = query.hidden.filter((k) => k !== key);
         if (m[1] === "hide") query.hidden.push(key);
-      } else if ((m = /^limit groups to (\d+)(?: groups?)?$/.exec(low))) query.limitGroups = Number(m[1]);
+      } else if ((m = /^limit groups to (\d+)(?: tasks?)?$/.exec(low))) query.limitPerGroup = Number(m[1]);
       else if ((m = /^limit(?: to)? (\d+)(?: tasks?)?$/.exec(low))) query.limit = Number(m[1]);
       else if ((m = /^sort by (\S+?)( reverse)?$/.exec(low))) {
         if (!SORT_KEYS.includes(m[1] as SortKey)) throw new Bad(`cannot sort by "${m[1]}" (${SORT_KEYS.join(", ")})`);
@@ -226,7 +249,8 @@ export function parseTasksQuery(source: string, today: string): ParsedTasks {
 
 // ---- reading a task ------------------------------------------------------------------------------------------------------
 
-const baseName = (path: string) => (path.split("/").pop() ?? path).replace(/\.md$/i, "");
+const fileName = (path: string) => path.split("/").pop() ?? path;
+const baseName = (path: string) => fileName(path).replace(/\.md$/i, "");
 const folderOf = (path: string) => (path.includes("/") ? `${path.slice(0, path.lastIndexOf("/"))}/` : "/");
 const isOpenType = (t: QTask) => t.statusType === "TODO" || t.statusType === "IN_PROGRESS";
 
@@ -249,19 +273,25 @@ export function dateOf(t: QTask, f: DateField): string | null {
   }
 }
 
-const textOf = (t: QTask, f: TextField): string => f === "path" ? t.path : f === "folder" ? folderOf(t.path) : f === "filename" ? baseName(t.path) : f === "heading" ? t.heading ?? "" : displayText(t.text);
+const textOf = (t: QTask, f: TextField): string => f === "path" ? t.path : f === "folder" ? folderOf(t.path) : f === "filename" ? fileName(t.path) : f === "heading" ? t.heading ?? "" : displayText(t.text);
 export const tagsOf = (t: QTask): string[] => tagSpans(t.text).map((s) => s.tag);
 const priorityOf = (t: QTask): Pri => (t.priority as Priority | null) ?? "none";
+
+/** Whether a day meets a date filter: `before` the start of its span, `after` its end, `on` inside it. */
+const inSpan = (d: string, f: Extract<Filter, { k: "date" }>): boolean =>
+  f.cmp === "before" ? d < f.date : f.cmp === "after" ? d > f.end : f.cmp === "on" ? d >= f.date && d <= f.end : f.cmp === "onOrBefore" ? d <= f.end : d >= f.date;
 
 /** Whether a task meets a filter. */
 export function matches(f: Filter, t: QTask): boolean {
   switch (f.k) {
-    case "done": return f.yes ? t.statusType === "DONE" : isOpenType(t);
+    // The plugin counts a cancelled task as done; `status.type is DONE` is for completed ones only.
+    case "done": return f.yes ? !isOpenType(t) : isOpenType(t);
     case "has": return (dateOf(t, f.field) !== null) === f.yes;
     case "date": {
+      // `happens` holds when any of the start, scheduled and due dates does; a task with no start date can start at any time.
+      if (f.field === "happens") return [t.start, t.scheduled, t.due].some((d) => !!d && inSpan(d, f));
       const d = dateOf(t, f.field);
-      if (d === null) return false;
-      return f.cmp === "before" ? d < f.date : f.cmp === "after" ? d > f.date : f.cmp === "on" ? d === f.date : f.cmp === "onOrBefore" ? d <= f.date : d >= f.date;
+      return d === null ? f.field === "start" : inSpan(d, f);
     }
     case "statusType": return (t.statusType === f.type) !== f.not;
     case "priority": {
@@ -271,8 +301,9 @@ export function matches(f: Filter, t: QTask): boolean {
     case "recurring": return (!!t.recurrence) === f.yes;
     case "text": return textOf(t, f.field).toLowerCase().includes(f.needle.toLowerCase()) !== f.not;
     case "tag": {
+      // The `#` is part of the text: `#work` is in `#work` and `#work/sub` but not in `#homework` or `#area/work`.
       const needle = f.needle.toLowerCase();
-      return tagsOf(t).some((tag) => tag.includes(needle)) !== f.not;
+      return tagsOf(t).some((tag) => `#${tag}`.includes(needle)) !== f.not;
     }
     case "hasTags": return (tagsOf(t).length > 0) === f.yes;
     case "and": return f.items.every((x) => matches(x, t));
@@ -306,8 +337,9 @@ function compare(a: Sortable, b: Sortable): number {
   return typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b));
 }
 
-/** What the plugin falls back to after the sorts a query names: open before done, then due date, then page, then line. */
-const DEFAULT_SORTS: { key: SortKey; reverse: boolean }[] = [{ key: "status", reverse: false }, { key: "due", reverse: false }, { key: "path", reverse: false }];
+/** What the plugin falls back to after the sorts a query names: status type (in progress, to do, done, cancelled), then due date,
+ *  then page, then line. */
+const DEFAULT_SORTS: { key: SortKey; reverse: boolean }[] = [{ key: "status.type", reverse: false }, { key: "due", reverse: false }, { key: "path", reverse: false }];
 
 export function sortTasks(tasks: QTask[], sorts: TasksQuery["sorts"]): QTask[] {
   const chain = [...sorts, ...DEFAULT_SORTS];
@@ -356,17 +388,9 @@ function build(tasks: QTask[], keys: TasksQuery["groups"]): TaskGroup[] {
   return out.map(([label, g]) => rest.length ? { label, tasks: [], groups: build(g.tasks, rest) } : { label, tasks: g.tasks, groups: [] });
 }
 
-/** The first `n` tasks of a tree in the order shown, with the groups that end up empty dropped. */
-function take(groups: TaskGroup[], left: { n: number }): TaskGroup[] {
-  const out: TaskGroup[] = [];
-  for (const g of groups) {
-    if (left.n <= 0) break;
-    const tasks = g.tasks.slice(0, left.n);
-    left.n -= tasks.length;
-    const inner = take(g.groups, left);
-    if (tasks.length || inner.length) out.push({ label: g.label, tasks, groups: inner });
-  }
-  return out;
+/** At most `n` tasks in each group (the groups that hold tasks directly; an outer group holds only its inner groups). */
+function capGroups(groups: TaskGroup[], n: number): TaskGroup[] {
+  return groups.map((g) => ({ label: g.label, tasks: g.tasks.slice(0, n), groups: capGroups(g.groups, n) }));
 }
 
 export interface TasksAnswer {
@@ -380,16 +404,13 @@ export interface TasksAnswer {
 
 const flat = (groups: TaskGroup[]): QTask[] => groups.flatMap((g) => [...g.tasks, ...flat(g.groups)]);
 
-/** Run a query over task rows: filter, sort, group, then limit. */
+/** Run a query over task rows as the plugin does: filter, sort, `limit`, group, then `limit groups`. */
 export function runTasksQuery(query: TasksQuery, rows: QTask[]): TasksAnswer {
   const matched = sortTasks(rows.filter((t) => query.filters.every((f) => matches(f, t))), query.sorts);
-  let groups = build(matched, query.groups);
-  if (query.limitGroups !== null) groups = groups.slice(0, query.limitGroups);
-  if (query.limit !== null) {
-    if (groups.length) groups = take(groups, { n: query.limit });
-    return { tasks: groups.length ? flat(groups) : matched.slice(0, query.limit), groups, matched: matched.length };
-  }
-  return { tasks: groups.length ? flat(groups) : matched, groups, matched: matched.length };
+  const limited = query.limit !== null ? matched.slice(0, query.limit) : matched;
+  let groups = build(limited, query.groups);
+  if (query.limitPerGroup !== null) groups = capGroups(groups, query.limitPerGroup);
+  return { tasks: groups.length ? flat(groups) : limited, groups, matched: matched.length };
 }
 
 // ---- the index's share of the work ---------------------------------------------------------------------------------------
@@ -407,16 +428,21 @@ export function indexConds(filters: Filter[]): TaskCond[] {
     switch (f.k) {
       case "and": f.items.forEach(add); return;
       case "done":
-        if (f.yes) out.push({ field: "statusType", op: "is", value: "DONE" });
+        if (f.yes) out.push({ field: "statusType", op: "isNot", value: "TODO" }, { field: "statusType", op: "isNot", value: "IN_PROGRESS" });
         else out.push({ field: "statusType", op: "isNot", value: "DONE" }, { field: "statusType", op: "isNot", value: "CANCELLED" });
         return;
       case "has": if (f.field !== "happens") out.push({ field: f.field, op: f.yes ? "has" : "none" }); return;
-      case "date": if (f.field !== "happens") out.push({ field: f.field, op: f.cmp, value: f.date }); return;
+      case "date":
+        if (f.field === "happens") return;
+        // A range (`next week`) is two bounds for `on`, and the bound that matters for the others.
+        if (f.cmp === "on" && f.end !== f.date) out.push({ field: f.field, op: "onOrAfter", value: f.date }, { field: f.field, op: "onOrBefore", value: f.end });
+        else out.push({ field: f.field, op: f.cmp, value: f.cmp === "after" || f.cmp === "onOrBefore" ? f.end : f.date });
+        return;
       case "statusType": out.push({ field: "statusType", op: f.not ? "isNot" : "is", value: f.type }); return;
       case "priority": if (f.cmp === "is" || f.cmp === "isNot") out.push({ field: "priority", op: f.cmp, value: f.value }); return;
       case "recurring": if (f.yes) out.push({ field: "recurrence", op: "has" }); return;
       case "text": if (!f.not && (f.field === "path" || f.field === "heading") && ASCII.test(f.needle)) out.push({ field: f.field, op: "includes", value: f.needle }); return;
-      case "tag": if (!f.not && ASCII.test(f.needle) && f.needle) out.push({ field: "tag", op: "includes", value: f.needle }); return;
+      case "tag": if (!f.not && ASCII.test(f.needle)) out.push({ field: "tag", op: "includes", value: f.needle }); return;
       default: return;
     }
   };
@@ -432,7 +458,8 @@ function describeFilter(f: Filter): string {
     case "has": return `${f.yes ? "has" : "no"} ${f.field} date`;
     case "date": {
       const cmp = { before: "before", after: "after", on: "on", onOrBefore: "on or before", onOrAfter: "on or after" }[f.cmp];
-      return `${f.field} ${cmp} ${f.date}${f.spoken.toLowerCase() === f.date ? "" : ` (${f.spoken})`}`;
+      const day = f.cmp === "after" || f.cmp === "onOrBefore" ? f.end : f.cmp === "on" && f.end !== f.date ? `${f.date} to ${f.end}` : f.date;
+      return `${f.field} ${cmp} ${day}${f.spoken.toLowerCase() === day ? "" : ` (${f.spoken})`}`;
     }
     case "statusType": return `status.type ${f.not ? "is not" : "is"} ${f.type}`;
     case "priority": return `priority ${f.cmp === "isNot" ? "is not" : f.cmp} ${f.value}`;
@@ -451,7 +478,7 @@ export function explainQuery(q: TasksQuery): string {
   const out = q.filters.length ? q.filters.map(describeFilter) : ["No filters: every task matches."];
   for (const s of q.sorts) out.push(`sort by ${s.key}${s.reverse ? " reverse" : ""}`);
   for (const g of q.groups) out.push(`group by ${g.key}${g.reverse ? " reverse" : ""}`);
-  if (q.limitGroups !== null) out.push(`limit groups to ${q.limitGroups}`);
+  if (q.limitPerGroup !== null) out.push(`limit groups to ${q.limitPerGroup} tasks`);
   if (q.limit !== null) out.push(`limit ${q.limit}`);
   if (q.short) out.push("short mode");
   for (const h of q.hidden) out.push(`hide ${h}`);

@@ -52,6 +52,10 @@ const RECURRENCE = /(?:\u{1F501}️?|(?<![\p{L}\p{N}_])repeat::)([A-Za-z0-9, !]*
 // What the text shown to people drops besides the tail: the dates, the recurrence and the priority, which chips show instead.
 const SHOWN_OUT = /\s*(?:[\u{1F4C5}⏳\u{1F6EB}➕✅❌]️?\s*\d{4}-\d{2}-\d{2}|[\u{1F53A}⏫\u{1F53C}\u{1F53D}⏬])/gu;
 const SHOWN_RECURRENCE = /\s*\u{1F501}️?([A-Za-z0-9, !]*?)(?=\s+[A-Za-z]+:|[^A-Za-z0-9, !]|$)/gu;
+// The same marks in their Dataview form: `[due:: 2026-12-01]`, `(due:: ...)` or bare `due:: ...`, and `repeat::`.
+const SHOWN_FIELD_DATES = /\s*(?:[[(](?:due|scheduled|start|created|completion|cancelled)::\s*\d{4}-\d{2}-\d{2}\s*[\])]|(?<![\p{L}\p{N}_])(?:due|scheduled|start|created|completion|cancelled)::\s*\d{4}-\d{2}-\d{2})/gu;
+const SHOWN_FIELD_REPEAT = /\s*[[(]repeat::\s*([^\])]*?)\s*[\])]/gu;
+const SHOWN_FIELD_REPEAT_BARE = /\s*(?<![\p{L}\p{N}_])repeat::\s*([A-Za-z0-9, !]*?)(?=\s+[A-Za-z]+:|[^A-Za-z0-9, !]|$)/gu;
 const DONE_DATE = /\s*✅️?\s*\d{4}-\d{2}-\d{2}/u;
 
 const cut = (text: string) => Array.from(text).slice(0, TASK_CHARS).join("");
@@ -144,9 +148,13 @@ export function marksOf(text: string): TaskMarks {
   };
 }
 
-/** The task's text as the lists show it: without its tail, dates, recurrence and priority, which the columns and chips show instead. */
-export function displayText(text: string): string {
-  const shown = splitTail(text).rest.replace(SHOWN_OUT, "").replace(SHOWN_RECURRENCE, (all, words: string) => (parseRecurrence(words) ? "" : all));
+/** The task's text as the lists show it: without its tail, dates, recurrence and priority, which the columns and chips show instead,
+ *  in the emoji form and in the Dataview form (`[due:: 2026-12-01]`). A Dataview block draws its fields apart, so it passes
+ *  `keepFields`. */
+export function displayText(text: string, keepFields = false): string {
+  const rule = (all: string, words: string) => (parseRecurrence(words.trim()) ? "" : all);
+  let shown = splitTail(text).rest.replace(SHOWN_OUT, "").replace(SHOWN_RECURRENCE, rule);
+  if (!keepFields) shown = shown.replace(SHOWN_FIELD_DATES, "").replace(SHOWN_FIELD_REPEAT, rule).replace(SHOWN_FIELD_REPEAT_BARE, rule);
   return shown.trim() || text.trim();
 }
 

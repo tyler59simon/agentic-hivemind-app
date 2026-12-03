@@ -3,7 +3,7 @@
 // and the answer is read through react-query under the index's key, so it is read again when a page is saved or a task ticked.
 // A task's box writes its source line through `tickTask`, the same write as the Tasks view, a recurring task included.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { classify } from "../../lib/errors";
 import { INDEX_KEY, indexTasks } from "../../lib/noteindex";
 import { toastWriteFailure } from "../../lib/stale";
@@ -69,9 +69,25 @@ function Groups({ groups, depth, hidden, short }: { groups: TaskGroup[]; depth: 
   );
 }
 
+/** Today's local date, read again at local midnight and when the window is shown or focused again, so a `due today` block left
+ *  open overnight (or through a sleep) moves on. */
+export function useToday(): string {
+  const [today, setToday] = useState(() => isoDate(new Date()));
+  useEffect(() => {
+    const refresh = () => setToday(isoDate(new Date()));
+    const midnight = () => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime() + 50; };
+    let timer = setTimeout(function tick() { refresh(); timer = setTimeout(tick, midnight()); }, midnight());
+    const visible = () => { if (document.visibilityState === "visible") refresh(); };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", visible);
+    return () => { clearTimeout(timer); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", visible); };
+  }, []);
+  return today;
+}
+
 /** A `tasks` block: its source, read and run. A line the query language does not read is named, and nothing runs. */
 export function TasksBlock({ source }: { source: string }) {
-  const today = isoDate(new Date());
+  const today = useToday();
   const parsed = useMemo(() => parseTasksQuery(source, today), [source, today]);
   const query = parsed.ok ? parsed.query : null;
   const conds = useMemo(() => (query ? indexConds(query.filters) : []), [query]);

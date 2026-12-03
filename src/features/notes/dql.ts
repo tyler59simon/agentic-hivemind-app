@@ -863,7 +863,7 @@ const refOf = (p: DqlPage): PageRef => ({ notebook: p.notebook, path: p.path, ti
 
 /** A task's text as a block shows it: without its tail and markers, and without its bracketed inline fields (shown apart). */
 function shownTaskText(raw: string): string {
-  const shown = displayText(raw);
+  const shown = displayText(raw, true);
   let text = "", at = 0;
   for (const f of lineFields(shown).fields.filter((x) => !x.bare)) { text += shown.slice(at, f.from); at = f.to; }
   text += shown.slice(at);

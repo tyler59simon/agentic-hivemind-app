@@ -1860,6 +1860,30 @@ aliases: [Only one]
     }
 
     #[test]
+    fn a_start_comparison_keeps_tasks_with_no_start_date_and_path_matching_ignores_case() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "Keep.md", "- [ ] early 🛫 2026-12-01\n- [ ] late 🛫 2026-12-20\n- [ ] open\n");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let cond = |field: &str, op: &str, value: &str| structured::TaskCond { field: field.into(), op: op.into(), value: Some(value.into()) };
+        let ask = |conds: Vec<structured::TaskCond>| -> Vec<u32> {
+            index.read(|c| structured::tasks(c, &structured::TaskFilters { conds, ..Default::default() })).unwrap().into_iter().map(|t| t.line).collect()
+        };
+        // No start date means it can start at any time: kept by every comparison on `start`, as the Tasks plugin does.
+        assert_eq!(ask(vec![cond("start", "before", "2026-12-10")]), [1, 3]);
+        assert_eq!(ask(vec![cond("start", "after", "2026-12-10")]), [2, 3]);
+        assert_eq!(ask(vec![cond("start", "on", "2026-12-01")]), [1, 3]);
+        // Other date columns drop a task with no date.
+        assert_eq!(ask(vec![cond("due", "before", "2026-12-10")]), Vec::<u32>::new());
+        // SQLite LIKE ignores ASCII case, as the webview's match does.
+        assert_eq!(ask(vec![cond("path", "includes", "keep")]), [1, 2, 3]);
+        assert_eq!(ask(vec![cond("path", "includes", "KEEP.MD")]), [1, 2, 3]);
+        finish(index, &dir);
+    }
+
+    #[test]
     fn a_dataview_source_keeps_a_page_named_like_a_folder_and_the_tags_under_a_tag() {
         let dir = scratch();
         let nb = root(&dir, "nb-1");

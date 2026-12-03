@@ -81,7 +81,9 @@ fn task_cond(cond: &TaskCond, args: &mut Vec<Sql>) -> Result<String, String> {
             "onOrAfter" => ">=",
             _ => return Err(bad()),
         };
-        return Ok(format!("{col} {cmp} ?{}", push(value()?)));
+        let n = push(value()?);
+        // A task with no start date can start at any time, so a comparison on `start` keeps it (the Tasks plugin's rule).
+        return Ok(if cond.field == "start" { format!("({col} IS NULL OR {col} {cmp} ?{n})") } else { format!("{col} {cmp} ?{n}") });
     }
     match (cond.field.as_str(), cond.op.as_str()) {
         ("statusType", "is") => Ok(format!("t.status_type = ?{}", push(value()?))),

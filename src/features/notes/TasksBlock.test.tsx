@@ -43,7 +43,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { TasksBlock } = await import("./TasksBlock");
+const { TasksBlock, useToday } = await import("./TasksBlock");
 const { PageView } = await import("./PageView");
 const { useConnection } = await import("../../lib/connection");
 const { useWorkspace } = await import("../../workspace/store");
@@ -131,7 +131,7 @@ describe("a tasks block", () => {
 
   it("sorts, groups and limits", async () => {
     await render(<TasksBlock source={"sort by due reverse\ngroup by due\nlimit 2"} />);
-    expect([...document.querySelectorAll(".task-group h3")].map((h) => h.textContent)).toEqual(["2000-01-01 Saturday", "2099-01-01 Thursday"]);
+    expect([...document.querySelectorAll(".task-group h3")].map((h) => h.textContent)).toEqual(["2099-01-01 Thursday", "No due date"]);
     await act(async () => root?.unmount());
     document.body.innerHTML = "";
     await render(<TasksBlock source={"sort by due reverse\nlimit 2"} />);
@@ -215,6 +215,67 @@ describe("a tasks block", () => {
     await act(async () => { await client.invalidateQueries({ queryKey: [INDEX_KEY] }); });
     await settle();
     expect(boxes().map((b) => b.checked)).toEqual([false, true, true]);
+  });
+});
+
+describe("the description of a task", () => {
+  it("leaves the Dataview form of the marks out, as the chips show them", async () => {
+    const text = "Pay rent [repeat:: every month on the 1st] [due:: 2026-12-01] (scheduled:: 2026-11-30)";
+    files.set("Plan.md", `- [ ] ${text}\n`);
+    rows = [row("Plan.md", 1, text, { due: "2026-12-01", scheduled: "2026-11-30", recurrence: "every month on the 1st" })];
+    await render(<TasksBlock source={"not done"} />);
+    expect(texts()).toEqual(["Pay rent"]);
+    expect([...document.querySelectorAll(".task-list li .chip")].map((c) => c.textContent)).toEqual(["2026-12-01", "every month on the 1st", "scheduled 2026-11-30"]);
+  });
+});
+
+describe("today in a block", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  function Show() { return <span id="today">{useToday()}</span>; }
+  const shown = () => document.getElementById("today")!.textContent;
+
+  it("moves on at local midnight, and again the next midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date(2026, 11, 2, 23, 59, 50));
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(<Show />));
+    expect(shown()).toBe("2026-12-02");
+    await act(async () => { vi.advanceTimersByTime(5_000); });
+    expect(shown()).toBe("2026-12-02");
+    await act(async () => { vi.advanceTimersByTime(6_000); });
+    expect(shown()).toBe("2026-12-03");
+    await act(async () => { vi.advanceTimersByTime(24 * 3600 * 1000); });
+    expect(shown()).toBe("2026-12-04");
+  });
+
+  it("is read again when the window is focused or shown after a sleep", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 2, 12, 0, 0));
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => root!.render(<Show />));
+    expect(shown()).toBe("2026-12-02");
+    vi.setSystemTime(new Date(2026, 11, 5, 8, 0, 0));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(shown()).toBe("2026-12-05");
+    vi.setSystemTime(new Date(2026, 11, 6, 8, 0, 0));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(shown()).toBe("2026-12-06");
+  });
+
+  it("makes a due today block ask the index for the new day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 2, 12, 0, 0));
+    files.set("Plan.md", "- [ ] a\n");
+    rows = [row("Plan.md", 1, "a")];
+    await render(<TasksBlock source={"due today"} />);
+    vi.setSystemTime(new Date(2026, 11, 3, 8, 0, 0));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await settle();
+    expect(asked().map((f) => f.conds)).toEqual([[{ field: "due", op: "on", value: "2026-12-02" }], [{ field: "due", op: "on", value: "2026-12-03" }]]);
   });
 });
 

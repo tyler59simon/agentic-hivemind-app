@@ -24,7 +24,7 @@ describe("the shared task line cases", () => {
     expect(fieldsOf(task.text)).toEqual({ due: task.due, owner: task.owner, priority: task.priority });
     expect(dueOf(task.text)).toBe(task.due);
     expect(priorityOf(task.text)).toBe(task.priority);
-    expect(displayText(task.text)).toBe(task.task);
+    expect(displayText(task.text, true)).toBe(task.task);
   });
 });
 
@@ -175,6 +175,23 @@ describe("marks of a task", () => {
     expect(displayText("pay 🔁 every 2 weeks when done")).toBe("pay");
     expect(displayText("pay 🔁 every day call Ana")).toBe("pay 🔁 every day call Ana");
   });
+
+  it("leaves the Dataview form of the same marks out too, bracketed, in parentheses and bare", () => {
+    expect(displayText("Pay rent [repeat:: every month on the 1st] [due:: 2026-12-01]")).toBe("Pay rent");
+    expect(displayText("pay (due:: 2026-12-01) (scheduled:: 2026-12-02) [start:: 2026-12-03] [created:: 2026-12-04]")).toBe("pay");
+    expect(displayText("pay [completion:: 2026-12-05] [cancelled:: 2026-12-06]")).toBe("pay");
+    expect(displayText("pay due:: 2026-12-01 repeat:: every week")).toBe("pay");
+    expect(displayText("pay (repeat:: every 2 weeks when done) then call")).toBe("pay then call");
+    // What is not a mark stays: another field, a recurrence that is no rule, a bad date, a key inside a word.
+    expect(displayText("pay [owner:: Ana] [due:: 2026-12-01]")).toBe("pay [owner:: Ana]");
+    expect(displayText("pay [repeat:: sometimes]")).toBe("pay [repeat:: sometimes]");
+    expect(displayText("pay [due:: soon]")).toBe("pay [due:: soon]");
+    expect(displayText("pay overdue:: 2026-12-01")).toBe("pay overdue:: 2026-12-01");
+  });
+
+  it("keeps Dataview fields in the text when asked, for a block that draws them apart", () => {
+    expect(displayText("Pay rent [due:: 2026-12-01] ⏫", true)).toBe("Pay rent [due:: 2026-12-01]");
+  });
 });
 
 describe("ticking a recurring task", () => {
@@ -272,7 +289,7 @@ describe("Stage C review fixes", () => {
   it("stops the recurrence at the next Dataview field", () => {
     expect(marksOf("a 🔁 every week due:: 2026-12-07").recurrence).toBe("every week");
     expect(marksOf("a 🔁 every week due:: 2026-12-07").recurrence).not.toContain("due");
-    expect(displayText("a 🔁 every week due:: 2026-12-07")).toBe("a due:: 2026-12-07");
+    expect(displayText("a 🔁 every week due:: 2026-12-07")).toBe("a");
     expect(tickLines("- [ ] a 🔁 every week due:: 2026-12-07", true, TODAY)![0]).toBe("- [ ] a 🔁 every week due:: 2026-12-14");
   });
 
