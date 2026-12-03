@@ -47,7 +47,7 @@ export async function newPageFromTemplate(client: QueryClient, opts: { notebook:
   const path = await createUnique(notebook, folder, opts.title.trim() || "Untitled", (name) => {
     const { templating } = info;
     const expanded = expandTemplate(source.text, {
-      title: name, date: now, notebook: info.title, project, folder, created: now, frontmatter: front, dateFormat: templating.dateFormat, timeFormat: templating.timeFormat,
+      title: name, date: now, notebook: info.title, project, weekStart: info.periodic.weekStart, folder, created: now, frontmatter: front, dateFormat: templating.dateFormat, timeFormat: templating.timeFormat,
     }, answers);
     made = expanded;
     if (!reported) { reported = true; reportUnsupported(expanded.unsupported); }

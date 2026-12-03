@@ -3,12 +3,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { classify } from "../../lib/errors";
-import { pageTitle } from "../../lib/notebooks";
 import { Modal } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
 import { shownEditorOf } from "../power/registry";
 import { useWorkspace } from "../../workspace/store";
 import { listTemplates } from "./dailyActions";
+import { dailyQuery } from "./dailyPages";
+import { templateLabels } from "./templates";
 import { useInsertIntent } from "./insertTemplate";
 import { insertTemplate } from "./templateActions";
 import { useTemplatePrompts, type PendingPrompt } from "./templatePrompts";
@@ -63,9 +64,11 @@ export function InsertTemplate() {
   const file = useWorkspace((s) => (tabId ? s.panes.flatMap((p) => p.tabs).find((t) => t.id === tabId)?.file : undefined));
   const notebook = file?.notebook ?? "";
   const templates = useQuery({ queryKey: ["templates", notebook], queryFn: () => listTemplates(client, notebook), enabled: !!file, staleTime: 0 });
+  const folder = useQuery({ ...dailyQuery(notebook), enabled: !!file }).data?.settings.templates ?? "";
   const [template, setTemplate] = useState("");
   if (!tabId || !file) return null;
   const list = templates.data ?? [];
+  const labels = templateLabels(list, folder);
   const chosen = list.includes(template) ? template : list[0] ?? "";
   const insert = async () => {
     const view = shownEditorOf(tabId);
@@ -86,7 +89,7 @@ export function InsertTemplate() {
         {templates.data && !list.length && <p className="muted">This notebook has no templates yet. A template is a page in its templates folder (set in Notebook settings).</p>}
         {list.length > 0 && (
           <label className="field"><span>Template</span>
-            <select autoFocus value={chosen} onChange={(e) => setTemplate(e.target.value)}>{list.map((t) => <option key={t} value={t}>{pageTitle(t)}</option>)}</select>
+            <select autoFocus value={chosen} onChange={(e) => setTemplate(e.target.value)}>{list.map((t) => <option key={t} value={t}>{labels.get(t)}</option>)}</select>
           </label>
         )}
         <div className="actions">

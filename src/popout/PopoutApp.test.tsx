@@ -128,6 +128,21 @@ describe("a pop-out window", () => {
     expect(fake.calls.map((c) => c.cmd)).not.toContain("connect");
   });
 
+  it("hosts the template picker and the questions a template asks, so Insert template works there", async () => {
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [page("tab-1", "Plan.md")], active: "tab-1" }], focused: "p0" });
+    await mount();
+    const { useInsertIntent } = await import("../features/notes/insertTemplate");
+    const { askPrompt } = await import("../features/notes/templatePrompts");
+    await act(async () => useInsertIntent.getState().open("tab-1"));
+    expect(document.querySelector("[role=dialog][aria-label='Insert template']")).not.toBeNull();
+    await act(async () => useInsertIntent.getState().close());
+    let reply: Promise<string | null> | undefined;
+    await act(async () => { reply = askPrompt({ kind: "prompt", question: "Topic", initial: "", multiline: false }); });
+    expect(document.querySelector("[role=dialog][aria-label='Topic']")).not.toBeNull();
+    await act(async () => { [...document.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click(); });
+    expect(await reply).toBeNull();
+  });
+
   it("takes the moves that were waiting for it, confirms them, and shows the page", async () => {
     fake.boot = { label: "doc-1", linked, pending: ["tx-3"] };
     fake.taken = pack({ kind: "tabs", tabs: [page("tab-1", "Plan.md")] });

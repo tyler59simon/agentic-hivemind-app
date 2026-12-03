@@ -24,6 +24,8 @@ import { describe, support } from "../power/language";
 import { PowerBar } from "../power/PowerBar";
 import { notifySelection, setEditor, setShownEditor } from "../power/registry";
 import { useInsertIntent } from "../notes/insertTemplate";
+import { isLoose } from "../../lib/opens";
+import { useWorkspace } from "../../workspace/store";
 
 export { editorHighlight };
 
@@ -325,7 +327,10 @@ export function editorExtensions(
     ...markdownOnly,
     keymap.of([
       { key: "Mod-s", preventDefault: true, run: () => { latest.current.onSave(); return true; } },
-      { key: "Mod-Alt-t", run: (v: EditorView) => { const id = latest.current.power?.id; if (!id || v.state.readOnly || latest.current.language !== "markdown") return false; useInsertIntent.getState().open(id); return true; } },
+      { key: "Mod-Alt-t", run: (v: EditorView) => { const id = latest.current.power?.id; if (!id || v.state.readOnly || latest.current.language !== "markdown") return false;
+        // Only a page of a notebook has templates; a loose file opened from disk has none.
+        const file = useWorkspace.getState().panes.flatMap((p) => p.tabs).find((t) => t.id === id)?.file;
+        if (!file || isLoose(file)) return false; useInsertIntent.getState().open(id); return true; } },
       ...(onToggleWrap ? [{ key: "Alt-z", preventDefault: true, run: () => { onToggleWrap(); return true; } }] : []),
       ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab,
     ]),

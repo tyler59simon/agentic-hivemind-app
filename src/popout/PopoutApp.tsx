@@ -12,6 +12,7 @@ import { useDocumentEvents } from "../documents/useDocumentEvents";
 import { useKeepDrafts } from "../documents/useKeepDrafts";
 import { PdfDialogHost } from "../features/pdf/PdfDialog";
 import { PrintHost } from "../features/notes/printPage";
+import { InsertTemplate, TemplatePrompts } from "../features/notes/TemplateDialogs";
 import { useConnection } from "../lib/connection";
 import { setBridgeGeneration } from "../lib/lm";
 import { foldBack, listenTransfers, receiveTransfer, whenNothingMoves } from "../lib/transfer";
@@ -137,6 +138,8 @@ export default function PopoutApp() {
         {linked ? <div className="popout"><div className="notes-area narrow"><Workspace chrome="popout" /></div></div>
           : <main className="center muted"><p>{error ? `Could not start ${windowLabel()}: ${String(error)}` : "Waiting for Hivemind…"}</p></main>}
         <PrintHost />
+        <InsertTemplate />
+        <TemplatePrompts />
       </ErrorBoundary>
       <Toasts />
       <ZoomBadge />

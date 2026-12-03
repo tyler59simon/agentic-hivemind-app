@@ -4,6 +4,8 @@ import { selectNextOccurrence, selectSelectionMatches } from "@codemirror/search
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
+import { isLoose } from "../../lib/opens";
+import { useWorkspace } from "../../workspace/store";
 import { useInsertIntent } from "../notes/insertTemplate";
 import { playMacro, type Target } from "../power/macros";
 import { editorExtensions, type CodeEditorProps, type PowerProps, type Switches } from "./CodeEditor";
@@ -131,18 +133,29 @@ describe("the Insert template key (OBS-2 Stage F)", () => {
     v.destroy();
     return handled;
   };
+  const tab = (id: string, file: { notebook: string; path: string }) => useWorkspace.setState({ panes: [{ id: "p0", tabs: [{ id, kind: "file", file, mode: "live" }], active: id }], focused: "p0" });
 
-  it("asks for a template for the tab's page, in a Markdown file tab that can be edited", () => {
+  it("asks for a template for the tab's page, in a Markdown file tab of a notebook that can be edited", () => {
     useInsertIntent.getState().close();
+    tab("tab-7", { notebook: "nb", path: "Plan.md" });
     expect(press(props({ power: power({ id: "tab-7" }) }))).toBe(true);
     expect(useInsertIntent.getState().tabId).toBe("tab-7");
   });
 
   it("does nothing in a note, a read-only page or a text file", () => {
     useInsertIntent.getState().close();
+    tab("tab-1", { notebook: "nb", path: "Plan.md" });
     expect(press(props())).toBe(false);
     expect(press(props({ power: power(), readOnly: true }))).toBe(false);
     expect(press(props({ language: "text", power: power() }))).toBe(false);
+    expect(useInsertIntent.getState().tabId).toBeNull();
+  });
+
+  it("does nothing in a Markdown file opened from outside every notebook", () => {
+    useInsertIntent.getState().close();
+    tab("tab-1", { notebook: "@abc", path: "loose.md" });
+    expect(isLoose({ notebook: "@abc" })).toBe(true);
+    expect(press(props({ power: power() }))).toBe(false);
     expect(useInsertIntent.getState().tabId).toBeNull();
   });
 });

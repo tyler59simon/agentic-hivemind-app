@@ -3,7 +3,7 @@
 // merged, one change set). The Templater calls are parsed as data and matched against the list in `interpret`; no template text
 // is ever evaluated as JavaScript. A `<% ... %>` that is not on the list is left as written.
 import { parse as parseYaml } from "yaml";
-import { addDays, formatDate, startOfWeek, type WeekStart } from "./daily";
+import { formatDate, type WeekStart } from "./daily";
 import { frontBlock, readStructured, setProp, setStructured, type PropValue } from "./frontmatter";
 
 /** What a template can use. `project` is the picked project's name, or empty. `date` is the day `{{date}}` and the Templater date
@@ -106,9 +106,11 @@ type Interpreted =
   | { type: "cursor"; n: number };
 
 const isStr = (v: Literal): v is string => typeof v === "string";
+/** `d` moved by whole calendar days, keeping the time of day (a change of clocks does not move it). */
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
 const monthsLater = (d: Date, n: number) => {
   const target = new Date(d.getFullYear(), d.getMonth() + n, 1);
-  return new Date(target.getFullYear(), target.getMonth(), Math.min(d.getDate(), new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate()));
+  return new Date(target.getFullYear(), target.getMonth(), Math.min(d.getDate(), new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate()), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
 };
 
 /** `base` moved by `offset`: a whole number of days, or an ISO 8601 duration of years, months, weeks and days (`P1M`, `-P1W`).
@@ -158,7 +160,7 @@ function interpret(inner: string): Interpreted | null {
     case "date.weekday":
       // The day of the week counted from the first day of the week: 0 is that day, 7 the same day next week.
       if (!call || args.length !== 2 || typeof a1 !== "number" || !Number.isInteger(a1)) return null;
-      return at((ctx) => addDays(startOfWeek(ctx.date, ctx.weekStart ?? 0), a1), format(0, DEFAULT_DATE));
+      return at((ctx) => addDays(ctx.date, a1 - ((ctx.date.getDay() - (ctx.weekStart ?? 0) + 7) % 7)), format(0, DEFAULT_DATE));
     case "file.title":
       return call ? null : { type: "value", run: (ctx) => ctx.title };
     case "file.folder":
@@ -246,6 +248,8 @@ export function expandTemplate(template: string, ctx: TemplateContext, answers: 
     // `<%_` and `_%>` take the white space around the tag with them, `<%-` and `-%>` one line break.
     if (mod === "_") out = out.trimEnd();
     else if (mod === "-") out = out.replace(/\r?\n$/, "");
+    // A caret saved inside the white space that just went moves back with it.
+    if (cursor !== null && cursor > out.length) cursor = out.length;
     if (call?.type === "cursor") place(call.n);
     else out += text;
     const rest = template.slice(last);
@@ -321,16 +325,19 @@ export function planInsertion(page: string, sel: { from: number; to: number }, e
   const newHead = splitFront(merged).head;
   const headChanged = merged !== page;
   const at = Math.max(sel.from, oldEnd), to = Math.max(sel.to, at);
+  // A page that is only its front matter has no line break after the closing line; the body starts on a new line.
+  const closed = headChanged ? newHead : have.head;
+  const lead = body && at === oldEnd && closed && !closed.endsWith("\n") ? "\n" : "";
   const delta = headChanged ? newHead.length - oldEnd : 0;
   // A cursor placed inside the template's front matter has no place in the page.
   const headLen = tpl.error ? 0 : tpl.head.length;
   const cursorIn = expanded.cursor !== null && expanded.cursor >= headLen ? expanded.cursor - headLen : null;
-  const anchor = at + delta + (cursorIn ?? body.length);
+  const anchor = at + delta + lead.length + (cursorIn ?? body.length);
   const changes: Insertion["changes"] = [];
-  if (headChanged && at === oldEnd) changes.push({ from: 0, to, insert: newHead + body });
+  if (headChanged && at === oldEnd) changes.push({ from: 0, to, insert: newHead + lead + body });
   else {
     if (headChanged) changes.push({ from: 0, to: oldEnd, insert: newHead });
-    if (body || to > at) changes.push({ from: at, to, insert: body });
+    if (body || to > at) changes.push({ from: at, to, insert: lead + body });
   }
   return { changes, anchor, warn };
 }
@@ -403,4 +410,15 @@ export function folderTemplateFor(folders: FolderTemplate[], folder: string): st
     if ((name === "" || here === name || here.startsWith(`${name}/`)) && (!best || name.length > best.folder.length)) best = f;
   }
   return best?.template ?? null;
+}
+
+/** What the picker shows for each template page: its name, or for names that more than one page has (`A/Meeting`, `B/Meeting`) its
+ *  path under the templates folder without the extension. */
+export function templateLabels(paths: string[], folder: string): Map<string, string> {
+  const name = (p: string) => (p.split("/").pop() ?? p).replace(/\.(md|markdown)$/i, "");
+  const counts = new Map<string, number>();
+  for (const p of paths) counts.set(name(p).toLowerCase(), (counts.get(name(p).toLowerCase()) ?? 0) + 1);
+  const prefix = folder ? `${folder.toLowerCase()}/` : "";
+  const under = (p: string) => (prefix && p.toLowerCase().startsWith(prefix) ? p.slice(prefix.length) : p).replace(/\.(md|markdown)$/i, "");
+  return new Map(paths.map((p) => [p, (counts.get(name(p).toLowerCase()) ?? 0) > 1 ? under(p) : name(p)]));
 }

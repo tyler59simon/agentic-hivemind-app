@@ -12,7 +12,7 @@ import { useToasts } from "../../ui/toast";
 import { QueryClient } from "@tanstack/react-query";
 import { createNamedPage, newPage } from "./actions";
 import { newPageFromTemplate } from "./dailyActions";
-import { loadNotebookInfo } from "./dailyPages";
+import { ensureDaily, loadNotebookInfo } from "./dailyPages";
 import { TemplatePrompts } from "./TemplateDialogs";
 import { folderStart, insertTemplate } from "./templateActions";
 import { askAll, askPrompt, useTemplatePrompts } from "./templatePrompts";
@@ -322,5 +322,51 @@ describe("making pages", () => {
     expect(await newPageFromTemplate(client(), { notebook: "nb", folder: "Notes", template: "Templates/T.md", title: "Two" })).toBeNull();
     b.stop();
     expect(created).toHaveLength(1);
+  });
+});
+
+describe("review fixes", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const WEEKDAY = '<% tp.date.weekday("YYYY-MM-DD", 0) %>';
+  const NOW = '<% tp.date.now("YYYY-MM-DD") %>';
+
+  it("typing right after an insertion is its own undo step (R7)", async () => {
+    pages["T.md"] = "TEMPLATE";
+    const view = editor("");
+    await insertTemplate(view, ref, "T.md");
+    view.dispatch({ changes: { from: 8, insert: "x" }, selection: { anchor: 9 }, userEvent: "input.type" });
+    undo(view);
+    expect(view.state.doc.toString()).toBe("TEMPLATE");
+    undo(view);
+    expect(view.state.doc.toString()).toBe("");
+  });
+
+  it("an insertion into a daily, weekly or monthly note starts from that note's date, any other page from now (R4)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 10, 22, 9, 7));
+    sidecar = { periodic: { weekStart: "monday", weekly: { enabled: true }, monthly: { enabled: true } } };
+    pages["T.md"] = `${NOW}|<% tp.date.now("HH:mm") %>`;
+    const into = async (path: string) => { const v = editor(""); await insertTemplate(v, { notebook: "nb", path }, "T.md"); return v.state.doc.toString(); };
+    expect(await into("Daily/2026-03-05.md")).toMatch(/^2026-03-05\|\d\d:\d\d$/);
+    expect(await into("Weekly/2026-W10.md")).toBe("2026-03-02|00:00");
+    expect(await into("Monthly/2026-03.md")).toBe("2026-03-01|00:00");
+    expect(await into("Projects/Plan.md")).toBe("2026-11-22|09:07");
+  });
+
+  it("the week start of Stage E reaches insertion, daily pages, folder templates and new pages from a template (R5)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 10, 22, 9, 7));   // a Sunday
+    pages["T.md"] = WEEKDAY;
+    const insert = async () => { const v = editor(""); await insertTemplate(v, ref, "T.md"); return v.state.doc.toString(); };
+    const folder = async () => { sidecar = { ...sidecar, templating: { folders: [{ folder: "", template: "T" }] } }; const s = await folderStart("nb", "A"); return (s as Exclude<typeof s, "cancel" | null>).make("P").text; };
+    const day = async () => { const made: string[] = []; rust.file_create = ({ text }) => { made.push(text as string); return {}; }; sidecar = { ...sidecar, daily: { template: "T" } }; await ensureDaily("nb", new Date(2026, 10, 22)); return made[0]; };
+    const fromTemplate = async () => { const made: string[] = []; rust.file_create = ({ text }) => { made.push(text as string); return {}; }; await newPageFromTemplate(new QueryClient(), { notebook: "nb", folder: "A", template: "T.md", title: "N" }); return made[0]; };
+    sidecar = {};
+    expect([await insert(), await folder(), await day(), await fromTemplate()]).toEqual(Array(4).fill("2026-11-22"));
+    sidecar = { periodic: { weekStart: "monday" } };
+    expect([await insert(), await folder(), await day(), await fromTemplate()]).toEqual(Array(4).fill("2026-11-16"));
+    vault["calendar.json"] = { weekStart: "monday" };
+    sidecar = {};
+    expect(await insert()).toBe("2026-11-16");
   });
 });

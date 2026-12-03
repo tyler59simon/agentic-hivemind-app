@@ -1,12 +1,14 @@
 // What templates do to pages (OBS-2 Stage F): put a template into the open page at the cursor, and start a new page from the template
 // of its folder. The pure parts are in `templates.ts`; the questions a template asks are shown by `TemplateDialogs.tsx`. No
 // workspace or tab code here beyond the editor view it is given.
+import { isolateHistory } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { readDoc } from "../../documents/io";
 import type { FileRef } from "../../documents/keys";
 import { folderOf, pageTitle } from "../../lib/notebooks";
 import { toast } from "../../ui/toast";
-import { templatePath } from "./daily";
+import { dailyDateOf, templatePath } from "./daily";
+import { periodOfPage } from "./periodic";
 import { loadNotebookInfo } from "./dailyPages";
 import { askAll } from "./templatePrompts";
 import { expandTemplate, folderTemplateFor, frontmatterOf, planInsertion, promptsOf } from "./templates";
@@ -45,7 +47,7 @@ export async function folderStart(notebook: string, folder: string): Promise<Fol
   return {
     make: (name) => {
       const made = expandTemplate(source, {
-        title: name, date: now, notebook: info.title, folder, created: now, frontmatter: front,
+        title: name, date: now, notebook: info.title, folder, weekStart: info.periodic.weekStart, created: now, frontmatter: front,
         dateFormat: info.templating.dateFormat, timeFormat: info.templating.timeFormat,
       }, answers);
       if (!reported) { reported = true; reportUnsupported(made.unsupported); }
@@ -64,13 +66,19 @@ export async function insertTemplate(view: EditorView, ref: FileRef, template: s
   if (!view.dom.isConnected) { toast("The page was closed before the template went in.", "warn"); return false; }
   if (view.state.readOnly) { toast("This page is read-only.", "warn"); return false; }
   const page = view.state.doc.toString();
+  // A daily note's date is its day and a weekly or monthly note's is the period's first day, as when those pages are made; any other
+  // page starts from now.
   const now = new Date();
+  const time = (day: Date) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), now.getHours(), now.getMinutes(), now.getSeconds());
+  const period = periodOfPage(info.periodic, ref.path);
+  const daily = period ? null : dailyDateOf(info.settings, ref.path);
+  const date = period ? period.start : daily ? time(daily) : now;
   const expanded = expandTemplate(source.text, {
-    title: pageTitle(ref.path), date: now, notebook: info.title, folder: folderOf(ref.path), frontmatter: frontmatterOf(page),
+    title: pageTitle(ref.path), date, weekStart: info.periodic.weekStart, notebook: info.title, folder: folderOf(ref.path), frontmatter: frontmatterOf(page),
     dateFormat: info.templating.dateFormat, timeFormat: info.templating.timeFormat,
   }, answers);
   const plan = planInsertion(page, view.state.selection.main, expanded);
-  view.dispatch({ changes: plan.changes, selection: { anchor: plan.anchor }, scrollIntoView: true, userEvent: "input.template" });
+  view.dispatch({ changes: plan.changes, selection: { anchor: plan.anchor }, scrollIntoView: true, userEvent: "input.template", annotations: isolateHistory.of("full") });
   view.focus();
   reportUnsupported(expanded.unsupported);
   if (plan.warn) toast(plan.warn, "warn");

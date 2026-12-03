@@ -2,7 +2,7 @@
 // fallbacks and the merge of a template into a page. Dates are local, built from a fixed "now".
 import { describe, expect, it } from "vitest";
 import {
-  expandTemplate, folderTemplateFor, mergeProperties, planInsertion, promptsOf, resolveTemplating, splitFront, templatingPatch, type TemplateContext,
+  expandTemplate, folderTemplateFor, mergeProperties, planInsertion, promptsOf, resolveTemplating, splitFront, templateLabels, templatingPatch, type TemplateContext,
 } from "./templates";
 
 // Sunday 22 November 2026, 09:07.
@@ -249,5 +249,51 @@ describe("front matter of a template going into a page", () => {
     const skipped = planInsertion(page, { from: page.length, to: page.length }, { text: "---\nk: v\n---\nBody", cursor: null });
     expect(skipped.changes).toEqual([{ from: page.length, to: page.length, insert: "Body" }]);
     expect(skipped.warn).toMatch(/not added/);
+  });
+});
+
+describe("review fixes", () => {
+  it("starts the body on a new line in a page that is only its front matter (R1)", () => {
+    const page = "---\na: 1\n---";
+    const plain = planInsertion(page, { from: page.length, to: page.length }, { text: "Body", cursor: null });
+    expect(plain.changes).toEqual([{ from: 12, to: 12, insert: "\nBody" }]);
+    expect(plain.anchor).toBe(17);
+    const caret = planInsertion(page, { from: 0, to: 0 }, { text: "Body{{x}}", cursor: 2 });
+    expect(caret.changes[0].insert.startsWith("\nBo")).toBe(true);
+    expect(caret.anchor).toBe(12 + 1 + 2);
+    const merged = planInsertion(page, { from: page.length, to: page.length }, { text: "---\nb: 2\n---\nBody", cursor: null });
+    expect(merged.changes).toEqual([{ from: 0, to: 12, insert: "---\na: 1\nb: 2\n---\nBody" }]);
+    expect(merged.anchor).toBe("---\na: 1\nb: 2\n---\nBody".length);
+    // A page whose front matter ends in a line break needs none.
+    expect(planInsertion("---\na: 1\n---\n", { from: 13, to: 13 }, { text: "Body", cursor: null }).changes).toEqual([{ from: 13, to: 13, insert: "Body" }]);
+  });
+
+  it("keeps the time of day when a date is moved (R8)", () => {
+    const at = { date: new Date(2026, 10, 22, 9, 7) };
+    expect(run('<% tp.date.now("HH:mm", 0) %>', at).text).toBe("09:07");
+    expect(run('<% tp.date.now("YYYY-MM-DD HH:mm", 7) %>', at).text).toBe("2026-11-29 09:07");
+    expect(run('<% tp.date.now("YYYY-MM-DD HH:mm", "P1M") %>', at).text).toBe("2026-12-22 09:07");
+    expect(run('<% tp.date.tomorrow("HH:mm") %> <% tp.date.yesterday("HH:mm") %> <% tp.date.weekday("HH:mm", 2) %>', at).text).toBe("09:07 09:07 09:07");
+    expect(run('{{tomorrow:HH:mm}}', at).text).toBe("09:07");
+  });
+
+  it("moves a saved caret back when a later trim takes the white space before it (R9)", () => {
+    const out = run("ab  {{cursor}}  <%_ tp.file.title %>");
+    expect(out.text).toBe("abPlan");
+    expect(out.cursor).toBe(2);
+    const dash = run("ab\n<% tp.file.cursor() %>\n<%- tp.file.title %>");
+    expect(dash.text).toBe("ab\nPlan");
+    expect(dash.cursor).toBe(3);
+    expect(dash.cursor!).toBeLessThanOrEqual(dash.text.length);
+  });
+
+  it("labels templates by their name, and by their path under the templates folder when names repeat (R14)", () => {
+    const labels = templateLabels(["Templates/Meeting.md", "Templates/Work/Meeting.md", "Templates/Daily.md", "Templates/Other/daily.md"], "Templates");
+    expect(labels.get("Templates/Meeting.md")).toBe("Meeting");
+    expect(labels.get("Templates/Work/Meeting.md")).toBe("Work/Meeting");
+    expect(labels.get("Templates/Daily.md")).toBe("Daily");
+    expect(labels.get("Templates/Other/daily.md")).toBe("Other/daily");
+    expect(templateLabels(["T/A/x.md", "T/B/x.md"], "").get("T/B/x.md")).toBe("T/B/x");
+    expect([...templateLabels(["Templates/A.md", "Templates/B.md"], "Templates").values()]).toEqual(["A", "B"]);
   });
 });
