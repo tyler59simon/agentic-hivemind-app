@@ -126,11 +126,13 @@ pub struct Opts {
     pub hex_len: usize,
     /// What `/Contents` holds in place of a real message (a malformed signature); None signs for real.
     pub contents: Option<Vec<u8>>,
+    /// The page's `/Contents` is an indirect array (object 8) instead of the stream itself.
+    pub contents_array: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { sub_filter: "adbe.pkcs7.detached", docmdp: None, hex_len: 8192, contents: None }
+        Opts { sub_filter: "adbe.pkcs7.detached", docmdp: None, hex_len: 8192, contents: None, contents_array: false }
     }
 }
 
@@ -144,10 +146,13 @@ pub fn signed_pdf(opts: &Opts) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     let reference = opts.docmdp.map(|p| format!(" /Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P {p} /V /1.2 >> >>]")).unwrap_or_default();
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 7 0 R] /SigFlags 3 >> >>".to_string(),
+    // A certifying signature is named by the catalog's /Perms.
+    let perms = if opts.docmdp.is_some() { " /Perms << /DocMDP 6 0 R >>" } else { "" };
+    let contents_ref = if opts.contents_array { "8 0 R" } else { "4 0 R" };
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 7 0 R] /SigFlags 3 >>{perms} >>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [5 0 R 7 0 R] >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {contents_ref} /Annots [5 0 R 7 0 R] >>"),
         "<< /Length 0 >>\nstream\n\nendstream".to_string(),
         "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [0 0 0 0] /F 132 /P 3 0 R /V 6 0 R >>".to_string(),
         format!(
@@ -157,6 +162,9 @@ pub fn signed_pdf(opts: &Opts) -> Vec<u8> {
         ),
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [50 700 250 720] /F 4 /P 3 0 R /V () >>".to_string(),
     ];
+    if opts.contents_array {
+        objects.push("[4 0 R]".to_string());
+    }
     for (i, body) in objects.iter().enumerate() {
         offsets.push(out.len());
         out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
@@ -192,6 +200,11 @@ pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Append an incremental update after `original`: the given objects (number, body), as a new revision.
 pub fn append_revision(original: &[u8], objects: &[(u32, &str)], size: u32) -> Vec<u8> {
+    append_revision_root(original, objects, size, 1)
+}
+
+/// The same, with the trailer's `/Root` pointing at object `root`.
+pub fn append_revision_root(original: &[u8], objects: &[(u32, &str)], size: u32, root: u32) -> Vec<u8> {
     let key = b"startxref\n";
     let at = original.windows(key.len()).rposition(|w| w == key).expect("startxref") + key.len();
     let prev: String = original[at..].iter().take_while(|b| b.is_ascii_digit()).map(|b| *b as char).collect();
@@ -206,7 +219,7 @@ pub fn append_revision(original: &[u8], objects: &[(u32, &str)], size: u32) -> V
     for (n, off) in &entries {
         out.extend(format!("{n} 1\n{off:010} 00000 n \n").bytes());
     }
-    out.extend(format!("trailer\n<< /Size {size} /Root 1 0 R /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    out.extend(format!("trailer\n<< /Size {size} /Root {root} 0 R /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n").bytes());
     out
 }
 

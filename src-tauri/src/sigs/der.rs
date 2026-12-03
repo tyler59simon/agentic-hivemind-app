@@ -26,15 +26,39 @@ pub fn trim_cms(contents: &[u8]) -> Option<&[u8]> {
     (tag == 0x30).then(|| &contents[..total])
 }
 
-/// The `signingTime` signed attribute (OID 1.2.840.113549.1.9.5) of a CMS message as `YYYY-MM-DD HH:MM:SS UTC`, if there is one.
-/// The OID is searched for by its bytes; it appears only in the signer's attributes.
+/// The elements one after another inside `b`; None when one of them does not fit.
+fn elements(mut b: &[u8]) -> Option<Vec<(u8, &[u8])>> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let (tag, body, total) = read_tlv(b)?;
+        out.push((tag, body));
+        b = &b[total..];
+    }
+    Some(out)
+}
+
+/// The `signingTime` signed attribute (OID 1.2.840.113549.1.9.5) of the first signer of a CMS message, as `YYYY-MM-DD HH:MM:SS UTC`,
+/// if there is one. The message is read by its structure (ContentInfo, SignedData, the first SignerInfo's `signedAttrs`), so a time that
+/// sits in a certificate or in an unsigned attribute is not taken. Only the signature check says that the attribute was signed.
 pub fn signing_time(cms: &[u8]) -> Option<String> {
     const OID: [u8; 11] = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05];
-    let at = cms.windows(OID.len()).position(|w| w == OID)?;
-    let (set_tag, set, _) = read_tlv(&cms[at + OID.len()..])?;
-    if set_tag != 0x31 {
+    let (_, content_info, _) = read_tlv(cms)?;
+    let wrapped = elements(content_info)?.into_iter().find(|(t, _)| *t == 0xA0)?.1;
+    let (_, signed_data, _) = read_tlv(wrapped)?;
+    let parts = elements(signed_data)?;
+    let (tag, signer_infos) = *parts.last()?;
+    if tag != 0x31 || parts.len() < 4 {
         return None;
     }
+    let (_, signer, _) = read_tlv(signer_infos)?;
+    let attrs = elements(signer)?.into_iter().find(|(t, _)| *t == 0xA0)?.1;
+    let set = elements(attrs)?.into_iter().find_map(|(t, attr)| {
+        let parts = elements(attr).filter(|_| t == 0x30)?;
+        let &[(_, oid_body), (set_tag, set)] = parts.as_slice() else { return None };
+        let mut full = vec![0x06, oid_body.len() as u8];
+        full.extend(oid_body);
+        (full == OID && set_tag == 0x31).then_some(set)
+    })?;
     let (tag, time, _) = read_tlv(set)?;
     let text = std::str::from_utf8(time).ok()?;
     let digits = text.strip_suffix('Z')?;
@@ -104,12 +128,30 @@ mod tests {
 
     #[test]
     fn the_signing_time_is_read_from_the_attribute() {
-        let mut v = vec![0x30, 0x20, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05, 0x31, 0x0F, 0x17, 0x0D];
-        v.extend(b"261203120405Z");
-        assert_eq!(signing_time(&v).as_deref(), Some("2026-12-03 12:04:05 UTC"));
-        let mut g = vec![0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05, 0x31, 0x11, 0x18, 0x0F];
-        g.extend(b"19991231235959Z");
-        assert_eq!(signing_time(&g).as_deref(), Some("1999-12-31 23:59:59 UTC"));
+        let t = |tag: u8, body: &[u8]| {
+            let mut v = vec![tag, body.len() as u8];
+            v.extend(body);
+            v
+        };
+        let oid = [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05];
+        let attr = |tag: u8, time: &[u8]| t(0x30, &[oid.to_vec(), t(0x31, &t(tag, time))].concat());
+        // A message: ContentInfo { oid, [0] { SignedData { version, algs, content, [0] certificates, signerInfos } } }.
+        let message = |certs: Vec<u8>, attrs: Option<Vec<u8>>| {
+            let mut signer = vec![t(0x02, &[1]), t(0x30, &[]), t(0x30, &[])];
+            if let Some(a) = attrs {
+                signer.push(t(0xA0, &a));
+            }
+            signer.push(t(0x30, &[]));
+            let signed = [t(0x02, &[1]), t(0x31, &[]), t(0x30, &[]), t(0xA0, &certs), t(0x31, &t(0x30, &signer.concat()))].concat();
+            t(0x30, &[t(0x06, &[1]), t(0xA0, &t(0x30, &signed))].concat())
+        };
+        let ok = message(Vec::new(), Some(attr(0x17, b"261203120405Z")));
+        assert_eq!(signing_time(&ok).as_deref(), Some("2026-12-03 12:04:05 UTC"));
+        let general = message(Vec::new(), Some(attr(0x18, b"19991231235959Z")));
+        assert_eq!(signing_time(&general).as_deref(), Some("1999-12-31 23:59:59 UTC"));
+        // The same attribute inside a certificate, or no signed attributes at all, is not the signer's signing time.
+        assert_eq!(signing_time(&message(attr(0x17, b"261203120405Z"), None)), None);
+        assert_eq!(signing_time(&message(Vec::new(), None)), None);
         assert_eq!(signing_time(&[1, 2, 3]), None);
     }
 

@@ -24,10 +24,13 @@ export function PdfPrintDialog({ bytes, pageCount, current, name, onClose }: {
     const controller = new AbortController();
     abort.current = controller;
     setProgress({ done: 0, total: picked.pages.length });
+    // Once the pages are drawn the dialog leaves; an error after that (the native print dialog failed) has no dialog to show it in.
+    let handedOver = false;
     try {
-      await printPdfBytes(bytes, picked.pages, { signal: controller.signal, onProgress: (done, total) => setProgress({ done, total }), onReady: onClose });
+      await printPdfBytes(bytes, picked.pages, { signal: controller.signal, onProgress: (done, total) => setProgress({ done, total }), onReady: () => { handedOver = true; onClose(); } });
     } catch (e) {
       if ((e as { name?: string })?.name === "AbortError") { toast("Printing was cancelled"); onClose(); return; }
+      if (handedOver) { toast(classify(e).message, "error"); return; }
       setProgress(null);
       setError(classify(e).message);
     }

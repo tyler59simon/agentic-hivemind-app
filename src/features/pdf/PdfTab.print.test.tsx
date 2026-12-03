@@ -12,6 +12,7 @@ const calls: { cmd: string; args: unknown }[] = [];
 const drawn: number[] = [];
 let printedWith: { pictures: number; open: boolean } | null = null;
 const toasts: string[] = [];
+let printFails = false;
 
 function mockDocTask() {
   return {
@@ -47,6 +48,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "pdf_bytes": return samplePdfBytes.buffer.slice(samplePdfBytes.byteOffset, samplePdfBytes.byteOffset + samplePdfBytes.byteLength);
       case "page_print":
         printedWith = { pictures: document.querySelectorAll(".pdf-print-root img.pdf-print-page").length, open: !!document.querySelector(".pdf-print-dialog") };
+        if (printFails) throw new Error("The printer is not available");
         return null;
       default: return null;
     }
@@ -141,6 +143,28 @@ describe("Print in the PDF tab", () => {
     expect(toasts).toEqual(["Save this PDF first. Print uses the saved file, and this one has unsaved changes."]);
     expect(document.querySelector(".pdf-print-dialog")).toBeNull();
     expect(drawn).toEqual([]);
+  });
+
+  it("says that printing does not support an encrypted PDF, not that it is too large", async () => {
+    const key = pdfKey(ref);
+    await act(async () => { usePdfStore.setState((s) => ({ sessions: { ...s.sessions, [key]: { ...s.sessions[key], encrypted: true } } })); });
+    await openMenu();
+    await act(async () => { menuItem("Print…")!.click(); });
+    expect(toasts).toEqual(["Printing does not support password-protected PDFs yet."]);
+    expect(document.querySelector(".pdf-print-dialog")).toBeNull();
+  });
+
+  it("reports an error from the native print dialog with a toast, since the choice dialog is gone by then", async () => {
+    printFails = true;
+    try {
+      await openMenu();
+      await act(async () => { menuItem("Print…")!.click(); });
+      await act(async () => { [...document.querySelectorAll<HTMLButtonElement>(".actions button")].find((b) => b.textContent === "Print…")!.click(); });
+      await until(() => toasts.length > 0);
+      expect(toasts).toEqual(["The printer is not available"]);
+      expect(document.querySelector(".pdf-print-dialog")).toBeNull();
+      await until(() => !document.querySelector(".pdf-print-root"));
+    } finally { printFails = false; }
   });
 
   it("starts from the palette's request, and clears it", async () => {

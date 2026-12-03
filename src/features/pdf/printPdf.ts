@@ -80,7 +80,14 @@ let busy = false;
 /** Whether a PDF print (drawing or dialog) is in progress. */
 export const printing = () => busy;
 
-const canvasBlob = (c: HTMLCanvasElement) => new Promise<Blob>((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error("A page could not be drawn for printing"))), "image/jpeg", 0.92));
+/** The page as a `data:` URL: the app's CSP allows `data:` in `img-src` and not `blob:`, so a blob URL would be blocked in an installed build. */
+const canvasData = (c: HTMLCanvasElement) => new Promise<string>((resolve, reject) => c.toBlob((b) => {
+  if (!b) { reject(new Error("A page could not be drawn for printing")); return; }
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result));
+  reader.onerror = () => reject(new Error("A page could not be drawn for printing"));
+  reader.readAsDataURL(b);
+}, "image/jpeg", 0.92));
 const pause = () => new Promise<void>((r) => setTimeout(r, 0));
 
 /** Draw `pages` (from 1) of the file `bytes` and open the print dialog; resolves when the user is back in the app, and the drawn pages are
@@ -89,7 +96,6 @@ export async function printPdfBytes(bytes: Uint8Array, pages: number[], hooks: P
   if (busy || usePrintJob.getState().job) throw new Error("Another print or export is still running");
   if (!pages.length) throw new Error("There are no pages to print");
   busy = true;
-  const urls: string[] = [];
   let root: HTMLElement | null = null;
   let task: Awaited<ReturnType<typeof openPdfJsDocument>> | null = null;
   const aborted = () => { if (hooks.signal?.aborted) throw new DOMException("Printing was cancelled", "AbortError"); };
@@ -116,10 +122,15 @@ export async function printPdfBytes(bytes: Uint8Array, pages: number[], hooks: P
       const render = page.render({ canvas, viewport: vp, annotationMode: ANNOTATION_MODE_ENABLE, intent: "print", background: "#ffffff" });
       const stop = () => render.cancel();
       hooks.signal?.addEventListener("abort", stop, { once: true });
-      try { await render.promise; } finally { hooks.signal?.removeEventListener("abort", stop); }
+      try {
+        await render.promise;
+      } catch (e) {
+        // A Cancel cancels the render task, and pdf.js reports that as an exception of its own.
+        aborted();
+        throw e;
+      } finally { hooks.signal?.removeEventListener("abort", stop); }
       aborted();
-      const url = URL.createObjectURL(await canvasBlob(canvas));
-      urls.push(url);
+      const url = await canvasData(canvas);
       // The canvas is the big allocation; only the compressed picture is kept.
       canvas.width = 0;
       canvas.height = 0;
@@ -135,25 +146,33 @@ export async function printPdfBytes(bytes: Uint8Array, pages: number[], hooks: P
     const rules = pageRules(sizes);
     const style = document.createElement("style");
     style.textContent = rules.css;
-    images.forEach((img, i) => {
-      img.dataset.page = rules.names[i];
-      img.style.setProperty("page", rules.names[i]);
-      img.style.width = `${sizes[i].w}pt`;
-      img.style.height = `${sizes[i].h}pt`;
+    // Each page is a block of its own: a named page (`page`) only applies to block-level boxes, and the block ends the sheet.
+    const sheets = images.map((img, i) => {
+      const sheet = document.createElement("div");
+      sheet.className = "pdf-print-sheet";
+      sheet.dataset.page = rules.names[i];
+      sheet.style.setProperty("page", rules.names[i]);
+      sheet.style.width = `${sizes[i].w}pt`;
+      sheet.style.height = `${sizes[i].h}pt`;
+      sheet.append(img);
+      return sheet;
     });
-    box.append(style, ...images);
+    box.append(style, ...sheets);
     document.body.append(box);
-    await Promise.all(images.map((img) => (img.decode ? img.decode() : Promise.resolve()).catch(() => {})));
+    // A page that cannot be decoded (blocked by the CSP, or broken) stops the job: a preview with a blank page is never opened.
+    await Promise.all(images.map(async (img, i) => {
+      try { await img.decode?.(); } catch { throw new Error(`Page ${pages[i]} could not be loaded for printing`); }
+    }));
     aborted();
     hooks.onReady?.();
     // Let the choice dialog leave the page before the print dialog opens.
-    await pause();
+    // (A frame, with a timer as well: a window that is not painting never runs animation frames.)
+    await new Promise<void>((r) => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 100); });
     aborted();
     await printPage();
     await untilBackInPage();
   } finally {
     root?.remove();
-    for (const u of urls) URL.revokeObjectURL(u);
     if (task) void task.destroy();
     busy = false;
   }

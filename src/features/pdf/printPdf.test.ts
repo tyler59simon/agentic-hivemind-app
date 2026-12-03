@@ -6,7 +6,10 @@ const renders: { intent?: string; annotationMode?: number; background?: string; 
 const opened: { destroyed: boolean }[] = [];
 const sizes: Record<number, [number, number]> = { 1: [612, 792], 2: [792, 612], 3: [612, 792] };
 let docsGate: Promise<void> = Promise.resolve();
-const seen: { whenPrinted: { pages: number; names: string[]; hasStyle: boolean; inBody: boolean } | null } = { whenPrinted: null };
+const seen: { whenPrinted: { pages: number; names: string[]; sources: string[]; hasStyle: boolean; inBody: boolean } | null } = { whenPrinted: null };
+let renderFails: (() => Promise<never>) | null = null;
+let decodeFails = false;
+let printFails = false;
 
 vi.mock("../../lib/pdfjs", () => ({
   openPdfJsDocument: vi.fn(async () => {
@@ -19,7 +22,7 @@ vi.mock("../../lib/pdfjs", () => ({
         const [w, h] = sizes[n] ?? [612, 792];
         return {
           getViewport: ({ scale }: { scale: number }) => ({ width: w * scale, height: h * scale, scale }),
-          render: (p: (typeof renders)[number]) => { renders.push(p); return { promise: Promise.resolve(), cancel: vi.fn() }; },
+          render: (p: (typeof renders)[number]) => { renders.push(p); return { promise: renderFails ? renderFails() : Promise.resolve(), cancel: vi.fn() }; },
           cleanup: () => {},
         };
       },
@@ -32,11 +35,13 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "page_print") {
       const root = document.querySelector(".pdf-print-root");
       seen.whenPrinted = {
-        pages: root?.querySelectorAll("img.pdf-print-page").length ?? 0,
-        names: [...(root?.querySelectorAll<HTMLImageElement>("img.pdf-print-page") ?? [])].map((i) => i.dataset.page ?? ""),
+        pages: root?.querySelectorAll(".pdf-print-sheet > img.pdf-print-page").length ?? 0,
+        names: [...(root?.querySelectorAll<HTMLElement>(".pdf-print-sheet") ?? [])].map((s) => s.dataset.page ?? ""),
+        sources: [...(root?.querySelectorAll<HTMLImageElement>("img") ?? [])].map((i) => i.getAttribute("src") ?? ""),
         hasStyle: !!root?.querySelector("style"),
         inBody: root?.parentElement === document.body,
       };
+      if (printFails) throw new Error("The printer is not available");
     }
     return null;
   }),
@@ -45,18 +50,17 @@ vi.mock("@tauri-apps/api/core", () => ({
 const { MAX_PRINT_PAGES, PRINT_DPI, MAX_SIDE_PX, pageRules, parsePageRange, printPdfBytes, printScale, printing, selectPages } = await import("./printPdf");
 const { usePrintJob } = await import("../notes/printPage");
 
-let revoked: string[] = [];
-let made = 0;
 beforeEach(() => {
   renders.length = 0;
   opened.length = 0;
-  revoked = [];
-  made = 0;
   seen.whenPrinted = null;
   docsGate = Promise.resolve();
   HTMLCanvasElement.prototype.toBlob = function (cb: BlobCallback) { cb(new Blob(["x"], { type: "image/jpeg" })); };
-  URL.createObjectURL = () => `blob:test-${++made}`;
-  URL.revokeObjectURL = (u: string) => { revoked.push(u); };
+  renderFails = null;
+  decodeFails = false;
+  printFails = false;
+  // jsdom has no image decoder: a picture "decodes" unless the test says it is broken.
+  HTMLImageElement.prototype.decode = () => (decodeFails ? Promise.reject(new Error("broken")) : Promise.resolve());
 });
 afterEach(() => { document.body.innerHTML = ""; usePrintJob.setState({ job: null }); });
 
@@ -116,7 +120,9 @@ describe("printPdfBytes", () => {
     await dialogOpen();
     await tick(20);
     // The dialog is open: the container is in the body with a picture per chosen page, each on a named page of its size.
-    expect(seen.whenPrinted).toEqual({ pages: 2, names: ["pdf-p0", "pdf-p0"], hasStyle: true, inBody: true });
+    expect(seen.whenPrinted).toMatchObject({ pages: 2, names: ["pdf-p0", "pdf-p0"], hasStyle: true, inBody: true });
+    // The pictures are data: URLs: the app's CSP allows those and not blob: URLs.
+    expect(seen.whenPrinted!.sources.every((s) => s.startsWith("data:image/jpeg;base64,"))).toBe(true);
     expect(renders.map((r) => [r.intent, r.annotationMode, r.background])).toEqual([["print", 1, "#ffffff"], ["print", 1, "#ffffff"]]);
     expect(progress).toEqual([1, 2]);
     expect(ready).toBe(1);
@@ -127,18 +133,41 @@ describe("printPdfBytes", () => {
     back();
     await done;
     expect(document.querySelector(".pdf-print-root")).toBeNull();
-    expect(revoked).toEqual(["blob:test-1", "blob:test-2"]);
     expect(opened[0].destroyed).toBe(true);
     expect(printing()).toBe(false);
   });
 
-  it("gives a landscape page its own page size", async () => {
+  it("gives a landscape page its own page size, on a block of its own that has that size (a named page applies to blocks)", async () => {
     const done = printPdfBytes(new Uint8Array([1]), [1, 2]);
     await dialogOpen();
     await tick(20);
     expect(seen.whenPrinted?.names).toEqual(["pdf-p0", "pdf-p1"]);
+    const sheets = [...document.querySelectorAll<HTMLElement>(".pdf-print-root > .pdf-print-sheet")];
+    expect(sheets.map((s) => [s.style.width, s.style.height])).toEqual([["612pt", "792pt"], ["792pt", "612pt"]]);
+    expect(sheets.every((s) => s.children.length === 1 && s.firstElementChild!.tagName === "IMG")).toBe(true);
+    const css = document.querySelector(".pdf-print-root style")!.textContent!;
+    expect(css).toContain("@page pdf-p0 { size: 612.0pt 792.0pt; margin: 0; }");
+    expect(css).toContain("@page pdf-p1 { size: 792.0pt 612.0pt; margin: 0; }");
     back();
     await done;
+  });
+
+  it("stops with an error, and opens no preview, when a page picture cannot be loaded", async () => {
+    decodeFails = true;
+    await expect(printPdfBytes(new Uint8Array([1]), [1, 2])).rejects.toThrow("Page 1 could not be loaded for printing");
+    expect(seen.whenPrinted).toBeNull();
+    expect(document.querySelector(".pdf-print-root")).toBeNull();
+    expect(printing()).toBe(false);
+  });
+
+  it("reports a render that was cancelled by Cancel as a cancel, not as a render error", async () => {
+    const abort = new AbortController();
+    renderFails = () => { abort.abort(); return Promise.reject(Object.assign(new Error("Rendering cancelled"), { name: "RenderingCancelledException" })); };
+    await expect(printPdfBytes(new Uint8Array([1]), [1], { signal: abort.signal })).rejects.toMatchObject({ name: "AbortError" });
+    // A render that fails with no cancel keeps its own error.
+    renderFails = () => Promise.reject(new Error("bad page"));
+    await expect(printPdfBytes(new Uint8Array([1]), [1])).rejects.toThrow("bad page");
+    expect(printing()).toBe(false);
   });
 
   it("is never given the night or sepia tint: the pictures are drawn by pdf.js onto white, with no class of the viewer's canvases", async () => {

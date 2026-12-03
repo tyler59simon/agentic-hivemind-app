@@ -173,6 +173,8 @@ const NOTE_PLACE: &str = "Revocation is read from what this computer already hol
 
 struct Raw {
     range: Vec<i64>,
+    /// Why the `/ByteRange` is not four whole non-negative numbers; the signature is then not checked.
+    bad: Option<String>,
     contents: Vec<u8>,
     sub_filter: Option<String>,
     name: Option<String>,
@@ -205,13 +207,22 @@ fn collect(doc: &Document) -> Vec<Raw> {
         };
         if let Ok(Object::Array(range)) = dict.get(b"ByteRange") {
             if range.len() >= 4 {
-                let ints: Vec<i64> = range.iter().map(|o| o.as_i64().or_else(|_| o.as_float().map(|f| f as i64)).unwrap_or(-1)).collect();
+                // Exactly four whole, non-negative numbers: another layout (a fraction, a fifth number, text) is not read loosely.
+                let whole: Vec<Option<i64>> = range.iter().map(|o| if let Object::Integer(n) = o { Some(*n).filter(|n| *n >= 0) } else { None }).collect();
+                let bad = if range.len() != 4 {
+                    Some(format!("the signed range has {} numbers, not 4", range.len()))
+                } else if whole.iter().any(|n| n.is_none()) {
+                    Some("the signed range is not four whole, non-negative numbers".to_string())
+                } else {
+                    None
+                };
+                let ints: Vec<i64> = whole.iter().map(|n| n.unwrap_or(0)).collect();
                 let contents = match dict.get(b"Contents") {
                     Ok(Object::String(b, _)) => b.clone(),
                     _ => Vec::new(),
                 };
                 let sub_filter = dict.get(b"SubFilter").ok().and_then(|o| o.as_name().ok()).map(|n| String::from_utf8_lossy(n).into_owned());
-                out.push(Raw { range: ints, contents, sub_filter, name: text(dict, b"Name"), reason: text(dict, b"Reason"), location: text(dict, b"Location"), claimed_time: text(dict, b"M").and_then(|m| der::pdf_date(&m)) });
+                out.push(Raw { range: ints, bad, contents, sub_filter, name: text(dict, b"Name"), reason: text(dict, b"Reason"), location: text(dict, b"Location"), claimed_time: text(dict, b"M").and_then(|m| der::pdf_date(&m)) });
             }
         }
         dict.iter().for_each(|(_, o)| visit(o, out, depth + 1));
@@ -256,8 +267,8 @@ pub fn verify_pdf(bytes: &[u8], verifier: &dyn CmsVerifier) -> Report {
     };
     let mut raws = collect(&doc);
     // Oldest first: the signature whose signed range ends first.
-    raws.sort_by_key(|r| r.range.get(2).zip(r.range.get(3)).map_or(i64::MAX, |(c, d)| c.saturating_add(*d)));
-    let signatures: Vec<Signature> = raws.iter().enumerate().map(|(i, r)| one(bytes, r, i + 1, sec.certified, verifier)).collect();
+    raws.sort_by_key(|r| if r.bad.is_some() { i64::MAX } else { r.range[2].saturating_add(r.range[3]) });
+    let signatures: Vec<Signature> = raws.iter().enumerate().map(|(i, r)| one(bytes, r, i + 1, verifier)).collect();
     let note = signatures.is_empty().then(|| "The file looks signed, but no readable signature was found, so none was checked.".to_string());
     Report { signatures, note, ..base }
 }
@@ -281,7 +292,7 @@ fn unreadable(index: usize, why: &str) -> Signature {
     }
 }
 
-fn one(bytes: &[u8], raw: &Raw, index: usize, certified: Option<u8>, verifier: &dyn CmsVerifier) -> Signature {
+fn one(bytes: &[u8], raw: &Raw, index: usize, verifier: &dyn CmsVerifier) -> Signature {
     let mut sig = Signature {
         index,
         verdict: Verdict::Unknown,
@@ -292,7 +303,7 @@ fn one(bytes: &[u8], raw: &Raw, index: usize, certified: Option<u8>, verifier: &
         time_from: raw.claimed_time.as_ref().map(|_| "claimed"),
         reason: raw.reason.clone(),
         location: raw.location.clone(),
-        certified,
+        certified: None,
         integrity: check(CheckState::Unchecked, "not checked"),
         trust: check(CheckState::Unchecked, "not checked"),
         coverage: None,
@@ -314,11 +325,11 @@ fn one(bytes: &[u8], raw: &Raw, index: usize, certified: Option<u8>, verifier: &
     };
 
     // 1. The signed range must describe the file: from the start, in order, inside the file.
+    if let Some(why) = &raw.bad {
+        return unknown(sig, why);
+    }
     let len = bytes.len() as i64;
     let [a, b, c, d] = [raw.range[0], raw.range[1], raw.range[2], raw.range[3]];
-    if [a, b, c, d].iter().any(|n| *n < 0) {
-        return unknown(sig, "the signed range is not written as numbers");
-    }
     if a != 0 || b == 0 || c < b || d < 0 {
         return invalid(sig, "the signed range does not start at the beginning of the file and leave out only the signature value");
     }
@@ -337,10 +348,20 @@ fn one(bytes: &[u8], raw: &Raw, index: usize, certified: Option<u8>, verifier: &
     let tail = &bytes[end..];
     let appended = tail.iter().rposition(|x| !is_white(*x)).map_or(0, |p| p + 1) as u64;
     let mut coverage = Coverage { whole: appended == 0, appended_bytes: appended, changes: Vec::new(), allowed: None };
+    // The DocMDP permission is read from the revision this signature covers, never from a later one.
+    let permission = changes::permission(&bytes[..end]);
+    let certified = match permission {
+        changes::Permission::Level(p) => Some(p),
+        _ => None,
+    };
+    sig.certified = certified;
+    if permission == changes::Permission::Unknown {
+        sig.notes.push("A DocMDP permission is written in the file but the catalog does not name it, so what the document allows could not be told.".into());
+    }
     if appended > 0 {
         if let Some(kinds) = changes::between(bytes, end) {
             coverage.changes = kinds.iter().map(|k| k.label().to_string()).collect();
-            coverage.allowed = Some(kinds.iter().all(|k| changes::allowed(certified, *k)));
+            coverage.allowed = (permission != changes::Permission::Unknown).then(|| kinds.iter().all(|k| changes::allowed(certified, *k)));
         }
     } else {
         coverage.allowed = Some(true);
@@ -351,10 +372,6 @@ fn one(bytes: &[u8], raw: &Raw, index: usize, certified: Option<u8>, verifier: &
     let Some(cms) = der::trim_cms(&raw.contents).filter(|m| m.len() >= 8) else {
         return unknown(sig, "the signature value is empty or is not a CMS (PKCS #7) message");
     };
-    if let Some(time) = der::signing_time(cms) {
-        sig.time = Some(time);
-        sig.time_from = Some("signature");
-    }
     let supported = matches!(raw.sub_filter.as_deref(), Some("adbe.pkcs7.detached" | "ETSI.CAdES.detached"));
     if !supported {
         let kind = raw.sub_filter.as_deref().unwrap_or("none");
@@ -364,6 +381,14 @@ fn one(bytes: &[u8], raw: &Raw, index: usize, certified: Option<u8>, verifier: &
     if let Some(name) = &found.signer {
         sig.signer = Some(name.clone());
         sig.signer_from = Some("certificate");
+    }
+    // The signing time of the signer's signed attributes counts as signed only when the signature itself checked out; otherwise the
+    // time shown stays the one the file claims.
+    if found.integrity == Integrity::Intact {
+        if let Some(time) = der::signing_time(cms) {
+            sig.time = Some(time);
+            sig.time_from = Some("signature");
+        }
     }
     sig.notes.push(NOTE_TIME.into());
     sig.integrity = match &found.integrity {

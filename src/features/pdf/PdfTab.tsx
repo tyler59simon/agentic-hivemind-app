@@ -58,6 +58,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
     const s = usePdfStore.getState().sessions[key];
     if (!s || s.status === "loading" || s.status === "error") return;
     if (s.status === "dirty" || s.status === "stale") { toast("Save this PDF first. Print uses the saved file, and this one has unsaved changes.", "warn"); return; }
+    if (s.encrypted) { toast("Printing does not support password-protected PDFs yet.", "warn"); return; }
     if (!s.baseBytes || s.basePages < 1) { toast("This PDF is too large to print from here.", "warn"); return; }
     if (printing()) { toast("A print is already being prepared.", "warn"); return; }
     setShowPrint(true);

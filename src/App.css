@@ -2365,8 +2365,10 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
   .print-root .base-embed th, .print-root .base-embed td { white-space: normal; overflow-wrap: anywhere; }
   .print-root .mermaid-diagram svg, .print-root .math-display { max-width: 100%; }
   /* Print from the PDF tab (PDF-3 Stage E): one picture per page, each on its own sheet at the size of the PDF page (named @page rules). */
-  .pdf-print-root .pdf-print-page { display: block; margin: 0; padding: 0; break-after: page; filter: none; }
-  .pdf-print-root .pdf-print-page:last-of-type { break-after: auto; }
+  /* Each page is a block (`.pdf-print-sheet`) that carries the named page, because `page` applies to block-level boxes only; the sheet ends the page. */
+  .pdf-print-root .pdf-print-sheet { display: block; margin: 0; padding: 0; overflow: hidden; break-after: page; break-inside: avoid; }
+  .pdf-print-root .pdf-print-sheet:last-of-type { break-after: auto; }
+  .pdf-print-root .pdf-print-page { display: block; width: 100%; height: 100%; margin: 0; padding: 0; filter: none; }
 }
 .pdf-print-dialog { display: grid; gap: .5rem; }
 .pdf-print-dialog fieldset { display: grid; gap: .35rem; border: 1px solid var(--border); border-radius: .4rem; }
