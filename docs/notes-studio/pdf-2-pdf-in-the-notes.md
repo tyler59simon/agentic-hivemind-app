@@ -292,6 +292,7 @@ Not done in Stage F
 - Re-keying cannot work when the user edited the quote text (the marked text is compared with it) or when the box moved more than 10%; the item is then tagged removed and the annotation added, as designed.
 - The re-key rule does not use `/NM`.
 - A conflict choice (keep the note's version or the file's) for a note in the stale state is not offered; the refresh is refused with the page's message.
+- Found in the review of 7175114 and 236335c and left for later (see "Changes after the review of Stages E and F"): R3, R4, R5, R6, R8 and M2.
 
 Tests
 
@@ -299,3 +300,22 @@ Tests
 - `extractActions.refresh.test.ts`: a closed note (saved, user lines kept), removed, current, unsaved markup noted, damaged, no region, nothing to extract, missing note, a note changed on disk, a PDF outside a notebook; an open clean note; an open note with unsaved edits (kept, nothing saved, said so); damaged with unsaved edits; the Extract offer and its action; the command in the note (reads the PDF, uses the open tab's text, no extract, damaged, PDF missing).
 - `PdfViewer.extract.test.tsx` (sidebar button, refresh and missing note), `Palette.extract.test.tsx` (the command listed and run; not listed for a PDF or a note outside a notebook).
 - What needs the running app: a refresh of a note open in a tab with live typing, the history entry the refresh leaves, the index and Bases seeing the changed note, a real PDF saved by the Save button (which may renumber objects) followed by a refresh to see items re-keyed, the toast action's 10 second window, and the palette command with a PDF in a subfolder.
+
+## Changes after the review of Stages E and F (7175114, 236335c)
+
+These replace the matching statements in the two sections above.
+
+- R1: the "Refresh it" action of the Extract toast no longer reads the viewer's pdf.js document, which is destroyed when opening the note unmounts the viewer. It loads the PDF again with a document of its own (`withOpenPdf` in `extractActions.ts`), the same path the note-side command uses, and destroys it afterwards.
+- R2: `readExtractItems` throws when a page, its annotations or its text cannot be read ("Page 2 could not be read (...), so nothing was changed"). Before, the empty result tagged live annotations as removed and a failed text read replaced a good quote. Extract writes no note and a refresh leaves the note as it is; the toast gives the reason.
+- R7: the note-side refresh asks `pdf_meta` first and reads a file over the memory limit by ranges (`openRangeDocument` in `src/features/pdf/pdfOpen.ts`, now also what the viewer uses), not with `pdf_bytes`, which refuses large files.
+- R9: when a refresh changes nothing but items were left alone, the toast says "Nothing could be updated: N left alone because their markers or quote line were edited" and not that the note is up to date.
+- M1: in Live the marker comments are drawn small and muted (`cm-hivemind-marker`) and, while the cursor is not on their line, as a chip: "PDF extract: x.pdf", "p. 3" and "end of PDF extract" (`MarkerChip` in `src/features/editor/rich/inline.ts`, `markerLabel` in `extract.ts`). On the cursor's line the raw comment shows. Markers in a fenced code block are left as written. Reading already hides them.
+
+Left for later:
+
+- R3: two annotations on one page whose object ids were swapped by a rewrite keep their keys, so each item then quotes the other's text; no re-key is tried because both keys still exist.
+- R4: a fence of four backticks (or more) that holds a shorter fence line is not told from a closed fence, so markers after it may be ignored.
+- R5: a literal `%22`, `%3C` or `%3E` in a PDF path is read back as `"`, `<` or `>` in the `file` attribute.
+- R6: a highlight whose marked text starts with a Dataview inline field (`key:: value`) is read by Dataview as a field of the note.
+- R8: the page update in an item comment matches `page=` inside another attribute name such as `old-page`.
+- M2: text typed directly under a quote line with no blank line becomes part of the quote in Reading (Markdown lazy continuation). Workaround: leave the blank line the extract writes under each quote and type below it.

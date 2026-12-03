@@ -179,6 +179,17 @@ function findRegions(lines: readonly string[]): Found {
   return { regions, fenced, damaged: null };
 }
 
+/** The short text Live shows in place of a marker line ("PDF extract: x.pdf", "p. 3", "end of PDF extract"), or null when `line` is not
+ *  one of the three marker comments. */
+export function markerLabel(line: string): string | null {
+  const t = bare(line);
+  const start = START_RE.exec(t);
+  if (start) return `PDF extract: ${attrText(attrsOf(start[1]).get("file") ?? "").split("/").pop() || "PDF"}`;
+  const item = ITEM_RE.exec(t);
+  if (item) { const page = attrsOf(item[1]).get("page"); return page ? `p. ${page}` : "PDF item"; }
+  return END_RE.test(t) ? "end of PDF extract" : null;
+}
+
 /** The PDFs the extract regions of a note name (the `file` of each), in order, or what is wrong with the markers. */
 export function extractFilesOf(text: string): { files: string[]; damaged: string | null } {
   const found = findRegions(text.split("\n"));

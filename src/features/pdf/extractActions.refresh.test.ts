@@ -8,6 +8,9 @@ const files = new Map<string, string>();
 const drafts = new Map<string, unknown>();
 const saves: { path: string; text: string }[] = [];
 let pdfMissing = false;
+let pdfTooLarge = false;
+const calls: string[] = [];
+const opened: Record<string, unknown>[] = [];
 let saveStale = false;
 let docAnnots: unknown[] = [];
 const sha = (text: string) => `sha-${text.length}-${text.slice(0, 20)}`;
@@ -29,7 +32,9 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "draft_put": drafts.set(a.key as string, a.value); return null;
       case "draft_get": return drafts.get(a.key as string) ?? null;
       case "draft_delete": drafts.delete(a.key as string); return null;
-      case "pdf_bytes": if (pdfMissing) throw new Error(`${path} does not exist`); return new Uint8Array([37, 80, 68, 70]);
+      case "pdf_meta": return { sha256: "p", size: pdfTooLarge ? 100 * 1024 * 1024 : 4, mtimeMs: 1, readOnly: null, tooLarge: pdfTooLarge, signed: false, certified: null };
+      case "pdf_range": calls.push("pdf_range"); return new Uint8Array([37, 80, 68, 70]);
+      case "pdf_bytes": calls.push("pdf_bytes"); if (pdfMissing) throw new Error(`${path} does not exist`); return new Uint8Array([37, 80, 68, 70]);
       case "notebook_tree": return { entries: [...files.keys(), "papers/x.pdf"].map((p) => ({ path: p, kind: "other", size: 1, mtimeMs: 1 })), truncated: false };
     }
     throw new Error(`unexpected ${cmd}`);
@@ -37,7 +42,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("../notes/actions", () => ({ openPage: vi.fn() }));
 vi.mock("../../lib/pdfjs", () => ({
-  openPdfJsDocument: vi.fn(async () => ({
+  loadPdfjs: async () => ({ PDFDataRangeTransport: class { requestDataRange = () => {}; onDataRange() {} abort() {} } }),
+  openPdfJsDocument: vi.fn(async (src: Record<string, unknown>) => (opened.push(src), {
     promise: Promise.resolve({ numPages: 1, getPage: async () => ({ getAnnotations: async () => docAnnots }) }),
     destroy: async () => {},
   })),
@@ -59,7 +65,8 @@ const noteText = (items: ExtractItem[], mine = "") =>
 
 beforeEach(() => {
   files.clear(); drafts.clear(); saves.length = 0;
-  pdfMissing = false; saveStale = false; docAnnots = [];
+  pdfMissing = false; pdfTooLarge = false; saveStale = false; docAnnots = [];
+  calls.length = 0; opened.length = 0;
   useToasts.setState({ items: [] });
   useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
   docs.useDocuments.setState({ docs: {}, refs: {} });
@@ -208,7 +215,11 @@ describe("the command in the PDF when the note exists", () => {
     const real = invoke.getMockImplementation()! as (cmd: string, a: Record<string, unknown>) => Promise<unknown>;
     invoke.mockImplementation(async (cmd: string, a: Record<string, unknown>) => { if (cmd === "file_create") throw new Error("papers/x highlights.md already exists"); return real(cmd, a); });
     try {
-      await extractToNote({ file: PDF, doc: fakeDoc(), linkFiles: ["papers/x.pdf"], pending: 0 });
+      // R1: opening the note unmounts the viewer, which destroys its document, so the toast's action must not read that one.
+      let destroyed = false;
+      const viewerDoc = { numPages: 1, getPage: async () => { if (destroyed) throw new Error("Worker was destroyed"); return { getAnnotations: async () => docAnnots }; } };
+      await extractToNote({ file: PDF, doc: viewerDoc, linkFiles: ["papers/x.pdf"], pending: 0 });
+      destroyed = true;
       const t = useToasts.getState().items[0];
       expect(t.text).toBe("x highlights.md already exists, so it was opened.");
       expect(t.action?.label).toBe("Refresh it");
@@ -216,9 +227,57 @@ describe("the command in the PDF when the note exists", () => {
       t.action!.run();
       for (let i = 0; i < 100 && !saves.length; i++) await new Promise((r) => setTimeout(r, 5));
       expect(saves[0].text).toContain("(comment: first, changed)");
+      expect(opened).toHaveLength(1);
     } finally {
       invoke.mockImplementation(real);
     }
+  });
+});
+
+describe("a PDF that cannot be read completely (R2)", () => {
+  it("leaves the note unchanged and says why, instead of tagging live annotations as removed", async () => {
+    const before = noteText([item()]);
+    files.set(NOTE.path, before);
+    const broken = { numPages: 1, getPage: async () => ({ getAnnotations: async () => { throw new Error("stream error"); } }) };
+    await refreshNote({ file: PDF, doc: broken, linkFiles: ["papers/x.pdf"], pending: 0 });
+    expect(saves).toEqual([]);
+    expect(files.get(NOTE.path)).toBe(before);
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toContain("x highlights.md was not refreshed: Page 1 could not be read (stream error), so nothing was changed");
+    expect(useToasts.getState().items[0].kind).toBe("error");
+  });
+});
+
+describe("a PDF too large to hold in memory (R7)", () => {
+  it("is read by ranges from the note, not with pdf_bytes", async () => {
+    pdfTooLarge = true;
+    files.set(NOTE.path, noteText([item()]));
+    docAnnots = [annot("12R", "first, changed")];
+    await refreshFromNote(NOTE);
+    expect(calls).toContain("pdf_range");
+    expect(calls).not.toContain("pdf_bytes");
+    expect(opened[0]).toHaveProperty("range");
+    expect(saves).toHaveLength(1);
+  });
+
+  it("is read from bytes when it is small", async () => {
+    files.set(NOTE.path, noteText([item()]));
+    docAnnots = [annot("12R", "first, changed")];
+    await refreshFromNote(NOTE);
+    expect(calls).toEqual(["pdf_bytes"]);
+    expect(opened[0]).toHaveProperty("data");
+  });
+});
+
+describe("items left alone (R9)", () => {
+  it("says so when nothing was written because every change was skipped, not that the note is up to date", async () => {
+    const text = noteText([item()]).replace(/> first.*\n/, "my own line instead\n").replace(/> \(comment: first\).*\n/, "my own line instead\n");
+    files.set(NOTE.path, text);
+    docAnnots = [annot("12R", "first, changed")];
+    await refreshNote({ file: PDF, doc: fakeDoc(), linkFiles: ["papers/x.pdf"], pending: 0 });
+    expect(saves).toEqual([]);
+    expect(toasts()[0]).toContain("1 left alone because their markers or quote line were edited");
+    expect(toasts()[0]).not.toContain("up to date");
   });
 });
 

@@ -4,12 +4,25 @@
 // are left alone.
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState, Range } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { markerLabel } from "../../pdf/extract";
 import { replacedBlocks } from "./blocks";
 import { richContext, richRefresh } from "./context";
 import { linkClick, modKey } from "../../../lib/platform";
 import { footnoteDefs, footnoteRefs, isPicture, parseEmbed } from "./parse";
 import { FootnoteWidget, MathWidget, PictureWidget } from "./widgets";
+
+/** A marker comment of a PDF extract, drawn as a small label. */
+class MarkerChip extends WidgetType {
+  constructor(readonly label: string) { super(); }
+  eq(o: MarkerChip) { return o.label === this.label; }
+  toDOM() {
+    const chip = document.createElement("span");
+    chip.className = "cm-hivemind-chip";
+    chip.textContent = this.label;
+    return chip;
+  }
+}
 
 const CODE = new Set(["FencedCode", "CodeBlock", "InlineCode", "CodeText", "CodeMark", "InlineMath", "BlockMath", "Comment"]);
 const hide = Decoration.replace({});
@@ -125,6 +138,21 @@ function build(view: EditorView): DecorationSet {
         const a = from + m.index! + m[0].indexOf("^"), b = a + m[1].length;
         if (inCode(a) || replaced(a, b)) continue;
         out.push(Decoration.mark({ class: "cm-block-id" }).range(a, b));
+      }
+    }
+    // The managed marker comments of a PDF extract (PDF-2): small and muted, and a chip while the cursor is elsewhere.
+    if (text.includes("hivemind:")) {
+      for (let pos = from; pos <= to;) {
+        const line = state.doc.lineAt(pos);
+        const label = line.text.startsWith("<!--") ? markerLabel(line.text) : null;
+        // The comment line is itself a "Comment" node, which `inCode` counts as code: only a fenced or indented code block hides it.
+        let fenced = false;
+        for (let n: { name: string; parent: unknown } | null = label ? tree.resolve(line.from, 1) : null; n; n = n.parent as typeof n) if (n.name === "FencedCode" || n.name === "CodeBlock") fenced = true;
+        if (label && !fenced && !replaced(line.from, line.to)) {
+          out.push(Decoration.line({ class: "cm-hivemind-marker" }).range(line.from));
+          if (!touches(line.from, line.to) && line.to > line.from) out.push(Decoration.replace({ widget: new MarkerChip(label) }).range(line.from, line.to));
+        }
+        pos = line.to + 1;
       }
     }
     if (text.includes("[^")) {

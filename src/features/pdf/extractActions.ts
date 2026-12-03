@@ -9,7 +9,7 @@ import type { FileRef } from "../../documents/keys";
 import { isMissing, keyOf, useDocuments } from "../../documents/store";
 import { classify } from "../../lib/errors";
 import { openPdfJsDocument } from "../../lib/pdfjs";
-import { pdfBytes } from "../../lib/pdf";
+import { pdfBytes, pdfMeta } from "../../lib/pdf";
 import { treeQuery } from "../../lib/notebooks";
 import { isLoose } from "../../lib/opens";
 import { queryClient } from "../../lib/queryClient";
@@ -19,6 +19,31 @@ import { changePage, refreshLists } from "../notes/pageWrite";
 import { describeRefresh, extractFilesOf, extractNotePath, extractNoteTitle, newNoteText, refreshExtract } from "./extract";
 import { readExtractItems, type ExtractDoc } from "./extractRead";
 import { linkableName, pdfLinkName } from "./pdfAnchor";
+import { openRangeDocument } from "./pdfOpen";
+
+/** Open the PDF `file` with a document of its own, run `use` on it and destroy it. A refresh that starts after the viewer closed (the
+ *  Extract toast opens the note) or from a note cannot use the viewer's document. A file too large to hold is read by ranges, as the
+ *  viewer reads it. */
+async function withOpenPdf<T>(file: FileRef, use: (doc: ExtractDoc) => Promise<T>): Promise<T> {
+  const meta = await pdfMeta(file.notebook, file.path);
+  const task = meta.tooLarge && meta.size > 0
+    ? await openRangeDocument(file.notebook, file.path, meta.size)
+    : await openPdfJsDocument({ data: (await pdfBytes(file.notebook, file.path)).slice(), enableXfa: false });
+  try {
+    return await use(await task.promise);
+  } finally {
+    await task.destroy().catch(() => undefined);
+  }
+}
+
+/** Refresh `note` from a document the PDF is read into anew. */
+async function refreshFromFile(note: FileRef | undefined, file: FileRef, linkFiles: readonly string[] | undefined, pending: number): Promise<void> {
+  try {
+    await withOpenPdf(file, (doc) => refreshNote({ file, doc, linkFiles, pending, note }));
+  } catch (e) {
+    toast(`${file.path} could not be read, so ${shortName(note?.path ?? extractNotePath(file.path))} was not refreshed from it: ${classify(e).message}`, "error");
+  }
+}
 
 export interface ExtractRequest {
   file: FileRef;
@@ -58,7 +83,7 @@ export async function extractToNote({ file, doc, linkFiles, pending }: ExtractRe
     } catch (e) {
       if (!/exists/i.test(String(e))) throw e;
       openPage(note);
-      toast(`${shortName(path)} already exists, so it was opened.${pendingNote(pending)}`, "info", { label: "Refresh it", run: () => void refreshNote({ note, file, doc, linkFiles, pending }) });
+      toast(`${shortName(path)} already exists, so it was opened.${pendingNote(pending)}`, "info", { label: "Refresh it", run: () => void refreshFromFile(note, file, linkFiles, pending) });
       return;
     }
     queryClient.invalidateQueries({ queryKey: ["notebook-tree", file.notebook] });
@@ -73,7 +98,7 @@ export async function extractToNote({ file, doc, linkFiles, pending }: ExtractRe
 
 /** Raised inside the page change to stop it with nothing to write. */
 class Stop extends Error {
-  constructor(message: string, readonly kind: "same" | "damaged" | "empty") { super(message); }
+  constructor(message: string, readonly kind: "same" | "skipped" | "damaged" | "empty") { super(message); }
 }
 
 export interface RefreshRequest extends ExtractRequest {
@@ -97,7 +122,7 @@ export async function refreshNote({ file, doc, linkFiles, pending, note }: Refre
         if (!items.length && !extractFilesOf(text).files.includes(file.path)) throw new Stop(`This PDF has no saved highlights, underlines, strikeouts or notes, and ${label} has no extract of it, so nothing was added.`, "empty");
         const out = refreshExtract(text, file.path, link.name, items);
         if (out.kind === "damaged") throw new Stop(out.reason, "damaged");
-        if (!out.changed) throw new Stop("", "same");
+        if (!out.changed) throw new Stop(out.counts.skipped ? `Nothing could be updated: ${describeRefresh({ added: 0, updated: 0, rekeyed: 0, removed: 0, skipped: out.counts.skipped })}.` : "", out.counts.skipped ? "skipped" : "same");
         counts = describeRefresh(out.counts);
         return out.text;
       },
@@ -132,16 +157,5 @@ export async function refreshFromNote(note: FileRef): Promise<void> {
   try {
     names = (await queryClient.fetchQuery({ ...treeQuery(note.notebook), staleTime: 30000 })).entries.filter((e) => e.kind !== "dir").map((e) => e.path);
   } catch { /* the whole path names the PDF while the tree cannot be read */ }
-  for (const path of files) {
-    const file = { notebook: note.notebook, path };
-    let task: Awaited<ReturnType<typeof openPdfJsDocument>> | null = null;
-    try {
-      task = await openPdfJsDocument({ data: await pdfBytes(note.notebook, path), enableXfa: false });
-      await refreshNote({ file, doc: await task.promise, linkFiles: names, pending: 0, note });
-    } catch (e) {
-      toast(`${path} could not be read, so ${label} was not refreshed from it: ${classify(e).message}`, "error");
-    } finally {
-      await task?.destroy().catch(() => undefined);
-    }
-  }
+  for (const path of files) await refreshFromFile(note, { notebook: note.notebook, path }, names, 0);
 }

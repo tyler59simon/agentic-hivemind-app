@@ -53,9 +53,12 @@ describe("reading the annotations of a saved file", () => {
     expect(items).toEqual([]);
   });
 
-  it("goes on past a page that cannot be read", async () => {
-    const doc: ExtractDoc = { numPages: 2, getPage: async (n) => { if (n === 1) throw new Error("bad page"); return { getAnnotations: async () => [annot({ id: "1R", subtype: "Text" })] }; } };
-    expect((await readExtractItems(doc)).map((i) => i.page)).toEqual([2]);
+  it("fails, naming the page, when a page, its annotations or its text cannot be read (R2)", async () => {
+    const page = (o: Record<string, unknown>) => ({ getAnnotations: async () => [annot({ id: "1R", subtype: "Highlight", quadPoints: [100, 720, 300, 720, 100, 700, 300, 700] })], ...o });
+    const bad = (make: (n: number) => Promise<unknown>): ExtractDoc => ({ numPages: 2, getPage: make as ExtractDoc["getPage"] });
+    await expect(readExtractItems(bad(async (n) => { if (n === 2) throw new Error("bad page"); return page({}); }))).rejects.toThrow(/Page 2 could not be read \(bad page\)/);
+    await expect(readExtractItems(bad(async () => page({ getAnnotations: async () => { throw new Error("no annots"); } })))).rejects.toThrow(/Page 1 could not be read \(no annots\)/);
+    await expect(readExtractItems(bad(async () => page({ getTextContent: async () => { throw new Error("no text"); } })))).rejects.toThrow(/\(no text\)/);
   });
 
   it("reads a real file: the note and the text box of the fixture, and not its drawing", async () => {

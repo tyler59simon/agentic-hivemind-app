@@ -16,7 +16,8 @@ import { scrollBehavior } from "../../lib/motion";
 import { useLayout } from "../../shell/layout";
 import { fileName, folderOf } from "../../lib/notebooks";
 import { isLoose } from "../../lib/opens";
-import { createPdfBytes, pdfRange, pickPdfForMerge } from "../../lib/pdf";
+import { createPdfBytes, pickPdfForMerge } from "../../lib/pdf";
+import { openRangeDocument } from "./pdfOpen";
 import { loadPdfjs, openPdfJsDocument } from "../../lib/pdfjs";
 import { Confirm } from "../../ui/Modal";
 import { toast } from "../../ui/toast";
@@ -55,7 +56,6 @@ type MarkupSource = (range: Range) => { quads: number[]; text: string };
 type AnchorSource = (range: Range) => PdfSelection | null;
 
 const COLORS = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fecaca", "#dc2626", "#1a73e8", "#111827"];
-const RANGE_CHUNK = 256 * 1024;
 /** Sliding window around `activePage`: canvases further than this are released to prevent unbounded RAM growth. */
 const RENDER_WINDOW = 6;
 /** 100% is real size, as in Acrobat: a point is 1/72 inch and CSS draws 96 pixels to the inch, so pdf.js scale = zoom x 96/72. */
@@ -1398,21 +1398,7 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
           ...(pwd ? { password: pwd } : {}),
         });
       } else if (session.tooLarge && session.stamp && session.stamp.size > 0) {
-        const pdfjs = await loadPdfjs();
-        const totalSize = session.stamp.size;
-        const firstChunk = await pdfRange(file.notebook, file.path, 0, Math.min(RANGE_CHUNK, totalSize));
-        const transport = new pdfjs.PDFDataRangeTransport(totalSize, firstChunk);
-        transport.requestDataRange = (begin: number, end: number) => {
-          void pdfRange(file.notebook, file.path, begin, Math.max(0, end - begin))
-            .then((chunk) => transport.onDataRange(begin, chunk))
-            .catch(() => { transport.abort(); });
-        };
-        task = await openPdfJsDocument({
-          range: transport,
-          rangeChunkSize: RANGE_CHUNK,
-          enableXfa: false,
-          ...(pwd ? { password: pwd } : {}),
-        });
+        task = await openRangeDocument(file.notebook, file.path, session.stamp.size, pwd);
       } else {
         return;
       }
