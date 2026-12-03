@@ -7,6 +7,7 @@ import { domains, type Visibility } from "../../lib/lm";
 import { dailyPatch, type StoredDaily } from "./daily";
 import { PERIOD_NAME, periodicPatch, type Period, type StoredPeriod, type StoredPeriodic } from "./periodic";
 import { periodicQuery } from "./periodicPages";
+import { PropertyTypeFields } from "./PropertyTypeFields";
 import { dailyQuery } from "./dailyPages";
 import { templatingPatch, type StoredTemplating } from "./templates";
 import { metaQuery, removeNotebook, renameNotebook, setNotebookMeta, vaultQuery, type Notebook, type NotebookMeta, type VaultInfo } from "../../lib/notebooks";
@@ -305,6 +306,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
         <DailyFields value={dailyForm ?? storedDaily} onChange={setDailyForm} />
         <PeriodicFields value={periodicForm ?? storedPeriodic} onChange={setPeriodicForm} notebook={notebook.id} />
         <TemplatingFields value={templatingForm ?? storedTemplating} onChange={setTemplatingForm} notebook={notebook.id} />
+        <PropertyTypeFields notebook={notebook.id} />
         <p className="muted small">These are kept in <code>.hivemind/notebook.json</code> inside the notebook, so they travel with the folder.</p>
         {vault.data?.vault && <VaultFields info={vault.data} />}
         <IndexFields notebook={notebook} />

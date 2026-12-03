@@ -23,6 +23,28 @@ const books = data(
   page("Daily/2026-12-01.md", {}),
 );
 
+describe("property types (Stage G)", () => {
+  const typed = (types: Record<string, string>, ...pages: DqlPage[]): DqlData => ({ pages, truncated: false, types: { "nb-1": types as never } });
+  const ids = data(page("A.md", { props: { code: "001", rating: "10", done: "TRUE" } }), page("B.md", { props: { code: "1", rating: "9", done: "false" } }));
+
+  it("reads a text property as text, so 001 is not 1 and 10 is not a number", () => {
+    expect(paths(run("LIST FROM \"\" WHERE code = 1", ids))).toEqual(["A.md", "B.md"]);
+    const text = typed({ code: "text", rating: "text" }, ...ids.pages);
+    expect(paths(run("LIST FROM \"\" WHERE code = 1", text))).toEqual([]);
+    expect(paths(run("LIST FROM \"\" WHERE code = \"1\"", text))).toEqual(["B.md"]);
+    expect(paths(run("LIST FROM \"\" WHERE code = \"001\"", text))).toEqual(["A.md"]);
+    // As numbers 10 is more than 9; as text it sorts first.
+    expect(paths(run("LIST FROM \"\" SORT rating", typed({ rating: "number" }, ...ids.pages)))).toEqual(["B.md", "A.md"]);
+    expect(paths(run("LIST FROM \"\" SORT rating", text))).toEqual(["A.md", "B.md"]);
+  });
+
+  it("reads a checkbox property as a boolean whatever its case, and a date type as a date", () => {
+    expect(paths(run("LIST FROM \"\" WHERE done = true", typed({ done: "checkbox" }, ...ids.pages)))).toEqual(["A.md"]);
+    const days = typed({ when: "datetime" }, page("A.md", { props: { when: "2026-12-01T10:00" } }), page("B.md", { props: { when: "2026-11-30" } }));
+    expect(paths(run("LIST FROM \"\" WHERE when > date(2026-11-30) SORT when", days))).toEqual(["A.md"]);
+  });
+});
+
 describe("parsing a query", () => {
   it("reads the kind and every clause, in any case", () => {
     const q = query('list author\nFROM "Books" and #scifi\nwhere year > 1900\nSORT year DESC, file.name\nLIMIT 5');

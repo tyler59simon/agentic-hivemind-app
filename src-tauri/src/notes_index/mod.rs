@@ -1634,6 +1634,40 @@ aliases: [Only one]
     }
 
     #[test]
+    fn property_types_order_a_query_and_the_key_list_counts_pages() {   // OBS-2 Stage G
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        write(&nb.path, "A.md", "---
+rating: 10
+code: 9
+done: true
+---
+");
+        write(&nb.path, "B.md", "---
+rating: 9
+code: 10
+tags: [x, y]
+---
+");
+        write(&nb.path, "C.md", "---
+rating: 2
+---
+");
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        assert_eq!(asked(&index, r#"{"sort":[{"prop":"rating","dir":"asc"}]}"#), ["nb-1:C.md", "nb-1:B.md", "nb-1:A.md"]);
+        // Typed as text, the same values sort as text: "10" before "2" before "9".
+        assert_eq!(asked(&index, r#"{"types":{"rating":"text"},"sort":[{"prop":"rating","dir":"asc"}]}"#), ["nb-1:A.md", "nb-1:C.md", "nb-1:B.md"]);
+        assert_eq!(asked(&index, r#"{"types":{"code":"text"},"where":[{"prop":"code","op":"lt","value":"9"}]}"#), ["nb-1:B.md"]);
+        let keys = index.read(|c| structured::property_keys(c, Some("nb-1"))).unwrap();
+        let got: Vec<_> = keys.iter().map(|k| (k.key.as_str(), k.pages)).collect();
+        assert_eq!(got, [("rating", 3), ("code", 2), ("done", 1), ("tags", 1)]);
+        assert!(index.read(|c| structured::property_keys(c, Some("other"))).unwrap().is_empty());
+        finish(index, &dir);
+    }
+
+    #[test]
     fn tasks_and_properties_are_indexed_with_the_page_and_follow_its_edits() {
         let dir = scratch();
         let nb = root(&dir, "nb-1");

@@ -200,6 +200,9 @@ pub struct Query {
     pub r#where: Vec<Cond>,
     pub sort: Vec<SortKey>,
     pub limit: Option<usize>,
+    /// Property types of the notebooks the query reads (OBS-2 Stage G): key as written to `text`, `multitext`, `number`,
+    /// `checkbox`, `date`, `datetime`, `tags` or `aliases`. A key with a type compares by it; any other compares as before.
+    pub types: HashMap<String, String>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -258,6 +261,69 @@ fn want_text(value: &Value) -> String {
 /// `_matches` of Living Memory: whether the values of a key meet `op` against `want`. A missing key holds `exists` never,
 /// `missing` always, and `ne` too (nothing equals it).
 pub fn matches(values: &[String], op: &str, want: &str) -> bool {
+    matches_typed(values, op, want, None)
+}
+
+/// Days since 1970-01-01 of a civil date (proleptic Gregorian).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// The seconds since 1970 of `YYYY-MM-DD`, with an optional `THH:MM[:SS]` (a space may replace the `T`; a zone or fraction is
+/// ignored), or None when the text is not a real date.
+fn date_value(text: &str) -> Option<f64> {
+    let t = text.trim();
+    let year = t.get(0..4)?.parse::<i64>().ok()?;
+    let month = t.get(5..7)?.parse::<i64>().ok()?;
+    let day = t.get(8..10)?.parse::<i64>().ok()?;
+    if t.as_bytes()[4] != b'-' || t.as_bytes()[7] != b'-' || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let longest = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][(month - 1) as usize];
+    if !(1..=longest).contains(&day) {
+        return None;
+    }
+    let mut secs = days_from_civil(year, month, day) * 86_400;
+    let rest = t.get(10..)?;
+    if !rest.is_empty() {
+        let time = rest.strip_prefix('T').or_else(|| rest.strip_prefix(' '))?;
+        let hours = time.get(0..2)?.parse::<i64>().ok()?;
+        let minutes = time.get(3..5)?.parse::<i64>().ok()?;
+        if time.as_bytes()[2] != b':' || hours > 23 || minutes > 59 {
+            return None;
+        }
+        let seconds = match time.get(5..) {
+            Some(more) if more.starts_with(':') => more.get(1..3)?.parse::<i64>().ok().filter(|s| *s <= 59)?,
+            _ => 0,
+        };
+        secs += hours * 3600 + minutes * 60 + seconds;
+    }
+    Some(secs as f64)
+}
+
+/// The number a value stands for under a property type: `text` kinds never (they compare as text, so `001` is not `1`), a
+/// checkbox as 0 or 1, a date as seconds, anything else (a `number` or no type) as a number when it is one.
+fn typed_number(ty: Option<&str>, text: &str) -> Option<f64> {
+    match ty {
+        Some("text" | "multitext" | "tags" | "aliases") => None,
+        Some("checkbox") => match text.trim().to_lowercase().as_str() {
+            "true" => Some(1.0),
+            "false" => Some(0.0),
+            _ => None,
+        },
+        Some("date" | "datetime") => date_value(text),
+        _ => number(text),
+    }
+}
+
+/// `matches` with the type of the property (OBS-2 Stage G): two values that are both numbers (dates, checkbox values) under it
+/// compare by value, anything else by lower-case text.
+pub fn matches_typed(values: &[String], op: &str, want: &str, ty: Option<&str>) -> bool {
     match op {
         "exists" => return !values.is_empty(),
         "missing" => return values.is_empty(),
@@ -265,7 +331,7 @@ pub fn matches(values: &[String], op: &str, want: &str) -> bool {
         _ => {}
     }
     for v in values {
-        let ord = match (number(v), number(want)) {
+        let ord = match (typed_number(ty, v), typed_number(ty, want)) {
             (Some(a), Some(b)) => a.partial_cmp(&b),
             _ => Some(v.to_lowercase().cmp(&want.to_lowercase())),
         };
@@ -307,15 +373,15 @@ pub fn check(q: &Query) -> Result<(), String> {
 }
 
 /// The ordering key of a value: numbers first by value, then text by lower case.
-fn sort_key(value: &str) -> (u8, f64, String) {
-    match number(value) {
+fn sort_key(value: &str, ty: Option<&str>) -> (u8, f64, String) {
+    match typed_number(ty, value) {
         Some(n) => (0, n, String::new()),
         None => (1, 0.0, value.to_lowercase()),
     }
 }
 
-fn compare(a: &str, b: &str) -> Ordering {
-    let (x, y) = (sort_key(a), sort_key(b));
+fn compare(a: &str, b: &str, ty: Option<&str>) -> Ordering {
+    let (x, y) = (sort_key(a, ty), sort_key(b, ty));
     x.0.cmp(&y.0).then(x.1.partial_cmp(&y.1).unwrap_or(Ordering::Equal)).then(x.2.cmp(&y.2))
 }
 
@@ -358,6 +424,14 @@ fn source_filter(from: &Source, pages: bool) -> (String, Vec<Sql>) {
         }
     }
     (filter, args)
+}
+
+/// The type the query's map gives a property. The pseudo keys `title`, `path` and `notebook` are the page's own, never typed.
+fn type_of<'a>(q: &'a Query, prop: &str) -> Option<&'a str> {
+    if matches!(prop, "title" | "path" | "notebook") {
+        return None;
+    }
+    q.types.get(prop).map(String::as_str)
 }
 
 /// The pages of the folder notebooks that meet the query (checked with `check`), sorted by its keys, at most its limit.
@@ -423,7 +497,7 @@ pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
         seen.insert("title".into(), vec![row.title.clone()]);
         seen.insert("path".into(), vec![row.path.clone()]);
         seen.insert("notebook".into(), vec![row.notebook.clone()]);
-        let holds = q.r#where.iter().all(|c| matches(seen.get(&c.prop).map(Vec::as_slice).unwrap_or(&[]), &c.op, &want_text(&c.value)));
+        let holds = q.r#where.iter().all(|c| matches_typed(seen.get(&c.prop).map(Vec::as_slice).unwrap_or(&[]), &c.op, &want_text(&c.value), type_of(q, &c.prop)));
         if !holds {
             continue;
         }
@@ -437,13 +511,29 @@ pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
         let desc = s.dir == "desc";
         let (mut present, absent): (Vec<Candidate>, Vec<Candidate>) = out.into_iter().partition(|c| c.seen.get(&s.prop).is_some_and(|v| !v.is_empty()));
         present.sort_by(|a, b| {
-            let ord = compare(&a.seen[&s.prop][0], &b.seen[&s.prop][0]);
+            let ord = compare(&a.seen[&s.prop][0], &b.seen[&s.prop][0], type_of(q, &s.prop));
             if desc { ord.reverse() } else { ord }
         });
         present.extend(absent);
         out = present;
     }
     Ok(out.into_iter().take(q.limit.unwrap_or(500).clamp(1, MAX_ROWS)).map(|c| c.row).collect())
+}
+
+/// A front matter key of a notebook and the number of its pages that have it.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct PropertyKey {
+    pub key: String,
+    pub pages: u64,
+}
+
+/// The front matter keys of one notebook (or of all) with the pages that have each, most used first (OBS-2 Stage G).
+pub fn property_keys(conn: &Connection, notebook: Option<&str>) -> rusqlite::Result<Vec<PropertyKey>> {
+    let mut stmt = conn.prepare(
+        "SELECT r.key, COUNT(DISTINCT r.page) AS n FROM props r JOIN pages p ON p.id = r.page WHERE ?1 IS NULL OR p.notebook = ?1 GROUP BY r.key ORDER BY n DESC, r.key LIMIT 2000",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![notebook], |r| Ok(PropertyKey { key: r.get(0)?, pages: r.get::<_, i64>(1)? as u64 }))?;
+    rows.collect()
 }
 
 // ---- Dataview-style queries (OBS-2) ----------------------------------------------------------------------------------
@@ -630,6 +720,30 @@ mod tests {
         assert!(!matches(&values(&[]), "eq", "x") && !matches(&values(&[]), "lt", "x") && !matches(&values(&[]), "contains", "x"));
         assert!(!matches(&values(&["x"]), "ne", "x"));
         assert!(matches(&values(&["x", "y"]), "ne", "x"), "some value differs");
+    }
+
+    #[test]
+    fn a_property_type_decides_how_values_compare() {
+        let t = |v: &[&str], op: &str, want: &str, ty: &str| matches_typed(&values(v), op, want, Some(ty));
+        // Text: "001" is not "1", and 10 sorts before 9.
+        assert!(!t(&["001"], "eq", "1", "text"));
+        assert!(matches_typed(&values(&["001"]), "eq", "1", None));
+        assert!(t(&["10"], "lt", "9", "text"));
+        assert!(t(&["10"], "gt", "9", "number"));
+        // Checkbox: false is below true, case ignored.
+        assert!(t(&["False"], "lt", "true", "checkbox"));
+        assert!(t(&["true"], "eq", "true", "checkbox"));
+        // Dates, with and without a time.
+        assert!(t(&["2026-12-01"], "lt", "2026-12-01T09:30", "datetime"));
+        assert!(t(&["2026-12-01T10:00"], "gt", "2026-12-01T09:30", "datetime"));
+        assert!(t(&["2027-01-01"], "gt", "2026-12-31", "date"));
+        // A value that is not a date compares as text.
+        assert!(t(&["soon"], "eq", "Soon", "date"));
+        assert_eq!(date_value("2026-02-30"), None);
+        assert_eq!(date_value("2026-12-01"), Some(1_796_083_200.0));
+        assert_eq!(compare("10", "9", Some("text")), Ordering::Less);
+        assert_eq!(compare("10", "9", Some("number")), Ordering::Greater);
+        assert_eq!(compare("2026-12-01", "2026-11-30T23:59", Some("datetime")), Ordering::Greater);
     }
 
     #[test]

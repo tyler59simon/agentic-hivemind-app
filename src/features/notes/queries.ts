@@ -4,6 +4,7 @@
 // the index (`index_query`, rules in `notes_index/structured.rs`). A query saved before CON-18 (2026-11-24) may still name a
 // retired Living Memory notebook (`lm:<domain>:<notebook>`); that name finds nothing.
 import { invoke } from "@tauri-apps/api/core";
+import { compareTyped, typeOf, typesFor, type PropType, type TypeMap } from "./propertyTypes";
 
 export type Op = "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "contains" | "exists" | "missing";
 export const OPS: { id: Op; label: string; valued: boolean }[] = [
@@ -147,24 +148,21 @@ interface RustRow { notebook: string; path: string; title: string; sha256: strin
 const isLmId = (id: string) => id.startsWith("lm:");
 
 /** The part of a query the index evaluates. */
-export const forIndex = (spec: QuerySpec) => ({
-  from: { notebooks: spec.from.notebooks.filter((n) => !isLmId(n)), folder: spec.from.folder, tag: spec.from.tag },
-  where: spec.where, sort: spec.sort, limit: spec.limit,
-});
+export function forIndex(spec: QuerySpec, types: TypeMap = {}) {
+  // Only the types of the properties the query reads: they decide how those compare (Stage G). None leaves the field out.
+  const used = Object.fromEntries([...spec.where, ...spec.sort].flatMap((k) => (typeOf(types, k.prop) ? [[k.prop, types[k.prop]]] : [])));
+  return {
+    from: { notebooks: spec.from.notebooks.filter((n) => !isLmId(n)), folder: spec.from.folder, tag: spec.from.tag },
+    where: spec.where, sort: spec.sort, limit: spec.limit, ...(Object.keys(used).length ? { types: used } : {}),
+  };
+}
 
 const folderRow = (r: RustRow): QueryRow => ({ notebook: r.notebook, path: r.path, title: r.title, hash: r.sha256, props: r.props, mtimeMs: r.mtimeMs, inline: r.inline });
 
-const NUMBER = /^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/;
-const number = (v: string) => (NUMBER.test(v) ? Number(v) : null);
-
-/** The order the index and Living Memory sort by: numbers by value, then text by lower case. */
-export function compareValues(a: string, b: string): number {
-  const [x, y] = [number(a), number(b)];
-  if (x !== null && y !== null) return x - y;
-  if (x !== null) return -1;
-  if (y !== null) return 1;
-  const [p, q] = [a.toLowerCase(), b.toLowerCase()];
-  return p < q ? -1 : p > q ? 1 : 0;
+/** The order the index and Living Memory sort by: numbers by value, then text by lower case. With a property type, that type
+ *  decides what a number is (a date, a checkbox value, or nothing for text; `compareTyped`). */
+export function compareValues(a: string, b: string, type?: PropType): number {
+  return compareTyped(a, b, type);
 }
 
 /** The first value of a property of a row, or undefined when it has none. The pseudo keys are the page's own. */
@@ -177,27 +175,34 @@ export function valueOf(row: QueryRow, key: string): string | undefined {
 }
 
 /** `rows` sorted by the keys (the last key first, each pass stable, as Living Memory does), a row without the key last. */
-export function sortRows(rows: QueryRow[], sort: SortKey[]): QueryRow[] {
+export function sortRows(rows: QueryRow[], sort: SortKey[], types?: TypeMap): QueryRow[] {
   let out = rows;
   for (const s of [...sort].reverse()) {
     const present = out.filter((r) => valueOf(r, s.prop) !== undefined);
     const absent = out.filter((r) => valueOf(r, s.prop) === undefined);
-    present.sort((a, b) => (s.dir === "desc" ? -1 : 1) * compareValues(valueOf(a, s.prop)!, valueOf(b, s.prop)!));
+    present.sort((a, b) => (s.dir === "desc" ? -1 : 1) * compareValues(valueOf(a, s.prop)!, valueOf(b, s.prop)!, typeOf(types, s.prop)));
     out = [...present, ...absent];
   }
   return out;
 }
 
-export interface QueryResult { rows: QueryRow[]; /** One line for each source that could not answer. */ problems: string[] }
+export interface QueryResult {
+  rows: QueryRow[];
+  /** One line for each source that could not answer. */ problems: string[];
+  /** The property types the query ran with (Stage G); a caller that filters or sorts the rows again uses them. */
+  types?: TypeMap;
+}
 
 /** Run a query over the notebooks it names (every one when it names none). A query that names only retired Living Memory
  *  notebooks has nothing to read. A failure is said in `problems`. */
-export async function runQuery(spec: QuerySpec): Promise<QueryResult> {
+export async function runQuery(spec: QuerySpec, given?: TypeMap): Promise<QueryResult> {
   const named = spec.from.notebooks;
   if (named.length && named.every(isLmId)) return { rows: [], problems: [] };
   const problems: string[] = [];
-  const rows = await invoke<RustRow[]>("index_query", { query: forIndex(spec) }).then((r) => (r ?? []).map(folderRow), (e) => { problems.push(String(e)); return [] as QueryRow[]; });
-  return { rows: sortRows(rows, spec.sort).slice(0, spec.limit), problems };
+  // Types matter only to a condition or a sort; a query with neither does not read the notebooks' settings.
+  const types = given ?? (spec.where.length || spec.sort.length ? await typesFor(named.filter((n) => !isLmId(n))) : {});
+  const rows = await invoke<RustRow[]>("index_query", { query: forIndex(spec, types) }).then((r) => (r ?? []).map(folderRow), (e) => { problems.push(String(e)); return [] as QueryRow[]; });
+  return { rows: sortRows(rows, spec.sort, types).slice(0, spec.limit), problems, types };
 }
 
 /** The columns a table shows: its own, or the title and the properties the query asks about. */

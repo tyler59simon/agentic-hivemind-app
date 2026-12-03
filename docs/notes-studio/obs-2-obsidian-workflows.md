@@ -2,7 +2,7 @@
 
 Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md), [obs-1-obsidian-daily-use.md](obs-1-obsidian-daily-use.md), [phase-4a-index-search.md](phase-4a-index-search.md), [phase-7b-tasks-queries.md](phase-7b-tasks-queries.md) and [docos-1h-obsidian-parity.md](docos-1h-obsidian-parity.md) first. On 2026-12-02 the user set the priority to Obsidian parity, with Markdown as the only page format. OBS-1 closed the first-day gaps (previews, aliases, search, tags). OBS-2 closes the gaps of an Obsidian user who runs a vault on plugins: Dataview, Tasks, Periodic Notes, Calendar, core Templates, Properties and Bases.
 
-Status: Stages A to F are built (see the "Stage X: what was built" sections). Stages G to I are not started.
+Status: Stages A to G are built (see the "Stage X: what was built" sections). Stages H and I are not started.
 
 ## Scope
 
@@ -74,7 +74,7 @@ The rule is the one MD-1 and OBS-1 set: prefer the Obsidian or community plugin 
 7. **Recurrence** (Stage C): ticking a task with `🔁 every N days|weeks|months|years`, `every weekday`, `every month on the 15th`, `when done` suffix, adds the next occurrence on the line above the ticked one, as the Tasks plugin does, with its dates moved by the interval, and writes `✅ today` on the ticked line.
 8. **Periodic notes** (Stage E): the Periodic Notes plugin's settings (`.obsidian/plugins/periodic-notes/data.json`: `daily`, `weekly`, `monthly` each with `format`, `folder`, `template`, and `enabled`) are read as the fallback, in the order Hivemind sets, then the vault's, as for daily notes. The weekly format token set adds `gggg` and `ww` (Moment's locale week and week-year; ISO weeks when the week starts on Monday); the first day of the week is a setting, Sunday unless set.
 9. **Templates** (Stage F): the core Templates variables (`{{title}}`, `{{date}}`, `{{time}}`, with `{{date:FORMAT}}`) stay. Offsets use the Templater call `<% tp.date.now("YYYY-MM-DD", 7) %>`, `<% tp.date.tomorrow() %>`, `<% tp.date.yesterday() %>`, `<% tp.date.weekday("YYYY-MM-DD", 0) %>`, and prompts use `<% tp.system.prompt("Question") %>` and `<% tp.system.suggester([...], [...]) %>` (the suggester was added at build time), `<% tp.file.title %>` and `<% tp.file.cursor() %>`. These are read as a fixed list of calls, never run as JavaScript; any other `<% ... %>` is left as written. Folder templates map a folder to a template in the notebook's settings, as Templater's "folder templates" does.
-10. **Property types** (Stage G) are `.obsidian/types.json` (`{"types": {"name": "number"}}`) in an Obsidian vault, and the notebook sidecar for a folder that is not a vault. Names are matched as written. The kinds are `text`, `multitext` (list), `number`, `checkbox`, `date`, `datetime`.
+10. **Property types** (Stage G) are `.obsidian/types.json` (`{"types": {"name": "number"}}`) in an Obsidian vault, and the notebook sidecar for a folder that is not a vault. Names are matched as written. The kinds are `text`, `multitext` (list), `number`, `checkbox`, `date`, `datetime`. As built, Hivemind reads both and writes only the sidecar (see "Stage G: what was built").
 11. **Bases** (Stages H and I) keep the `.base` YAML. Formulas use the Bases expression language over the values the index holds, with typed comparisons (a number is a number, `"001"` is text, a date is a date). `summaries` use the built-in names (`Average`, `Sum`, `Min`, `Max`, `Count`, `Earliest`, `Latest`, `Checked`, `Unchecked`). The view type `list` is drawn. An embed is `![[name.base]]` or `![[name.base#View name]]`.
 
 ## Left out, and why
@@ -97,7 +97,7 @@ Each stage is one commit plus a review and its own "what was built" section belo
 - **D. `tasks` query blocks.** The Tasks plugin filter language over the task index, drawn in Live and Reading with ticking. Built.
 - **E. Periodic notes and the calendar.** Weekly and monthly settings, paths, commands and palette entries; the calendar gets week numbers, a month and week click, and marks for pages and open tasks of a day. Built.
 - **F. Templates.** Insert into the current page (command and palette), offsets, prompts and the fixed `tp.` calls, folder templates. Built.
-- **G. Property types.** The vault-wide type map, the All properties list, typed editing in the Properties panel, the type applied when a value is written.
+- **G. Property types.** The vault-wide type map, the All properties list, typed editing in the Properties panel, the type applied when a value is written. Built.
 - **H. Bases formulas and summaries.** The formula evaluator, typed comparisons, summaries, the `list` view.
 - **I. Embedding a base.** `![[x.base]]` in Live and Reading.
 
@@ -448,3 +448,50 @@ In a daily, weekly or monthly note the date calls start from the note's day (the
 ### Needs the running app
 
 The palette entry and `Ctrl+Alt+T` in Live and in source mode (picker, focus returning to the page, caret after the insert, one Ctrl+Z), the question dialogs over the picker and over "New page from template" (focus, Enter, Escape, a long suggester list, a multi-line prompt with Ctrl+Enter), Notebook settings "Templates" (rows, placeholders showing the vault's formats and folder templates, saving, removing a row), a real vault with the Templater plugin's `folder_templates` and core `templates.json` formats, Ctrl+N and the tree's New page in a folder with a template (cursor placement, page name in `{{title}}`), the toast for unsupported calls, and a page whose front matter is rendered by the properties panel while a template merges into it.
+
+## Stage G: what was built
+
+### The type map (`src/features/notes/propertyTypes.ts`)
+
+- **Types:** `text`, `multitext` (shown as "List"), `number`, `checkbox`, `date`, `datetime` ("Date and time"), and the fixed `tags` and `aliases`. `cssclasses` is fixed as `multitext`, as in Obsidian. Names are matched as written.
+- **Where it is kept and the precedence** (`resolveTypes`, `loadTypes`): the notebook's sidecar `propertyTypes` (`.hivemind/notebook.json`, `{ "name": "type" }`) wins over a vault's `.obsidian/types.json`, and a fixed name keeps its fixed type over both. A name with no entry keeps the old behaviour: the panel guesses from the value (`guessType`) and queries compare as before. An unknown type name or a damaged `types.json` adds nothing.
+- **Write rule:** Hivemind writes only the sidecar (`setPropertyType`, through `notebook_meta_set`, keeping the sidecar's other keys). It never writes `.obsidian/types.json`: the earlier rule that Hivemind does not write into `.obsidian` stands, so a type changed in Hivemind does not show in Obsidian and a type set in Obsidian is read the next time the map loads (the app does not watch `.obsidian`). The doc's earlier wording for a plain folder (sidecar) and a vault (`types.json`) became "read both, write the sidecar".
+- **Rust:** `obsidian_setting` accepts the name `types.json` (`OBSIDIAN_FILES` in `studio.rs`, read-only, 64 KB, no links). The index `VERSION` is unchanged (no schema change).
+- **Query maps:** `typesFor(notebooks)` merges the maps of the notebooks a query reads (every notebook when it names none); a name counts only when the notebooks that type it agree. It never throws.
+
+### The Properties panel (`PropertiesPanel.tsx`)
+
+- **Editors by type:** text (and a `[[link]]` with Open), number input, checkbox, date picker, date and time picker (`datetime-local`, written as `YYYY-MM-DDTHH:mm`), and chips for list, tags and aliases (Enter or a comma adds, the x removes, tags drop a leading `#`).
+- **Property type menu:** a select on each key sets its type for the whole notebook and saves at once, with a toast. `tags` and `aliases` are disabled. Adding a property with a name that has no type gives that name the chosen type for the notebook (as Obsidian does); a name that has one uses it and the form follows it.
+- **Mismatch:** a value that does not fit its key's type (a quoted `"2026"` under Number, a list under Text, `yes` under Checkbox, a non-list under List, a bad date) is shown as written in a plain text box with a warning icon and a note under the row. The page is not rewritten; typing a fitting value writes it. An empty value fits every type.
+
+### Typed values in queries
+
+- **JSON queries (`index_query`):** `Query` has `types` (key to type) for the keys the conditions and sorts read; `matches_typed`, `typed_number` and `date_value` in `notes_index/structured.rs` compare by it: text kinds as lower-case text (so `001` is not `1` and `10` sorts before `9`), `number` as a number, `checkbox` as false before true, `date` and `datetime` by moment. A value that does not parse under its type falls back to lower-case text, after the ones that do in a sort. The webview adds the types in `runQuery` (it loads them with `typesFor` when the query has a condition or a sort, and sorts again with `sortRows(rows, sort, types)`); the field is left out when no key is typed.
+- **Bases:** `runBase` loads the notebook's map and passes it to the index query and to the client side filter (`evalFilter`, `keeps`) and sort (`sortBase`). `file.*` properties and formulas are not typed.
+- **DQL:** `runDql` loads the map of each notebook in the answer and `pageScope(page, types)` reads front matter values through `typedValue`: a text kind stays text (so `2026` is not a number and `true` is not a boolean), a checkbox is a boolean whatever its case, a number accepts exponent notation. Inline fields are not typed. A link stays a link.
+
+### The properties list (`PropertyTypeFields.tsx`)
+
+- **Where:** Notebook settings, under "Templates". It lists each front matter key the index has for the notebook with its type (a select that saves at once) and the number of pages that have it, most used first, up to 2,000 keys. A key with no type reads "Not set".
+- **Index:** `structured::property_keys` and the command `index_property_keys(notebook)` (`SELECT key, COUNT(DISTINCT page) FROM props`). The index keeps at most 50 properties a page and flat keys only.
+
+### Tests
+
+- `propertyTypes.test.ts` (9): resolution (sidecar over vault, unknown types, fixed names, names as written), the guess, loading with a damaged vault file, writing the sidecar and refusing a fixed name, the merge across notebooks, the key list, typed numbers and ordering, and the mismatch messages.
+- `PropertiesPanel.test.tsx` (10, 4 new): editors by type from the sidecar, a vault file and the guess, mismatch notes with the page unchanged and then fixed, the type menu writing the sidecar and no page, fixed tags and aliases, and a new property's type for the notebook.
+- `PropertyTypeFields.test.tsx` (3): the key list with types and counts, a type saved at once, an empty list and an index error.
+- `queries.test.ts`, `bases.test.ts`, `dql.test.ts`: typed sorting and conditions (10 after 9 as a number, before as text, dates, checkboxes, text `001`).
+- Rust: `a_property_type_decides_how_values_compare`, `property_types_order_a_query_and_the_key_list_counts_pages` (a real index), and `types.json` in `the_obsidian_settings_read_reaches_only_the_named_files`.
+
+### Not done
+
+- Writing `.obsidian/types.json`, so a type set in Hivemind is not seen by Obsidian. Renaming a property across pages is not part of this stage (the doc did not include it). Removing a type (back to "guess") has no control; the type menu only sets one.
+- Typing of inline fields, `file.*` properties and Bases formulas. Grouping in a base sorts its groups untyped.
+- The Properties form of the new note dialog (`PropertiesForm.tsx`) does not know the map yet.
+- A query over several notebooks that type the same name differently compares that name untyped.
+- The type map is read each time a query runs (two reads a notebook), with no cache.
+
+### Needs the running app
+
+The look of the type select, chips and warning note in the dark theme and at a narrow width, the native date and `datetime-local` pickers, a real vault's `.obsidian/types.json` showing in the panel and in queries, Notebook settings with a notebook of many keys, and queries, bases and Dataview blocks refreshing after a type change (the `property-types` and index queries are invalidated).

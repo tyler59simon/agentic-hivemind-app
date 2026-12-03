@@ -308,9 +308,9 @@ pub async fn notebook_meta_set(state: State<'_, AppState>, id: String, patch: Va
 }
 
 /// The files of an Obsidian vault's `.obsidian` folder that Hivemind reads: the daily notes and templates settings (NS-7A)
-/// and `app.json` for the attachment and link settings (NS-9A). Hivemind reads nothing else there (`inside` and `visible`
+/// `app.json` for the attachment and link settings (NS-9A) and `types.json` for property types (OBS-2 Stage G). Hivemind reads nothing else there (`inside` and `visible`
 /// keep every other hidden part out of reach) and never writes there.
-const OBSIDIAN_FILES: &[&str] = &["daily-notes.json", "templates.json", "app.json", "periodic-notes.json", "calendar.json", "templater.json"];
+const OBSIDIAN_FILES: &[&str] = &["daily-notes.json", "templates.json", "app.json", "periodic-notes.json", "calendar.json", "templater.json", "types.json"];
 /// The path under `.obsidian` that a name stands for. `periodic-notes.json` is the Periodic Notes plugin's settings file and
 /// `calendar.json` the Calendar plugin's and `templater.json` the Templater plugin's, the only files read below `plugins` (OBS-2 Stages E and F); every other name is a file of `.obsidian` itself.
 fn obsidian_rel(name: &str) -> String {
@@ -328,7 +328,7 @@ const OBSIDIAN_MAX: u64 = 64 * 1024;
 /// write, which refuses a link or junction on any part of it.
 fn read_obsidian_setting(root: &Path, name: &str) -> Result<Option<Value>, String> {
     if !OBSIDIAN_FILES.contains(&name) {
-        return Err(format!("Hivemind reads only .obsidian/daily-notes.json, .obsidian/templates.json, .obsidian/app.json and the Periodic Notes settings, not \"{name}\""));
+        return Err(format!("Hivemind reads only .obsidian/daily-notes.json, .obsidian/templates.json, .obsidian/app.json, .obsidian/types.json and the Periodic Notes settings, not \"{name}\""));
     }
     let rel = obsidian_rel(name);
     let full = contain::resolve_inside(root, &rel, true)?;
@@ -1302,6 +1302,9 @@ mod tests {
         std::fs::create_dir_all(root.join(".obsidian/plugins/calendar")).unwrap();
         std::fs::write(root.join(".obsidian/plugins/calendar/data.json"), "{\"weekStart\":\"monday\"}").unwrap();
         assert_eq!(read_obsidian_setting(&root, "calendar.json").unwrap().unwrap()["weekStart"], "monday");
+        assert_eq!(read_obsidian_setting(&root, "types.json").unwrap(), None);
+        std::fs::write(root.join(".obsidian/types.json"), "{\"types\":{\"year\":\"number\"}}").unwrap();
+        assert_eq!(read_obsidian_setting(&root, "types.json").unwrap().unwrap()["types"]["year"], "number");
         assert_eq!(read_obsidian_setting(&root, "templater.json").unwrap(), None);
         std::fs::create_dir_all(root.join(".obsidian/plugins/templater-obsidian")).unwrap();
         std::fs::write(root.join(".obsidian/plugins/templater-obsidian/data.json"), "{\"folder_templates\":[{\"folder\":\"Projects\",\"template\":\"Templates/Project.md\"}]}").unwrap();

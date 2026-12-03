@@ -1830,6 +1830,12 @@ button.owner-chip { cursor: pointer; }
 .props-row dd { margin: 0; display: flex; align-items: center; gap: var(--sp-7); min-width: 0; }
 .props-row dd input:not([type="checkbox"]) { flex: 1 1 auto; min-width: 0; font-size: .9rem; padding: var(--sp-4) var(--sp-8); }
 .props-link { color: var(--accent); }
+.props-type { flex: 0 0 auto; font-size: .8rem; padding: var(--sp-2) var(--sp-4); color: var(--muted); max-width: 7.5rem; }
+.props-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4); flex: 1 1 auto; min-width: 0; }
+.props-chips .chip { display: inline-flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-7); border: 1px solid var(--border-soft); border-radius: 999px; font-size: .85rem; }
+.props-chips input { flex: 1 1 5rem; min-width: 4rem; }
+.props-warn-icon { color: var(--warn, #b7791f); flex: 0 0 auto; }
+.props-warn { grid-column: 2; margin: 0; color: var(--warn, #b7791f); }
 .props-source { font-size: .85rem; overflow-wrap: anywhere; white-space: pre-wrap; }
 .props-add { display: flex; flex-wrap: wrap; gap: var(--sp-7); margin-top: var(--sp-4); }
 .props-add input, .props-add select { font-size: .88rem; padding: var(--sp-4) var(--sp-8); }
@@ -2345,3 +2351,7 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
 .pdf-annot-swatches { display: flex; flex-wrap: wrap; gap: .25rem; }
 .pdf-annot-warn { color: #b91c1c; }
 .pdf-unsaved ul { max-height: 6rem; overflow-y: auto; }
+.property-keys { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.property-keys th, .property-keys td { text-align: left; padding: var(--sp-2) var(--sp-4); font-weight: normal; }
+.property-keys thead th { color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
+.property-keys-wrap { max-height: 14rem; overflow: auto; }

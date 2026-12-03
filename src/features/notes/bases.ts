@@ -5,6 +5,7 @@
 // than Obsidian's, and the view says that it can be wider.
 import { Document, isAlias, isMap, isScalar, isSeq, parseDocument, type Pair, type YAMLMap, type YAMLSeq } from "yaml";
 import { folderOf } from "../../lib/notebooks";
+import { typeOf, typedNumber, typesFor, type PropType, type TypeMap } from "./propertyTypes";
 import { MAX_LIMIT, MAX_SORT, MAX_WHERE, compareValues, newSpec, runQuery, type Cond, type Op, type QueryResult, type QueryRow, type QuerySpec } from "./queries";
 
 export const NEW_BASE_TEXT = "views:\n  - type: table\n    name: Table\n";
@@ -197,14 +198,11 @@ function readBase(raw: unknown): BaseRead {
 
 // ---- evaluating a filter over rows -----------------------------------------------------------------------------------
 
-const NUMBER = /^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/;
-const num = (v: string) => (NUMBER.test(v) ? Number(v) : null);
-
 /** The index's rule (`structured::matches`): numbers compare by value, other text by lower case; a property with several
  *  values holds when any value does; a missing one is "not equal" to anything. */
-function holds(values: string[], op: Cmp, want: string): boolean {
+function holds(values: string[], op: Cmp, want: string, type?: PropType): boolean {
   for (const v of values) {
-    const [a, b] = [num(v), num(want)];
+    const [a, b] = [typedNumber(type, v), typedNumber(type, want)];
     const ord = a !== null && b !== null ? Math.sign(a - b) : v.toLowerCase() < want.toLowerCase() ? -1 : v.toLowerCase() > want.toLowerCase() ? 1 : 0;
     const hit = op === "==" ? ord === 0 : op === "!=" ? ord !== 0 : op === "<" ? ord < 0 : op === "<=" ? ord <= 0 : op === ">" ? ord > 0 : ord >= 0;
     if (hit) return true;
@@ -249,12 +247,12 @@ type Tri = boolean | null;
 /** The index matches a folder with SQLite LIKE, which ignores the case of ASCII letters only. */
 const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
-function evalExpr(e: Expr, row: QueryRow): Tri {
+function evalExpr(e: Expr, row: QueryRow, types?: TypeMap): Tri {
   if (e.k === "folder") return !e.folder || asciiLower(row.path).startsWith(`${asciiLower(e.folder)}/`);
   // A tag test reaches this point only when it could not go to the index; it is not guessed.
   if (e.k === "tag") return null;
   const ref = propRef(e.prop);
-  if (ref.k === "note") return holds(present(row, ref.key), e.op, wantText(e.lit));
+  if (ref.k === "note") return holds(present(row, ref.key), e.op, wantText(e.lit), typeOf(types, ref.key));
   if (ref.k === "file" && ref.name === "mtime") {
     if (row.mtimeMs === undefined) return null;
     return holds([String(row.mtimeMs)], e.op, String(dayStart((e.lit as { v: string }).v)));
@@ -264,9 +262,9 @@ function evalExpr(e: Expr, row: QueryRow): Tri {
 }
 
 /** True, false, or null when an unsupported expression decides it. */
-export function evalFilter(n: FilterNode, row: QueryRow): Tri {
-  if (n.kind === "leaf") return n.expr ? evalExpr(n.expr, row) : null;
-  const rs = n.items.map((i) => evalFilter(i, row));
+export function evalFilter(n: FilterNode, row: QueryRow, types?: TypeMap): Tri {
+  if (n.kind === "leaf") return n.expr ? evalExpr(n.expr, row, types) : null;
+  const rs = n.items.map((i) => evalFilter(i, row, types));
   if (!rs.length) return true;
   if (n.kind === "and") return rs.includes(false) ? false : rs.includes(null) ? null : true;
   const any = rs.includes(true) ? true : rs.includes(null) ? null : false;
@@ -275,7 +273,7 @@ export function evalFilter(n: FilterNode, row: QueryRow): Tri {
 }
 
 /** A page stays in unless the filter is certainly false: an unsupported expression widens, never narrows. */
-export const keeps = (n: FilterNode | null, row: QueryRow) => n === null || evalFilter(n, row) !== false;
+export const keeps = (n: FilterNode | null, row: QueryRow, types?: TypeMap) => n === null || evalFilter(n, row, types) !== false;
 
 function unsupportedLeaves(n: FilterNode | null, out: string[] = []): string[] {
   if (!n) return out;
@@ -421,13 +419,16 @@ export function cellText(row: QueryRow, id: string): string {
   return r.k === "file" ? fileValue(row, r.name) ?? "" : "";
 }
 
-/** `rows` sorted by the keys, last key first and each pass stable, a row without the value last. */
-export function sortBase(rows: QueryRow[], sort: SortBy[]): QueryRow[] {
+/** The type of the frontmatter property a sort or filter names; a file property has none. */
+const sortType = (id: string, types?: TypeMap) => { const r = propRef(id); return r.k === "note" ? typeOf(types, r.key) : undefined; };
+
+/** `rows` sorted by the keys, last key first and each pass stable, a row without the value last. A property's type decides how its values compare. */
+export function sortBase(rows: QueryRow[], sort: SortBy[], types?: TypeMap): QueryRow[] {
   let out = rows;
   for (const s of [...sort].reverse()) {
     const have = out.filter((r) => sortValue(r, s.property) !== undefined);
     const none = out.filter((r) => sortValue(r, s.property) === undefined);
-    have.sort((a, b) => (s.dir === "desc" ? -1 : 1) * compareValues(sortValue(a, s.property)!, sortValue(b, s.property)!));
+    have.sort((a, b) => (s.dir === "desc" ? -1 : 1) * compareValues(sortValue(a, s.property)!, sortValue(b, s.property)!, sortType(s.property, types)));
     out = [...have, ...none];
   }
   return out;
@@ -442,9 +443,10 @@ export interface BaseResult extends QueryResult {
  *  the limit are applied here (the cap on rows is then the cap on what the filter sees). */
 export async function runBase(c: Compiled): Promise<BaseResult> {
   const clientWork = c.clientFilter !== null || (c.sort.length > 0 && c.spec.sort.length === 0);
-  if (!clientWork) return { ...(await runQuery(c.spec)), incomplete: false };
-  const got = await runQuery({ ...c.spec, sort: [], limit: MAX_LIMIT });
-  const rows = sortBase(got.rows.filter((r) => keeps(c.clientFilter, r)), c.sort).slice(0, c.limit);
+  const types = await typesFor(c.spec.from.notebooks);
+  if (!clientWork) return { ...(await runQuery(c.spec, types)), incomplete: false };
+  const got = await runQuery({ ...c.spec, sort: [], limit: MAX_LIMIT }, types);
+  const rows = sortBase(got.rows.filter((r) => keeps(c.clientFilter, r, types)), c.sort, types).slice(0, c.limit);
   return { rows, problems: got.problems, incomplete: got.rows.length >= MAX_LIMIT };
 }
 

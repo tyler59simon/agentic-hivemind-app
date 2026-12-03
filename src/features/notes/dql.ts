@@ -7,6 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { addDur, addDurs, bound, DAY, durIn, formatDate, formatDur, parseDur, scaleDur, totalMs, type Dur } from "./dqlDates";
 import { fieldName, lineFields } from "./inlineFields";
+import { loadTypes, typeOf, type PropType, type TypeMap } from "./propertyTypes";
 import { displayText, marksOf, statusType, type StatusType, type TaskMarks } from "./tasks";
 
 // ---- values ----------------------------------------------------------------------------------------------------------
@@ -48,6 +49,20 @@ export function parseValue(text: string): Val {
   const l = /^\[\[([^\]|]+)(?:\|([^\]]*))?\]\]$/.exec(t);
   if (l) return { t: "link", path: l[1].split("#")[0].trim(), display: l[2]?.trim() || null };
   return text.trim();
+}
+
+/** The value a front matter value's text stands for under the property's type (OBS-2 Stage G): a text kind stays text (so `2026`
+ *  and `001` are not numbers, and `true` is not a boolean), a checkbox is a boolean whatever its case, and a number or a date is
+ *  read as `parseValue` reads it. A link stays a link. No type reads as `parseValue` does. */
+export function typedValue(type: PropType | undefined, text: string): Val {
+  const v = parseValue(text);
+  if (!type || isLink(v)) return v;
+  switch (type) {
+    case "text": case "multitext": case "tags": case "aliases": return text.trim();
+    case "checkbox": { const t = text.trim().toLowerCase(); return t === "true" ? true : t === "false" ? false : v; }
+    case "number": return typeof v === "number" ? v : /^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/.test(text) ? Number(text) : v;
+    default: return v;
+  }
 }
 
 /** A value as plain text (what `string()` and `+` on text give): a date as `YYYY-MM-DD`, with the time when it has one. */
@@ -493,7 +508,11 @@ export interface DqlPage {
   /** `status` and the marks are what the index read from the line (Stage C); an older answer has none, and they are read from `text`. */
   tasks: ({ line: number; done: boolean; text: string; due: string | null; owner: string | null; priority: string | null; status?: string; statusType?: string } & Partial<TaskMarks>)[];
 }
-export interface DqlData { pages: DqlPage[]; truncated: boolean }
+export interface DqlData {
+  pages: DqlPage[]; truncated: boolean;
+  /** The property types of each notebook the pages are from, by notebook id (OBS-2 Stage G); none when no type map was read. */
+  types?: Record<string, TypeMap>;
+}
 
 export interface PageRef { notebook: string; path: string; title: string }
 export interface TaskOut {
@@ -551,9 +570,12 @@ const fileOf = (p: DqlPage): ObjVal => {
 
 /** The values of a page: its front matter, then the inline fields of lines that are not list items. A front matter key wins; an
  *  inline key given more than once is a list. Keys are read by their Dataview name. */
-export function pageScope(p: DqlPage): Scope {
+export function pageScope(p: DqlPage, types?: TypeMap): Scope {
   const map = new Map<string, Val>();
-  for (const [key, v] of Object.entries(p.props)) map.set(fieldName(key), Array.isArray(v) ? v.map(parseValue) : parseValue(v));
+  for (const [key, v] of Object.entries(p.props)) {
+    const type = typeOf(types, key);
+    map.set(fieldName(key), Array.isArray(v) ? v.map((x) => typedValue(type, x)) : typedValue(type, v));
+  }
   const inline = new Map<string, Val[]>();
   for (const f of p.fields) {
     if (f.item) continue;
@@ -974,12 +996,13 @@ function resolver(pages: DqlPage[]): Resolve {
 /** Run a query over the pages the index returned. Throws a `DqlError` for what only shows while running. */
 export function evaluate(q: DqlQuery, data: DqlData, now: Date = new Date()): DqlOutput {
   const pages = data.pages.filter((p) => !q.from || inSource(q.from, p));
+  const scopeOfPage = (p: DqlPage) => pageScope(p, data.types?.[p.notebook]);
   const resolve = resolver(data.pages);
   const cut: { n: number | null } = { n: null };
   let rows: Row[] = [];
   if (q.kind === "task") {
     for (const page of pages) {
-      const inherited = pageScope(page);
+      const inherited = scopeOfPage(page);
       for (const task of page.tasks) {
         const names = new Map<string, Val[]>();
         const fields: [string, string][] = [];
@@ -1004,7 +1027,7 @@ export function evaluate(q: DqlQuery, data: DqlData, now: Date = new Date()): Dq
         rows.push({ scope: scopeOf(base, inherited), page, task, own: fields });
       }
     }
-  } else rows = pages.map((page) => ({ scope: pageScope(page), page }));
+  } else rows = pages.map((page) => ({ scope: scopeOfPage(page), page }));
   rows = runSteps(rows, q.steps, now, cut);
   const out = (r: Row): RowOut => ({ page: r.page ? refOf(r.page) : null, key: r.members ? r.key : undefined });
 
@@ -1064,6 +1087,9 @@ function sortRows<T>(rows: T[], sort: SortSpec[], now: Date, scopeOf: (r: T) => 
 /** Ask the index for what the query reads, and run it. */
 export async function runDql(q: DqlQuery): Promise<DqlOutput> {
   const { folder, tag } = pushedSource(q.from);
-  const data = await invoke<DqlData>("index_dql", { query: { from: { notebooks: [], folder, tag }, tasks: q.kind === "task" } });
-  return evaluate(q, data ?? { pages: [], truncated: false });
+  const data = (await invoke<DqlData>("index_dql", { query: { from: { notebooks: [], folder, tag }, tasks: q.kind === "task" } })) ?? { pages: [], truncated: false };
+  // Each notebook's types decide how its pages' properties compare; a map that cannot be read leaves the old reading.
+  const ids = [...new Set(data.pages.map((p) => p.notebook))];
+  const maps = await Promise.all(ids.map((id) => loadTypes(id).catch(() => ({} as TypeMap))));
+  return evaluate(q, { ...data, types: Object.fromEntries(ids.map((id, i) => [id, maps[i]])) });
 }

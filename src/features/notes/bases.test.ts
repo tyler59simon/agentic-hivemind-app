@@ -142,6 +142,30 @@ describe("compiling a view", () => {
   });
 });
 
+describe("typed properties (Stage G)", () => {
+  it("compares a property by its type: text stays text, a number is a number, a checkbox and a date by value", () => {
+    // The filter the webview evaluates: parse the expression directly.
+    const e = (src: string) => { const r = parseExpr(src); if (!("expr" in r)) throw new Error(r.reason); return { kind: "leaf" as const, source: src, expr: r.expr }; };
+    const rows = [row("a.md", { rating: "10" }), row("b.md", { rating: "9" })];
+    expect(rows.map((r) => keeps(e("rating > 9"), r))).toEqual([true, false]);
+    expect(rows.map((r) => keeps(e("rating < 9"), r))).toEqual([false, false]);
+    expect(rows.map((r) => keeps(e("rating < 9"), r, { rating: "text" }))).toEqual([true, false]);
+    expect(keeps(e('code == "1"'), row("c.md", { code: "001" }))).toBe(true);
+    expect(keeps(e('code == "1"'), row("c.md", { code: "001" }), { code: "text" })).toBe(false);
+    expect(keeps(e('done == "true"'), row("c.md", { done: "TRUE" }), { done: "checkbox" })).toBe(true);
+    expect(keeps(e('when < date("2026-12-02")'), row("c.md", { when: "2026-12-01T23:00" }), { when: "datetime" })).toBe(true);
+  });
+
+  it("sorts rows by the type of the property: 10 after 9 as a number, before it as text", () => {
+    const rows = [row("a.md", { rating: "10" }), row("b.md", { rating: "9" }), row("c.md", { rating: "2" })];
+    const sort = [{ property: "rating", dir: "asc" as const }];
+    expect(sortBase(rows, sort, { rating: "number" }).map((r) => r.path)).toEqual(["c.md", "b.md", "a.md"]);
+    expect(sortBase(rows, sort, { rating: "text" }).map((r) => r.path)).toEqual(["a.md", "c.md", "b.md"]);
+    const days = [row("x.md", { d: "2026-12-01T10:00" }), row("y.md", { d: "2026-12-01" }), row("z.md", { d: "2026-11-30" })];
+    expect(sortBase(days, [{ property: "d", dir: "desc" }], { d: "datetime" }).map((r) => r.path)).toEqual(["x.md", "y.md", "z.md"]);
+  });
+});
+
 describe("editing a base", () => {
   it("returns an unedited file as it was", () => {
     expect(renameView(EXAMPLE, 0, "Reading")).toBe(EXAMPLE);
