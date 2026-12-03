@@ -113,7 +113,8 @@ describe("PdfTab & PdfStore", () => {
     });
     expect(usePdfStore.getState().sessions[key].edits.annotations).toHaveLength(1);
     expect(useWorkspace.getState().dirty[tab.id]).toBe(true);
-    expect(unsavedBinaryFiles(useWorkspace.getState())).toBe(true);
+    // A PDF's unsaved edits are kept as a draft, so quitting does not count them as lost.
+    expect(unsavedBinaryFiles(useWorkspace.getState())).toBe(false);
 
     await act(async () => { undoPdf(key); });
     expect(usePdfStore.getState().sessions[key].edits.annotations).toHaveLength(0);

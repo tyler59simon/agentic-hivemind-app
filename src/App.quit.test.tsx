@@ -80,10 +80,10 @@ describe("tray Quit", () => {
     el.remove();
   });
 
-  it("asks before quitting when a Word (.docx) or PDF file has unsaved edits", async () => {
+  it("asks before quitting when a Word (.docx) file has unsaved edits", async () => {
     invoked.length = 0;
     useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
-    useWorkspace.getState().openTab({ kind: "file", file: { notebook: "nb-1", path: "Contract.pdf" } });
+    useWorkspace.getState().openTab({ kind: "file", file: { notebook: "nb-1", path: "Contract.docx" } });
     const tab = useWorkspace.getState().panes[0].tabs[0];
     useWorkspace.getState().setDirty(tab.id, true);
     const el = document.createElement("div");
@@ -93,57 +93,11 @@ describe("tray Quit", () => {
     await act(async () => { await handlers.get("quit-requested")!(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(invoked).not.toContain("app_quit");
-    expect(document.body.textContent).toContain("Unsaved Word (.docx) or PDF edits");
+    expect(document.body.textContent).toContain("Unsaved Word (.docx) edits");
     const quit = [...document.querySelectorAll("button")].find((b) => b.textContent === "Quit")!;
     await act(async () => { quit.click(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(invoked).toContain("app_quit");
-    await act(async () => root.unmount());
-    el.remove();
-  });
-
-  /** A PDF tab with unsaved changes, as the store and the workspace hold it. */
-  const dirtyPdf = () => {
-    const ref = { notebook: "nb-1", path: "Contract.pdf" };
-    useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
-    useWorkspace.getState().openTab({ kind: "file", file: ref });
-    useWorkspace.getState().setDirty(useWorkspace.getState().panes[0].tabs[0].id, true);
-    usePdfStore.setState({ refs: { [pdfKey(ref)]: ref }, sessions: { [pdfKey(ref)]: { status: "dirty", rev: 1 } as never }, goto: {} });
-    return pdfKey(ref);
-  };
-
-  it("deletes the draft of a dirty PDF when the user quits from the tray dialog", async () => {
-    invoked.length = 0;
-    const key = dirtyPdf();
-    const el = document.createElement("div");
-    document.body.append(el);
-    const root = createRoot(el);
-    await act(async () => { root.render(<Host />); });
-    await act(async () => { await handlers.get("quit-requested")!(); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-    expect(invoked).not.toContain("draft_delete");
-    await act(async () => { [...document.querySelectorAll("button")].find((b) => b.textContent === "Quit")!.click(); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-    expect(invoked).toContain("draft_delete");
-    expect(usePdfStore.getState().sessions[key]).toBeUndefined();
-    await act(async () => root.unmount());
-    el.remove();
-  });
-
-  it("deletes the draft of a dirty PDF when the user quits from the close dialog", async () => {
-    invoked.length = 0;
-    const key = dirtyPdf();
-    const el = document.createElement("div");
-    document.body.append(el);
-    const root = createRoot(el);
-    await act(async () => { root.render(<CloseHost />); });
-    await act(async () => { await closeHandler!({ preventDefault: vi.fn() }); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-    expect(invoked).not.toContain("draft_delete");
-    await act(async () => { [...document.querySelectorAll("button")].find((b) => b.textContent === "Quit")!.click(); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-    expect(invoked).toContain("draft_delete");
-    expect(usePdfStore.getState().sessions[key]).toBeUndefined();
     await act(async () => root.unmount());
     el.remove();
   });
@@ -187,7 +141,7 @@ describe("tray Quit", () => {
       await act(async () => { await handlers.get("quit-requested")!(); });
       await idle();
       expect(invoked).not.toContain("app_quit");
-      expect(document.body.textContent).toContain("Unsaved Word (.docx) or PDF edits");
+      expect(document.body.textContent).toContain("Unsaved Word (.docx) edits");
       await act(async () => { button("Quit").click(); });
       await idle();
       expect(asked).toContain("doc-1:window-flush");
@@ -240,12 +194,12 @@ describe("tray Quit", () => {
       await stop();
     });
 
-    // C01: a dirty PDF tab folds from the pop-out into the main window while the main window asks. The pop-out answers once the
+    // C01: a dirty Word tab folds from the pop-out into the main window while the main window asks. The pop-out answers once the
     // tab is gone and the main window has it, so the main window must read its own tabs after the answers.
     const foldIn = () => {
       onAsk = (label, event) => {
         if (label !== "doc-1" || event !== "window-quit-probe") return;
-        useWorkspace.getState().openTab({ kind: "file", file: { notebook: "nb-1", path: "Contract.pdf" } });
+        useWorkspace.getState().openTab({ kind: "file", file: { notebook: "nb-1", path: "Contract.docx" } });
         const tab = useWorkspace.getState().panes[0].tabs[0];
         useWorkspace.getState().setDirty(tab.id, true);
       };
@@ -253,24 +207,24 @@ describe("tray Quit", () => {
       answers = { "doc-1": { "window-quit-probe": probe(), "window-flush": [] } };
     };
 
-    it("tray Quit warns about a dirty PDF that folded in from a pop-out while it asked", async () => {
+    it("tray Quit warns about a dirty Word file that folded in from a pop-out while it asked", async () => {
       foldIn();
       const stop = await mount(<Host />);
       await act(async () => { await handlers.get("quit-requested")!(); });
       await idle();
       expect(invoked).not.toContain("app_quit");
-      expect(document.body.textContent).toContain("Unsaved Word (.docx) or PDF edits");
+      expect(document.body.textContent).toContain("Unsaved Word (.docx) edits");
       await stop();
     });
 
-    it("closing the main window warns about a dirty PDF that folded in from a pop-out while it asked", async () => {
+    it("closing the main window warns about a dirty Word file that folded in from a pop-out while it asked", async () => {
       foldIn();
       const stop = await mount(<CloseHost />);
       const event = { preventDefault: vi.fn() };
       await act(async () => { await closeHandler!(event); });
       await idle();
       expect(event.preventDefault).toHaveBeenCalled();
-      expect(document.body.textContent).toContain("Unsaved Word (.docx) and PDF edits");
+      expect(document.body.textContent).toContain("Unsaved Word (.docx) edits");
       expect(destroyed).not.toHaveBeenCalled();
       await stop();
     });
@@ -332,6 +286,57 @@ describe("a note edited a moment ago", () => {
     expect(invoked).toContain("app_quit");
     await stop();
     stopEdit();
+  });
+
+  /** A PDF tab with unsaved changes, as the store and the workspace hold it (it has a stamp, so its draft can be written). */
+  const dirtyPdf = () => {
+    const ref = { notebook: "nb-1", path: "Contract.pdf" };
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
+    useWorkspace.getState().openTab({ kind: "file", file: ref });
+    useWorkspace.getState().setDirty(useWorkspace.getState().panes[0].tabs[0].id, true);
+    const session = { status: "dirty", rev: 1, stamp: { sha256: "s", size: 1, mtimeMs: 1 }, mergedSources: [], savedMarkups: [], edits: { pages: [], annotations: [], formValues: {} } };
+    usePdfStore.setState({ refs: { [pdfKey(ref)]: ref }, sessions: { [pdfKey(ref)]: session as never }, goto: {} });
+    return () => usePdfStore.setState({ refs: {}, sessions: {}, goto: {} });
+  };
+
+  it("tray Quit with only an unsaved PDF keeps its draft, waits for the write, and does not say it will be lost", async () => {
+    const forget = dirtyPdf();
+    const release = hold();
+    const stop = await mount(<Host />);
+    await act(async () => { await handlers.get("quit-requested")!(); });
+    await idle();
+    await idle();
+    expect(document.body.textContent).not.toContain("will be lost");
+    expect(invoked).toContain("draft_put");
+    expect(invoked).not.toContain("draft_delete");
+    expect(invoked).not.toContain("app_quit");
+    await act(async () => { release(); });
+    await idle();
+    expect(invoked).toContain("app_quit");
+    expect(invoked).not.toContain("draft_delete");
+    await stop();
+    forget();
+  });
+
+  it("closing the window with an unsaved PDF keeps its draft and does not say it will be lost", async () => {
+    const forget = dirtyPdf();
+    const release = hold();
+    const stop = await mount(<CloseHost />);
+    await act(async () => { await closeHandler!({ preventDefault: vi.fn() }); });
+    await idle();
+    expect(document.body.textContent).toContain("Quit with unsaved changes?");
+    expect(document.body.textContent).not.toContain("will be lost");
+    await act(async () => { [...document.querySelectorAll("button")].find((b) => b.textContent === "Quit")!.click(); });
+    await idle();
+    await idle();
+    expect(invoked).toContain("draft_put");
+    expect(destroyed).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    await idle();
+    expect(destroyed).toHaveBeenCalled();
+    expect(invoked).not.toContain("draft_delete");
+    await stop();
+    forget();
   });
 
   it("closing the window does not destroy it before the note's draft is written", async () => {

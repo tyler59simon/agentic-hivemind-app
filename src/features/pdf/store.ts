@@ -286,12 +286,6 @@ function dropDraft(key: string, ref: FileRef) {
   void deletePdfDraft(ref);
 }
 
-/** Quitting after the user accepted losing unsaved edits: every unsaved PDF here loses its changes and its draft. */
-export function discardAllPdfEdits() {
-  const { sessions, refs } = usePdfStore.getState();
-  for (const [key, ref] of Object.entries(refs)) if (isPdfDirty(sessions[key])) discardPdfEdits(ref);
-}
-
 /** Closing the tab with Discard: the changes and their draft are gone, so they do not come back at the next open. */
 export function discardPdfEdits(ref: FileRef) {
   const key = pdfKey(ref);
