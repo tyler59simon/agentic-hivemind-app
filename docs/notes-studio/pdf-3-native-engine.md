@@ -139,7 +139,7 @@ Each stage is one commit plus review.
 
 | Stage | Contents | Done when |
 | --- | --- | --- |
-| A | `fetch-pdfium.mjs`, the runtime loader and an engine trait (`notes_index/pdftext.rs`), index `VERSION` 13 with `pdf_docs` and `pdf_pages`, PDF files indexed as kind `pdf` with limits, retry once the engine appears, tests with a fake engine and with the fixture PDFs when the binary is present | a PDF's words are found by search (and skipped with a logged reason when the binary is missing) |
+| A | `fetch-pdfium.mjs`, the runtime loader and an engine trait (`notes_index/pdftext.rs`), index `VERSION` 13 with `pdf_docs` and `pdf_pages`, PDF files indexed as kind `pdf` with limits, retry once the engine appears, tests with a fake engine, and with a PDF generated in the test (the four annotation fixtures in `src/features/pdf/fixtures` have no text layer) when the binary is present | a PDF's words are found by search (and skipped with a logged reason when the binary is missing) |
 | B | Per-page FTS, `Hit.page`, results open at `#page=N`, the `pdf` kind in the filter and the quick switcher, bundling the DLL and its licence files (`bundle.resources` overlay), the status line in the PDF tab and Settings | clicking a hit opens the matching page; an installed build has the text |
 | C | `OcrEngine` trait, Windows implementation, rasterising, the `ocr\<sha256>.json` store, "Recognize text" command and progress, index reads OCR pages | a scanned fixture is found by search after Recognize text |
 | D | Redaction: the marked-area tool, content removal in PDFium, verification, signature warning, output as a new file | the verification passes on text, image and vector fixtures; the white box warning points to it |

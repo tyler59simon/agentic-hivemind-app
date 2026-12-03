@@ -20,7 +20,9 @@ use std::path::Path;
 ///
 /// 11 (2026-12-02): the Tasks plugin columns of `tasks` (status character and type, scheduled, start, created, done and cancelled dates, recurrence), so a version 10 database is dropped and read again.
 /// 12 (2026-12-02): `tasks.heading` (the nearest heading above a task, for `heading includes` in `tasks` blocks), so a version 11 database is dropped and read again.
-pub const VERSION: u32 = 12;
+///
+/// 13 (2026-12-03): PDF files are pages (`kind = 'pdf'`) and the `pdf_docs` and `pdf_pages` tables hold their text, so a version 12 database is dropped and read again.
+pub const VERSION: u32 = 13;
 
 const TABLES: &str = "
 CREATE TABLE pages (
@@ -89,6 +91,8 @@ CREATE TABLE units (
   sha TEXT NOT NULL
 );
 CREATE INDEX units_page ON units (page);
+CREATE TABLE pdf_docs (page INTEGER PRIMARY KEY, pages INTEGER NOT NULL, indexed INTEGER NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL);
+CREATE TABLE pdf_pages (page INTEGER NOT NULL, n INTEGER NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (page, n));
 CREATE TABLE vectors (unit INTEGER PRIMARY KEY, vec BLOB NOT NULL);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";

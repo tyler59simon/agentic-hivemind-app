@@ -1,0 +1,366 @@
+//! PDF-3 stage A: the text of a PDF for the index, one string per page. PDFium (a library file loaded at runtime, see
+//! `scripts/fetch-pdfium.mjs`) reads it. When the library is missing the index still lists the PDF by name and logs why
+//! its text was skipped. The reading runs behind `Engine` so the limits, the skip and the retry are tested without the
+//! library.
+use pdfium_render::prelude::{Pdfium, PdfiumError};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Pages read per file, text kept per page and per file, and time spent on one file. A file over a limit keeps the pages read so
+/// far and is marked `truncated`.
+pub const MAX_PAGES: usize = 2000;
+pub const MAX_PAGE_TEXT: usize = 64 * 1024;
+pub const MAX_TEXT: usize = 2 * 1024 * 1024;
+pub const MAX_TIME: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug)]
+pub struct Limits {
+    pub pages: usize,
+    pub page_text: usize,
+    pub text: usize,
+    pub time: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { pages: MAX_PAGES, page_text: MAX_PAGE_TEXT, text: MAX_TEXT, time: MAX_TIME }
+    }
+}
+
+/// What came of reading one file; stored in `pdf_docs.status`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Status {
+    /// Every page was read and at least one has text.
+    Ok,
+    /// A limit stopped the reading; the pages read are in.
+    Truncated,
+    /// Every page was read and none has text (a scan: OCR can help).
+    Empty,
+    /// The file needs a password.
+    Encrypted,
+    /// The file could not be read, or is over the size limit.
+    Error,
+    /// PDFium is not available, so no text was read.
+    NoEngine,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Truncated => "truncated",
+            Status::Empty => "empty",
+            Status::Encrypted => "encrypted",
+            Status::Error => "error",
+            Status::NoEngine => "no-engine",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Extracted {
+    /// Pages in the document.
+    pub pages: u32,
+    /// Pages whose text was read.
+    pub indexed: u32,
+    /// `(page number from 1, text)` for each page that has text.
+    pub texts: Vec<(u32, String)>,
+    pub status: Status,
+    /// Why the status is not `ok`, for the log and Settings.
+    pub note: String,
+}
+
+impl Extracted {
+    pub fn without_text(status: Status, note: impl Into<String>) -> Extracted {
+        Extracted { pages: 0, indexed: 0, texts: Vec::new(), status, note: note.into() }
+    }
+}
+
+pub trait Engine: Send + Sync {
+    fn extract(&self, bytes: &[u8], limits: &Limits) -> Extracted;
+}
+
+/// A page's text with line ends as `\n`, runs of blank space made one, no control characters and no replacement characters.
+pub fn normalize(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split(['\n', '\r', '\u{2028}', '\u{2029}', '\u{c}']) {
+        let mut words = line.split_whitespace().map(|w| w.chars().filter(|c| !c.is_control() && *c != '\u{FFFD}').collect::<String>()).filter(|w| !w.is_empty()).peekable();
+        if words.peek().is_none() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let mut first = true;
+        for word in words {
+            if !first {
+                out.push(' ');
+            }
+            first = false;
+            out.push_str(&word);
+        }
+    }
+    out
+}
+
+fn cut(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut at = max;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        text.truncate(at);
+    }
+}
+
+/// Read `total` pages through `read` (page index from 0) under `limits`. The time is checked between pages: PDFium cannot be
+/// stopped inside one.
+pub fn collect(total: usize, limits: &Limits, mut read: impl FnMut(usize) -> Result<String, String>) -> Extracted {
+    let start = Instant::now();
+    let mut texts = Vec::new();
+    let (mut used, mut indexed) = (0usize, 0usize);
+    let mut stopped: Option<String> = None;
+    let mut failure: Option<String> = None;
+    for i in 0..total {
+        if i >= limits.pages {
+            stopped = Some(format!("only the first {} pages are read", limits.pages));
+            break;
+        }
+        if start.elapsed() > limits.time {
+            stopped = Some(format!("stopped after {} seconds", limits.time.as_secs()));
+            break;
+        }
+        if used >= limits.text {
+            stopped = Some(format!("the text limit of {} bytes was reached", limits.text));
+            break;
+        }
+        indexed += 1;
+        match read(i) {
+            Ok(raw) => {
+                let mut text = normalize(&raw);
+                cut(&mut text, limits.page_text.min(limits.text - used));
+                if !text.is_empty() {
+                    used += text.len();
+                    texts.push((i as u32 + 1, text));
+                }
+            }
+            Err(e) => {
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    let (status, note) = match (stopped, texts.is_empty(), failure) {
+        (Some(why), _, _) => (Status::Truncated, why),
+        (None, true, Some(why)) => (Status::Error, why),
+        (None, true, None) => (Status::Empty, "no page has text".to_string()),
+        (None, false, _) => (Status::Ok, String::new()),
+    };
+    Extracted { pages: total as u32, indexed: indexed as u32, texts, status, note }
+}
+
+// ---- PDFium -------------------------------------------------------------------------------------------------------------
+
+struct PdfiumEngine {
+    pdfium: Pdfium,
+}
+
+impl Engine for PdfiumEngine {
+    fn extract(&self, bytes: &[u8], limits: &Limits) -> Extracted {
+        let doc = match self.pdfium.load_pdf_from_byte_slice(bytes, None) {
+            Ok(doc) => doc,
+            Err(e) => {
+                let why = format!("{e:?}");
+                return if why.contains("Password") { Extracted::without_text(Status::Encrypted, "needs a password") } else { Extracted::without_text(Status::Error, why) };
+            }
+        };
+        let pages = doc.pages();
+        collect(pages.len() as usize, limits, |i| {
+            let page = pages.get(i as i32).map_err(|e: PdfiumError| format!("page {}: {e:?}", i + 1))?;
+            let text = page.text().map_err(|e| format!("page {}: {e:?}", i + 1))?;
+            Ok(text.all())
+        })
+    }
+}
+
+fn library_name() -> std::ffi::OsString {
+    Pdfium::pdfium_platform_library_name()
+}
+
+/// Where the library may be, in the order it is tried: `HIVEMIND_PDFIUM` (a file or a folder), the `pdfium` folder next to the
+/// executable and the executable's own folder (an installed build), then in a debug build `src-tauri/resources/pdfium`.
+fn candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(var) = std::env::var_os("HIVEMIND_PDFIUM").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(var);
+        out.push(if path.is_dir() { path.join(library_name()) } else { path });
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
+        out.push(dir.join("pdfium").join(library_name()));
+        out.push(dir.join(library_name()));
+    }
+    #[cfg(debug_assertions)]
+    out.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources").join("pdfium").join(library_name()));
+    out
+}
+
+fn load() -> Result<Box<dyn Engine>, String> {
+    let tried = candidates();
+    let path = tried.iter().find(|p| p.is_file()).ok_or_else(|| format!("no PDFium library found (run `node scripts/fetch-pdfium.mjs`); looked in {}", tried.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")))?;
+    let bindings = Pdfium::bind_to_library(path).map_err(|e| format!("{} could not be loaded: {e:?}", path.display()))?;
+    Ok(Box::new(PdfiumEngine { pdfium: Pdfium::new(bindings) }))
+}
+
+/// The engine, loaded on first use, or why there is none. The reason is logged once.
+pub fn engine() -> Result<&'static dyn Engine, &'static str> {
+    static ENGINE: OnceLock<Result<Box<dyn Engine>, String>> = OnceLock::new();
+    match ENGINE.get_or_init(|| {
+        let loaded = load();
+        match &loaded {
+            Ok(_) => log::info!("PDFium loaded: PDF text is indexed"),
+            Err(why) => log::info!("PDF text is not indexed: {why}"),
+        }
+        loaded
+    }) {
+        Ok(engine) => Ok(engine.as_ref()),
+        Err(why) => Err(why.as_str()),
+    }
+}
+
+/// What to keep of a PDF of `size` bytes whose content is `bytes` (empty for a file over the size limit).
+pub fn read(engine: Result<&dyn Engine, &str>, bytes: &[u8], size: u64, over_limit: bool) -> Extracted {
+    if over_limit {
+        return Extracted::without_text(Status::Error, format!("{size} bytes is over the 64 MB limit"));
+    }
+    match engine {
+        Ok(engine) => engine.extract(bytes, &Limits::default()),
+        Err(why) => Extracted::without_text(Status::NoEngine, why),
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// An engine that reads no PDF: the file's bytes are its pages, split at `\u{c}`.
+    pub struct Fake;
+
+    impl Engine for Fake {
+        fn extract(&self, bytes: &[u8], limits: &Limits) -> Extracted {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            let pages: Vec<&str> = text.split('\u{c}').collect();
+            collect(pages.len(), limits, |i| Ok(pages[i].to_string()))
+        }
+    }
+
+    #[test]
+    fn page_text_is_cleaned() {
+        assert_eq!(normalize("  Hello \t world \r\n\r\n\u{FFFD}next\u{0}  line \u{c} end"), "Hello world\nnext line\nend");
+        assert_eq!(normalize(" \n \r\n"), "");
+    }
+
+    #[test]
+    fn pages_are_numbered_from_one_and_pages_without_text_are_skipped() {
+        let got = collect(4, &Limits::default(), |i| Ok(["one", "", "  ", "four"][i].to_string()));
+        assert_eq!((got.status, got.pages, got.indexed), (Status::Ok, 4, 4));
+        assert_eq!(got.texts, [(1, "one".to_string()), (4, "four".to_string())]);
+        let none = collect(2, &Limits::default(), |_| Ok(String::new()));
+        assert_eq!((none.status, none.texts.len()), (Status::Empty, 0));
+        let bad = collect(2, &Limits::default(), |i| Err(format!("bad {i}")));
+        assert_eq!((bad.status, bad.note.as_str()), (Status::Error, "bad 0"));
+        let some = collect(2, &Limits::default(), |i| if i == 0 { Err("bad".into()) } else { Ok("fine".into()) });
+        assert_eq!((some.status, some.texts.len()), (Status::Ok, 1));
+    }
+
+    #[test]
+    fn the_page_count_the_page_text_and_the_total_text_are_limited() {
+        let limits = Limits { pages: 3, ..Limits::default() };
+        let got = collect(10, &limits, |_| Ok("word".into()));
+        assert_eq!((got.status, got.pages, got.indexed, got.texts.len()), (Status::Truncated, 10, 3, 3));
+        assert!(got.note.contains("first 3 pages"));
+
+        let limits = Limits { page_text: 5, ..Limits::default() };
+        let got = collect(1, &limits, |_| Ok("é".repeat(10)));
+        assert_eq!(got.texts[0].1, "éé", "cut inside a character moves back to its start");
+
+        let limits = Limits { text: 10, ..Limits::default() };
+        let got = collect(5, &limits, |_| Ok("abcdef".into()));
+        assert_eq!(got.status, Status::Truncated);
+        assert_eq!(got.texts.iter().map(|(_, t)| t.len()).sum::<usize>(), 10);
+    }
+
+    #[test]
+    fn a_file_that_takes_too_long_keeps_the_pages_read() {
+        let limits = Limits { time: Duration::from_millis(30), ..Limits::default() };
+        let got = collect(100, &limits, |_| {
+            std::thread::sleep(Duration::from_millis(12));
+            Ok("text".into())
+        });
+        assert_eq!(got.status, Status::Truncated);
+        assert!(got.indexed >= 1 && got.indexed < 100, "{}", got.indexed);
+        assert_eq!(got.texts.len(), got.indexed as usize);
+    }
+
+    #[test]
+    fn a_missing_engine_and_a_big_file_give_no_text_and_say_why() {
+        let none = read(Err("no library"), b"x", 1, false);
+        assert_eq!((none.status, none.note.as_str()), (Status::NoEngine, "no library"));
+        let big = read(Ok(&Fake), b"", 70 << 20, true);
+        assert_eq!(big.status, Status::Error);
+        assert!(big.note.contains("64 MB"));
+        assert_eq!(read(Ok(&Fake), b"a\x0cb", 3, false).texts.len(), 2);
+    }
+
+    /// A small valid PDF with one line of Helvetica text per page (`None` leaves a page empty).
+    fn text_pdf(pages: &[Option<&str>]) -> Vec<u8> {
+        let n = pages.len();
+        // Objects: 1 catalog, 2 page tree, 3 font, then a page and a content stream for each page.
+        let mut objects: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            format!("<< /Type /Pages /Kids [{}] /Count {n} >>", (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect::<Vec<_>>().join(" ")),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        ];
+        for (i, text) in pages.iter().enumerate() {
+            objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 5 + 2 * i));
+            let stream = text.map(|t| format!("BT /F1 18 Tf 20 100 Td ({t}) Tj ET")).unwrap_or_default();
+            objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len() + 1));
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for offset in offsets {
+            out.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).bytes());
+        out
+    }
+
+    /// The real PDFium on generated files and the repository's fixtures; skipped when the library was not fetched.
+    #[test]
+    fn pdfium_reads_text_pages_when_the_library_is_present() {
+        let Ok(engine) = engine() else {
+            eprintln!("skipped: PDFium is not fetched (node scripts/fetch-pdfium.mjs)");
+            return;
+        };
+        let got = engine.extract(&text_pdf(&[Some("Quarterly budget review"), None, Some("Appendix zebra")]), &Limits::default());
+        assert_eq!((got.status, got.pages, got.indexed), (Status::Ok, 3, 3), "{got:?}");
+        assert_eq!(got.texts, [(1, "Quarterly budget review".to_string()), (3, "Appendix zebra".to_string())]);
+        let scan = engine.extract(&text_pdf(&[None, None]), &Limits::default());
+        assert_eq!(scan.status, Status::Empty);
+        let capped = engine.extract(&text_pdf(&[Some("one"), Some("two"), Some("three")]), &Limits { pages: 2, ..Limits::default() });
+        assert_eq!((capped.status, capped.texts.len()), (Status::Truncated, 2));
+        // The annotation fixtures have no text layer: read, not an error.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/features/pdf/fixtures");
+        for name in ["highlight-classic.pdf", "highlight-xrefstream.pdf", "edited-and-deleted.pdf", "ink-note-freetext.pdf"] {
+            let got = engine.extract(&std::fs::read(dir.join(name)).unwrap(), &Limits::default());
+            assert!(got.pages >= 1 && got.status != Status::Error, "{name}: {got:?}");
+        }
+        let garbage = engine.extract(b"%PDF-1.4 not really", &Limits::default());
+        assert_eq!(garbage.status, Status::Error);
+    }
+}

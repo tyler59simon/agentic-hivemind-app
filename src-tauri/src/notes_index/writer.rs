@@ -126,6 +126,8 @@ pub fn remove_page(conn: &Connection, sem: &Semantic, id: i64) -> rusqlite::Resu
     conn.prepare_cached("DELETE FROM fields WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM aliases WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM heads WHERE page = ?1")?.execute([id])?;
+    conn.prepare_cached("DELETE FROM pdf_pages WHERE page = ?1")?.execute([id])?;
+    conn.prepare_cached("DELETE FROM pdf_docs WHERE page = ?1")?.execute([id])?;
     conn.prepare_cached("DELETE FROM pages WHERE id = ?1")?.execute([id])?;
     Ok(())
 }
@@ -153,8 +155,8 @@ pub fn remove_notebook(conn: &Connection, sem: &Semantic, notebook: &str) -> rus
 }
 
 /// The bytes to index (at most `READ_CAP`) and the hash of the whole file, as the editor's save
-/// precondition has it. A file over 64 MB is indexed by its name only.
-fn read_for_index(full: &Path) -> std::io::Result<(Vec<u8>, String)> {
+/// precondition has it. A file over 64 MB is indexed by its name only. A PDF is read whole (its text is far into the file).
+fn read_for_index(full: &Path, kind: &str) -> std::io::Result<(Vec<u8>, String)> {
     let mut file = std::fs::File::open(full)?;
     let mut bytes = Vec::new();
     file.by_ref().take(MAX_READ + 1).read_to_end(&mut bytes)?;
@@ -162,7 +164,9 @@ fn read_for_index(full: &Path) -> std::io::Result<(Vec<u8>, String)> {
         return Ok((Vec::new(), String::new()));
     }
     let hash = crate::files::sha256(&bytes);
-    bytes.truncate(READ_CAP);
+    if kind != "pdf" {
+        bytes.truncate(READ_CAP);
+    }
     Ok((bytes, hash))
 }
 
@@ -173,7 +177,10 @@ pub fn related_text(reach: &Reach, rel: &str) -> String {
     let Ok(full) = reach.file(rel) else { return String::new() };
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let Some(kind) = kind_of(name) else { return String::new() };
-    let Ok((bytes, _)) = read_for_index(&full) else { return String::new() };
+    if kind == "pdf" {
+        return String::new();
+    }
+    let Ok((bytes, _)) = read_for_index(&full, kind) else { return String::new() };
     let page = extract::extract(kind, name, &bytes);
     let first = units::cut(&page.title, &page.lines).into_iter().find(|u| u.text != page.title.trim()).and_then(|u| u.text.split_once('\n').map(|(_, text)| text.split_whitespace().collect::<Vec<_>>().join(" ")));
     let text = match first {
@@ -205,7 +212,20 @@ pub enum Outcome {
 /// Index the file at `rel`; `mode` says what an existing row is trusted for.
 #[allow(clippy::too_many_arguments)]
 pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &str, rel: &str, kind: &str, size: u64, mtime_ms: i64, known: Option<&Known>, mode: Mode) -> Result<Outcome, String> {
-    if mode == Mode::Scan && known.is_some_and(|k| k.size == size as i64 && k.mtime_ms == mtime_ms) {
+    let engine = if kind == "pdf" { super::pdftext::engine() } else { Err("not a PDF") };
+    index_file_with(conn, sem, reach, notebook, rel, kind, size, mtime_ms, known, mode, engine)
+}
+
+/// A PDF whose text was skipped for want of PDFium, and PDFium is there now: the file is read again although it did not change.
+fn pdf_waits_for_engine(conn: &Connection, id: i64, engine_ready: bool) -> bool {
+    engine_ready && conn.query_row("SELECT status FROM pdf_docs WHERE page = ?1", [id], |r| r.get::<_, String>(0)).is_ok_and(|s| s == super::pdftext::Status::NoEngine.as_str())
+}
+
+/// As `index_file`, with the PDF text engine given (or why there is none), so a test needs no PDFium.
+#[allow(clippy::too_many_arguments)]
+pub fn index_file_with(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &str, rel: &str, kind: &str, size: u64, mtime_ms: i64, known: Option<&Known>, mode: Mode, engine: Result<&dyn super::pdftext::Engine, &str>) -> Result<Outcome, String> {
+    let retry = kind == "pdf" && known.is_some_and(|k| pdf_waits_for_engine(conn, k.id, engine.is_ok()));
+    if mode == Mode::Scan && !retry && known.is_some_and(|k| k.size == size as i64 && k.mtime_ms == mtime_ms) {
         return Ok(Outcome::Unchanged);
     }
     let sql = |e: rusqlite::Error| e.to_string();
@@ -219,8 +239,8 @@ pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &s
             return Err(format!("{rel} was not indexed: {why}"));
         }
     };
-    let (bytes, hash) = read_for_index(&full).map_err(|e| format!("Could not read {}: {e}", full.display()))?;
-    if mode != Mode::Force && let Some(k) = known {
+    let (bytes, hash) = read_for_index(&full, kind).map_err(|e| format!("Could not read {}: {e}", full.display()))?;
+    if mode != Mode::Force && !retry && let Some(k) = known {
         let same: Option<String> = conn.query_row("SELECT sha256 FROM pages WHERE id = ?1", [k.id], |r| r.get(0)).ok();
         if same.as_deref() == Some(hash.as_str()) && !hash.is_empty() {
             conn.execute("UPDATE pages SET size = ?1, mtime_ms = ?2 WHERE id = ?3", params![size as i64, mtime_ms, k.id]).map_err(sql)?;
@@ -228,7 +248,11 @@ pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &s
         }
     }
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    let page = extract::extract(kind, name, &bytes);
+    let mut page = extract::extract(kind, name, &bytes);
+    let pdf = (kind == "pdf").then(|| super::pdftext::read(engine, &bytes, size, hash.is_empty()));
+    if let Some(pdf) = &pdf {
+        page.body = pdf.texts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\u{c}");
+    }
     conn.execute(
         "INSERT INTO pages (notebook, path, kind, title, sha256, size, mtime_ms, ctime_ms, indexed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
          ON CONFLICT (notebook, path) DO UPDATE SET kind = ?3, title = ?4, sha256 = ?5, size = ?6, mtime_ms = ?7, ctime_ms = ?8, indexed_at = ?9",
@@ -288,6 +312,15 @@ pub fn index_file(conn: &Connection, sem: &Semantic, reach: &Reach, notebook: &s
         let mut insert = conn.prepare_cached("INSERT INTO aliases (page, alias, key) VALUES (?1, ?2, ?3)").map_err(sql)?;
         for alias in &page.aliases {
             insert.execute(params![id, alias, super::query::alias_key(alias)]).map_err(sql)?;
+        }
+    }
+    conn.prepare_cached("DELETE FROM pdf_pages WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;
+    conn.prepare_cached("DELETE FROM pdf_docs WHERE page = ?1").map_err(sql)?.execute([id]).map_err(sql)?;
+    if let Some(pdf) = &pdf {
+        conn.prepare_cached("INSERT INTO pdf_docs (page, pages, indexed, status, note) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(sql)?.execute(params![id, pdf.pages, pdf.indexed, pdf.status.as_str(), pdf.note]).map_err(sql)?;
+        let mut insert = conn.prepare_cached("INSERT INTO pdf_pages (page, n, source, text) VALUES (?1, ?2, 'text', ?3)").map_err(sql)?;
+        for (n, text) in &pdf.texts {
+            insert.execute(params![id, n, text]).map_err(sql)?;
         }
     }
     store_units(conn, sem, id, &units::cut(&page.title, &page.lines))?;
@@ -597,7 +630,7 @@ pub fn embed_pass(conn: &mut Connection, sem: &Semantic, roots: &[Root], progres
                 continue;
             };
             let Ok(meta) = std::fs::metadata(&full) else { continue };
-            let result = read_for_index(&full).map_err(|e| format!("Could not read {}: {e}", full.display())).and_then(|(bytes, hash)| {
+            let result = read_for_index(&full, kind).map_err(|e| format!("Could not read {}: {e}", full.display())).and_then(|(bytes, hash)| {
                 if hash == *sha {
                     let name = rel.rsplit('/').next().unwrap_or(rel);
                     let page = extract::extract(kind, name, &bytes);
@@ -621,4 +654,140 @@ pub fn embed_pass(conn: &mut Connection, sem: &Semantic, roots: &[Root], progres
         *sem.pass.lock().unwrap_or_else(|e| e.into_inner()) = Some(identity.key());
     }
     Ok(pass)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pdftext::{tests::Fake, Engine, Extracted, Limits};
+    use super::super::{query, schema};
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// The fake engine, counting how often it was asked to read a file.
+    struct Counting(AtomicUsize);
+
+    impl Engine for Counting {
+        fn extract(&self, bytes: &[u8], limits: &Limits) -> Extracted {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Fake.extract(bytes, limits)
+        }
+    }
+
+    struct Setup {
+        dir: PathBuf,
+        conn: Connection,
+        sem: Semantic,
+        protected: Protected,
+    }
+
+    fn setup() -> Setup {
+        let dir = std::env::temp_dir().join(format!("hm-pdf-index-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("nb")).unwrap();
+        let (conn, _) = schema::open(&dir.join("index.sqlite3")).unwrap();
+        Setup { dir, conn, sem: Semantic::new(Duration::from_secs(30)), protected: Protected::new(None) }
+    }
+
+    impl Setup {
+        fn put(&self, bytes: &[u8]) {
+            std::fs::write(self.dir.join("nb").join("a.pdf"), bytes).unwrap();
+        }
+
+        fn index(&self, mode: Mode, engine: Result<&dyn Engine, &str>) -> Outcome {
+            let root = self.dir.join("nb");
+            let meta = std::fs::metadata(root.join("a.pdf")).unwrap();
+            let known = known_page(&self.conn, "nb", "a.pdf");
+            index_file_with(&self.conn, &self.sem, &Reach::new(&root, &self.protected), "nb", "a.pdf", "pdf", meta.len(), mtime_of(&meta), known.as_ref(), mode, engine).unwrap()
+        }
+
+        fn rows(&self) -> Vec<(i64, String)> {
+            let mut stmt = self.conn.prepare("SELECT n, text FROM pdf_pages ORDER BY n").unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        }
+
+        fn status(&self) -> (String, i64, i64) {
+            self.conn.query_row("SELECT status, pages, indexed FROM pdf_docs", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+        }
+
+        fn found(&self, text: &str) -> Vec<String> {
+            query::search(&self.conn, text, &query::Filters::default(), 10).unwrap().into_iter().map(|h| format!("{}:{}", h.kind, h.path)).collect()
+        }
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn a_pdf_is_a_page_of_the_index_with_one_row_per_page_of_text() {
+        let s = setup();
+        s.put(b"alpha one\x0cbeta two\x0c\x0cgamma three");
+        assert_eq!(s.index(Mode::Scan, Ok(&Fake)), Outcome::Indexed);
+        assert_eq!(s.rows(), [(1, "alpha one".to_string()), (2, "beta two".to_string()), (4, "gamma three".to_string())]);
+        assert_eq!(s.status(), ("ok".to_string(), 4, 4));
+        assert_eq!(s.found("beta"), ["pdf:a.pdf"]);
+        assert_eq!(s.found("a"), ["pdf:a.pdf"], "the file is found by its name too");
+        assert!(s.found("delta").is_empty());
+        let kind: String = s.conn.query_row("SELECT kind FROM pages", [], |r| r.get(0)).unwrap();
+        assert_eq!(kind, "pdf");
+    }
+
+    #[test]
+    fn a_pdf_is_read_again_only_when_its_hash_changed() {
+        let s = setup();
+        let counting = Counting(AtomicUsize::new(0));
+        s.put(b"first text");
+        assert_eq!(s.index(Mode::Compare, Ok(&counting)), Outcome::Indexed);
+        assert_eq!(counting.0.load(Ordering::SeqCst), 1);
+        // The same bytes: stamped, not read.
+        assert_eq!(s.index(Mode::Compare, Ok(&counting)), Outcome::Stamped);
+        assert_eq!(counting.0.load(Ordering::SeqCst), 1);
+        s.put(b"second words");
+        assert_eq!(s.index(Mode::Compare, Ok(&counting)), Outcome::Indexed);
+        assert_eq!(counting.0.load(Ordering::SeqCst), 2);
+        assert_eq!(s.rows(), [(1, "second words".to_string())]);
+        assert!(s.found("first").is_empty());
+        assert_eq!(s.found("second"), ["pdf:a.pdf"]);
+        // Rebuild index reads it again.
+        assert_eq!(s.index(Mode::Force, Ok(&counting)), Outcome::Indexed);
+        assert_eq!(counting.0.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn without_pdfium_the_pdf_is_listed_by_name_and_read_once_the_engine_appears() {
+        let s = setup();
+        s.put(b"hidden words");
+        assert_eq!(s.index(Mode::Scan, Err("no PDFium library found")), Outcome::Indexed);
+        assert_eq!(s.status().0, "no-engine");
+        let note: String = s.conn.query_row("SELECT note FROM pdf_docs", [], |r| r.get(0)).unwrap();
+        assert!(note.contains("no PDFium library"));
+        assert!(s.rows().is_empty());
+        assert_eq!(s.found("a"), ["pdf:a.pdf"]);
+        assert!(s.found("hidden").is_empty());
+        // Still no engine: left alone.
+        assert_eq!(s.index(Mode::Scan, Err("no PDFium library found")), Outcome::Unchanged);
+        // The engine appears: the unchanged file is read.
+        assert_eq!(s.index(Mode::Scan, Ok(&Fake)), Outcome::Indexed);
+        assert_eq!(s.status().0, "ok");
+        assert_eq!(s.found("hidden"), ["pdf:a.pdf"]);
+        assert_eq!(s.index(Mode::Scan, Ok(&Fake)), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn a_pdf_without_text_and_a_removed_pdf_leave_no_rows() {
+        let s = setup();
+        s.put(b"  \x0c \x0c");
+        s.index(Mode::Scan, Ok(&Fake));
+        assert_eq!(s.status(), ("empty".to_string(), 3, 3));
+        assert!(s.rows().is_empty());
+        s.put(b"some words");
+        s.index(Mode::Compare, Ok(&Fake));
+        let id = known_page(&s.conn, "nb", "a.pdf").unwrap().id;
+        remove_page(&s.conn, &s.sem, id).unwrap();
+        for table in ["pages", "pdf_docs", "pdf_pages"] {
+            assert_eq!(s.conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{table}");
+        }
+    }
 }

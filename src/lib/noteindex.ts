@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 export const MARK_OPEN = "\u0001";
 export const MARK_CLOSE = "\u0002";
 
-export type PageKind = "md" | "canvas" | "txt";
+export type PageKind = "md" | "canvas" | "txt" | "pdf";
 
 /** Where `line:`, `section:` or a `/regex/` of the query matched in a page. `text` carries the index's marks; `heading` is the
  *  section's heading (empty for text before the first one, and for `line` and `regex`). */

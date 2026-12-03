@@ -47,6 +47,8 @@ quick-xml = "0.42"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # PDF-1: parses the original PDF for the incremental annotation writer (src/pdf_annots.rs); parsing only, no rayon or chrono.
 lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
+# PDF-3: PDF text for the notes index. PDFium is loaded at runtime from a library file (scripts/fetch-pdfium.mjs), never linked.
+pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "=0.8.1"

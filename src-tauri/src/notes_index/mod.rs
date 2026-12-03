@@ -14,6 +14,7 @@ pub mod extract;
 pub mod links;
 mod matrix;
 pub mod mentions;
+pub mod pdftext;
 pub mod props;
 pub mod query;
 mod scan;

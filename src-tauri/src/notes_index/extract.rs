@@ -14,6 +14,7 @@ pub fn kind_of(name: &str) -> Option<&'static str> {
         "md" | "markdown" => Some("md"),
         "canvas" => Some("canvas"),
         "txt" => Some("txt"),
+        "pdf" => Some("pdf"),
         _ => None,
     }
 }
@@ -73,6 +74,8 @@ pub fn extract(kind: &str, name: &str, bytes: &[u8]) -> Extracted {
     let scanned = match kind {
         "md" => links::scan_markdown(&text_of(bytes)),
         "canvas" => canvas(bytes),
+        // A PDF's text comes from `pdftext`, not from its bytes; the page is known by its name until then.
+        "pdf" => Scanned::default(),
         _ => {
             let body = text_of(bytes);
             let lines = body.lines().map(|l| if l.trim().is_empty() { Line::Break } else { Line::Text(l.trim().to_string()) }).collect();
@@ -188,6 +191,10 @@ mod tests {
         assert_eq!(kind_of("A.MD"), Some("md"));
         assert_eq!(kind_of("a.markdown"), Some("md"));
         assert_eq!(kind_of("a.png"), None);
+        assert_eq!(kind_of("Scan.PDF"), Some("pdf"));
+        assert_eq!(stem("Scan.pdf"), "Scan");
+        let pdf = extract("pdf", "Scan.pdf", b"%PDF-1.4 words that are not text");
+        assert_eq!((pdf.title.as_str(), pdf.body.as_str()), ("Scan", ""));
         assert_eq!(kind_of("noext"), None);
         // `.hmdoc` pages were removed (2026-12-02): such a file is not indexed and keeps its whole name.
         assert_eq!(kind_of("Plan.hmdoc"), None);

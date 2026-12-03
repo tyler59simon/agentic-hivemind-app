@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# PDF-3: PDFium library, filled by scripts/fetch-pdfium.mjs
+src-tauri/resources/pdfium/

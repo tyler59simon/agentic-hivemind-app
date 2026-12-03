@@ -116,6 +116,7 @@ function Filters({ notebooks, projectName }: { notebooks: { id: string; title: s
         <option value="md">Markdown</option>
         <option value="canvas">Canvas</option>
         <option value="txt">Text</option>
+        <option value="pdf">PDF</option>
       </select>
       <select aria-label="Modified" value={filters.modified} onChange={(e) => set({ modified: e.target.value })}>
         {MODIFIED.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
