@@ -86,11 +86,12 @@ export function useRowDrag(root: string, onDrop: (from: string, target: Node | n
   };
 }
 
-/** How far agents reach, when it is not the default (searchable): shown beside the notebook's name. Hidden covers the private
- *  flag and, with one level per folder (`docs.folder_policy` 4), the strict level, which `stricter` gives with the flag set.
- *  Living Memory names that level hidden since 2026-12-03 (`docs.folder_policy` 5). */
-function reachLabel(reach: { visibility?: Visibility; private?: boolean }) {
-  if (reach.private) return "Hidden";
+/** How far agents reach, when it is not the default (searchable): shown beside the notebook's name. With one level per folder
+ *  (`levels`, `docs.folder_policy` 4) the private flag marks the strict level, which `stricter` gives with the flag set; it is
+ *  labelled Hidden, the name Living Memory gives it since 2026-12-03. Before that the flag is its own setting, Private, beside
+ *  the older Hidden level. */
+export function reachLabel(reach: { visibility?: Visibility; private?: boolean }, levels: boolean) {
+  if (reach.private) return levels ? "Hidden" : "Private";
   return reach.visibility && reach.visibility !== "searchable" ? REACH_TEXT[reach.visibility].label : null;
 }
 
@@ -104,7 +105,7 @@ export function NotebookTree({ notebook, onSettings, edits, onEdits }: {
   const tree = useQuery(treeQuery(notebook.id));
   const meta = useQuery(metaQuery(notebook.id));
   const levels = useLevelsEnabled();
-  const reach = reachLabel(stricter(notebook, (meta.data ?? {}) as Parameters<typeof stricter>[1], levels));
+  const reach = reachLabel(stricter(notebook, (meta.data ?? {}) as Parameters<typeof stricter>[1], levels), levels);
   const [open, setOpen] = useState(() => loadOpen(notebook.id));
   const [collapsed, setCollapsed] = useState(false);
   const [renaming, setRenaming] = useState<{ path: string; value: string } | null>(null);

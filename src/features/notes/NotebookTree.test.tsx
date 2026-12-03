@@ -8,7 +8,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 
-const { NotebookTree } = await import("./NotebookTree");
+const { NotebookTree, reachLabel } = await import("./NotebookTree");
+
+// Living Memory renamed its strict level hidden on 2026-12-03; with an older one (no levels) the private flag is its own setting.
+describe("the reach badge beside a notebook's name", () => {
+  it("says Hidden for the strict level, and Private for the separate flag of an older Living Memory", () => {
+    expect(reachLabel({ visibility: "private", private: true }, true)).toBe("Hidden");
+    expect(reachLabel({ visibility: "searchable", private: true }, false)).toBe("Private");
+    expect(reachLabel({ visibility: "hidden", private: false }, false)).toBe("Hidden");
+    expect(reachLabel({ visibility: "injectable", private: false }, true)).toBe("Injectable");
+    expect(reachLabel({ visibility: "searchable", private: false }, true)).toBeNull();
+  });
+});
 
 let root: Root | null = null;
 afterEach(async () => {
