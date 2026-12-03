@@ -47,6 +47,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 const { useCloseGuard, useQuitRequest } = await import("./App");
 const { useWorkspace } = await import("./workspace/store");
 const sessions = await import("./features/editor/noteSessions");
+const { usePdfStore, pdfKey } = await import("./features/pdf/store");
 
 function Host() {
   return <>{useQuitRequest()}</>;
@@ -97,6 +98,52 @@ describe("tray Quit", () => {
     await act(async () => { quit.click(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     expect(invoked).toContain("app_quit");
+    await act(async () => root.unmount());
+    el.remove();
+  });
+
+  /** A PDF tab with unsaved changes, as the store and the workspace hold it. */
+  const dirtyPdf = () => {
+    const ref = { notebook: "nb-1", path: "Contract.pdf" };
+    useWorkspace.setState({ panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {}, reveal: null });
+    useWorkspace.getState().openTab({ kind: "file", file: ref });
+    useWorkspace.getState().setDirty(useWorkspace.getState().panes[0].tabs[0].id, true);
+    usePdfStore.setState({ refs: { [pdfKey(ref)]: ref }, sessions: { [pdfKey(ref)]: { status: "dirty", rev: 1 } as never }, goto: {} });
+    return pdfKey(ref);
+  };
+
+  it("deletes the draft of a dirty PDF when the user quits from the tray dialog", async () => {
+    invoked.length = 0;
+    const key = dirtyPdf();
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => { root.render(<Host />); });
+    await act(async () => { await handlers.get("quit-requested")!(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(invoked).not.toContain("draft_delete");
+    await act(async () => { [...document.querySelectorAll("button")].find((b) => b.textContent === "Quit")!.click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(invoked).toContain("draft_delete");
+    expect(usePdfStore.getState().sessions[key]).toBeUndefined();
+    await act(async () => root.unmount());
+    el.remove();
+  });
+
+  it("deletes the draft of a dirty PDF when the user quits from the close dialog", async () => {
+    invoked.length = 0;
+    const key = dirtyPdf();
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => { root.render(<CloseHost />); });
+    await act(async () => { await closeHandler!({ preventDefault: vi.fn() }); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(invoked).not.toContain("draft_delete");
+    await act(async () => { [...document.querySelectorAll("button")].find((b) => b.textContent === "Quit")!.click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(invoked).toContain("draft_delete");
+    expect(usePdfStore.getState().sessions[key]).toBeUndefined();
     await act(async () => root.unmount());
     el.remove();
   });

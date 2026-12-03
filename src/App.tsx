@@ -16,6 +16,7 @@ import { AboutDialog } from "./features/help/AboutDialog";
 import { HelpRow } from "./features/help/HelpRow";
 import { ShortcutsDialog, useShortcutsDialog } from "./features/shortcuts/ShortcutsDialog";
 import { PdfDialogHost } from "./features/pdf/PdfDialog";
+import { discardAllPdfEdits } from "./features/pdf/store";
 import { BrandSection } from "./features/settings/BrandSection";
 import { ShortcutsSection } from "./features/shortcuts/ShortcutsSection";
 import { agentSessions } from "./lib/agent";
@@ -162,7 +163,7 @@ export function useCloseGuard() {
       {asking && (
         <Confirm title={asking.dirty ? "Quit with unsaved changes?" : "Quit without checking every window?"} danger action="Quit"
           message={[asking.dirty ? `Some tabs have edits that are not saved. Text notes and pages are kept as drafts and come back when you reopen them.${lostParts.length ? ` ${lostParts.join(" ")}` : ""}` : "", silentNote(asking.silent)].filter(Boolean).join(" ")}
-          onAnswer={(yes) => { setAsking(null); if (yes) void keepDrafts(() => { void getCurrentWindow().destroy(); }); }} />
+          onAnswer={(yes) => { setAsking(null); if (yes) { discardAllPdfEdits(); void keepDrafts(() => { void getCurrentWindow().destroy(); }); } }} />
       )}
       {draftDialog}
     </>
@@ -209,7 +210,7 @@ export function useQuitRequest() {
       {unpersisted && (
         <Confirm title={quitTitle} danger action="Quit"
           message={quitMsg}
-          onAnswer={(yes) => { setUnpersisted(null); if (yes) void quit(); }} />
+          onAnswer={(yes) => { setUnpersisted(null); if (yes) { discardAllPdfEdits(); void quit(); } }} />
       )}
       {draftDialog}
     </>

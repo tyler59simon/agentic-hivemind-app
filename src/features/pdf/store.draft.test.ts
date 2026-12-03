@@ -330,4 +330,20 @@ describe("a draft of the unsaved edits", () => {
     dismissPdfNotice(key);
     expect(session().edits.markups).toHaveLength(2);
   });
+
+  it("is deleted when the file is deleted or its notebook removed (discardPdfUnder)", async () => {
+    await edit();
+    store.discardPdfUnder("nb", "a.pdf");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(files.has(await draftKey())).toBe(false);
+    expect(session()).toBeUndefined();
+  });
+
+  it("is deleted for every unsaved PDF when the user quits and loses its changes", async () => {
+    await edit();
+    store.discardAllPdfEdits();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(files.has(await draftKey())).toBe(false);
+    expect(session()).toBeUndefined();
+  });
 });

@@ -203,4 +203,4 @@ These replace the matching statements above.
 - Releasing a session with unsaved changes (the last tab closed without the Discard question) writes its draft first and drops the session afterwards, unless a tab shows it again. A failed write is reported by a toast. A session released because it went to another window writes nothing (`releasePdf(key, false)`).
 - The quit and window-close flush (`flushWindowDrafts`) includes `flushPdfDrafts`, which queues behind writes in flight, skips edits already written, and returns a line for each PDF whose changes could not be kept.
 - A new edit clears the recovery notice, so its "Keep them" and "Discard them" buttons no longer offer to throw away a new edit.
-
+- Every discard path deletes the draft (`discardPdfEdits`): closing a tab with Discard, confirming Quit in the window-close or tray dialog (`discardAllPdfEdits`, this window only: a pop-out's unsaved PDF keeps its draft), deleting the file or folder (`discardPdfUnder`), and removing its notebook. There is no "close all" or "close others" in the app.

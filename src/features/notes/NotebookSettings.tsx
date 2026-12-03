@@ -10,7 +10,8 @@ import { periodicQuery } from "./periodicPages";
 import { PropertyTypeFields } from "./PropertyTypeFields";
 import { dailyQuery } from "./dailyPages";
 import { templatingPatch, type StoredTemplating } from "./templates";
-import { metaQuery, removeNotebook, renameNotebook, setNotebookMeta, vaultQuery, type Notebook, type NotebookMeta, type VaultInfo } from "../../lib/notebooks";
+import { discardPdfEdits } from "../pdf/store";
+import { isPdf, metaQuery, removeNotebook, renameNotebook, setNotebookMeta, vaultQuery, type Notebook, type NotebookMeta, type VaultInfo } from "../../lib/notebooks";
 import { indexRebuild, statusQuery } from "../../lib/noteindex";
 import { useApp } from "../../store";
 import { Modal } from "../../ui/Modal";
@@ -177,11 +178,11 @@ export function VaultFields({ info }: { info: VaultInfo }) {
 }
 
 /** Close every tab of a notebook, dropping their documents and drafts. */
-function closeNotebookTabs(id: string) {
+export function closeNotebookTabs(id: string) {
   const ws = useWorkspace.getState();
   for (const pane of ws.panes) {
     for (const tab of pane.tabs) {
-      if (tab.kind === "file" && tab.file?.notebook === id) { discard(keyOf(tab.file)); ws.closeTab(pane.id, tab.id); }
+      if (tab.kind === "file" && tab.file?.notebook === id) { if (isPdf(tab.file.path)) discardPdfEdits(tab.file); discard(keyOf(tab.file)); ws.closeTab(pane.id, tab.id); }
     }
   }
 }
