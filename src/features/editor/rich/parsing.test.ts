@@ -240,3 +240,15 @@ describe("block ids, Codex review of bea5911", () => {
     expect(blockIds("A line ^one\n")).toEqual([{ id: "one", line: "A line" }]);
   });
 });
+
+describe("base embeds (OBS-2 stage I)", () => {
+  it("reads ![[x.base]] and ![[x.base#View]], with the view as written and any label dropped", () => {
+    expect(parseEmbed("![[Books.base]]")).toEqual({ kind: "base", file: "Books.base", target: "Books.base" });
+    expect(parseEmbed("![[Books.base#My List]]")).toEqual({ kind: "base", file: "Books.base", view: "My List", target: "Books.base#My List" });
+    expect(parseEmbed("![[Plans/Books.BASE#List|label]]")).toEqual({ kind: "base", file: "Plans/Books.BASE", view: "List", target: "Plans/Books.BASE#List" });
+  });
+  it("leaves a page whose name only contains .base as a page", () => {
+    expect(parseEmbed("![[Notes.based]]")?.kind).toBe("page");
+    expect(parseEmbed("![[a.base notes]]")?.kind).toBe("page");
+  });
+});

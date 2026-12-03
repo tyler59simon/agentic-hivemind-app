@@ -25,7 +25,11 @@ export type Embed =
   /** `![[x.pdf#page=3&rect=x,y,w,h]]` (MD-1 stage C); `problem` says what of the fragment could not be read. */
   | { kind: "pdf"; file: string; page: number; rect?: PdfRect; problem?: string }
   /** `![[x.excalidraw]]`. */
-  | { kind: "drawing"; file: string };
+  | { kind: "drawing"; file: string }
+  /** `![[x.base]]` or `![[x.base#View]]` (OBS-2 stage I): `target` is the text between the brackets without a label. */
+  | { kind: "base"; file: string; view?: string; target: string };
+
+const isBaseName = (path: string) => /\.base$/i.test(path);
 
 const MD_PICTURE = /^!\[((?:[^\]\\]|\\.)*)\]\(\s*(<[^>\n]*>|[^\s)]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)$/;
 const WIKI_EMBED = /^!\[\[([^\]\n]+)\]\]$/;
@@ -54,6 +58,7 @@ export function parseEmbed(source: string): Embed | null {
   const file = (hash >= 0 ? target.slice(0, hash) : target).trim();
   if (isPdf(file)) return { kind: "pdf", file, ...parsePdfFragment(fragment) };
   if (isDrawing(file) && hash < 0) return { kind: "drawing", file };
+  if (isBaseName(file)) return { kind: "base", file, ...(fragment ? { view: fragment } : {}), target: fragment ? `${file}#${fragment}` : file };
   return {
     kind: "page",
     target: (hash >= 0 ? target.slice(0, hash) : target).trim(),

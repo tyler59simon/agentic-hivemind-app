@@ -247,7 +247,7 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
   if (name === "FencedCode") {
     const info = node.getChild("CodeInfo");
     const word = info ? state.sliceDoc(info.from, info.to).trim().toLowerCase() : "";
-    if (word !== "mermaid" && !(ctx && fenceKind(word)) && !(ctx?.renderQuery && (word === "dataview" || word === "tasks"))) return;
+    if (word !== "mermaid" && !(ctx && fenceKind(word)) && !(ctx?.renderQuery && (word === "dataview" || word === "tasks" || word === "base"))) return;
   }
   const at = nestedBlock(state, chain, node);
   if (!at) return;
@@ -275,7 +275,7 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
         return;
       }
       const queryWord = ctx?.renderQuery && info ? state.sliceDoc(info.from, info.to).trim().toLowerCase() : "";
-      if (ctx?.renderQuery && (queryWord === "dataview" || queryWord === "tasks")) {
+      if (ctx?.renderQuery && (queryWord === "dataview" || queryWord === "tasks" || queryWord === "base")) {
         draw(new DataviewWidget(body.join("\n"), source, ctx, queryWord));
         return;
       }
@@ -294,6 +294,7 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
       const spec = embedSpec(embed);
       if (spec) { draw(new MdEmbedWidget(spec, source, lines, [], ctx, d.stamp, marksFor(source, lens))); return; }
       if (embed.kind === "pdf" || embed.kind === "drawing") return;
+      if (embed.kind === "base") { if (ctx.renderQuery) draw(new DataviewWidget(embed.target, source, ctx, "baseEmbed")); return; }
       draw(embed.kind === "picture"
         ? new PictureWidget(source, ctx.pictureUrl(embed.src, embed.wiki), embed.alt, embed.width, true, embed.src, lead)
         : new EmbedWidget(embed.target, embed.heading, ctx, d.stamp, embed.block));
@@ -350,7 +351,7 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
         out.push(replaceBlock(new MdEmbedWidget(spec, source, source.split("\n"), fenceBody, ctx, d.stamp, { first: "", rest: "" })).range(from, to));
         return;
       }
-      if ((lang === "dataview" || lang === "tasks") && ctx?.renderQuery && !active) {
+      if ((lang === "dataview" || lang === "tasks" || lang === "base") && ctx?.renderQuery && !active) {
         const source = state.sliceDoc(from, to);
         out.push(replaceBlock(new DataviewWidget(fenceBody.join("\n"), source, ctx, lang)).range(from, to));
         return;
@@ -388,6 +389,10 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
       const spec = embedSpec(embed);
       if (spec) { out.push(replaceBlock(new MdEmbedWidget(spec, source, [source], [], ctx, d.stamp, { first: "", rest: "" })).range(from, to)); return; }
       if (embed.kind === "pdf" || embed.kind === "drawing") return;
+      if (embed.kind === "base") {
+        if (ctx.renderQuery) out.push(replaceBlock(new DataviewWidget(embed.target, source, ctx, "baseEmbed")).range(from, to));
+        return;
+      }
       out.push(replaceBlock(embed.kind === "picture"
         ? new PictureWidget(source, ctx.pictureUrl(embed.src, embed.wiki), embed.alt, embed.width, true, embed.src)
         : new EmbedWidget(embed.target, embed.heading, ctx, d.stamp, embed.block)).range(from, to));

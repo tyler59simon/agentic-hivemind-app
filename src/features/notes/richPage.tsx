@@ -16,6 +16,7 @@ import type { RichContext } from "../editor/rich/context";
 import { linkTo, type LinkStyle } from "../links/linkStyle";
 import { resolvePage } from "../links/resolve";
 import { openPage } from "./actions";
+import { BaseEmbed } from "./BaseEmbed";
 import { DataviewBlock } from "./DataviewBlock";
 import { TasksBlock } from "./TasksBlock";
 import { PageView } from "./PageView";
@@ -77,7 +78,11 @@ export function useRichPage(page: RichPage): RichContext {
       },
       renderQuery: (el, source, lang) => {
         const root = createRoot(el);
-        root.render(<QueryClientProvider client={queryClient}>{lang === "tasks" ? <TasksBlock source={source} /> : <DataviewBlock source={source} />}</QueryClientProvider>);
+        const notebook = loose ? undefined : ref.notebook;
+        root.render(<QueryClientProvider client={queryClient}>{lang === "tasks" ? <TasksBlock source={source} />
+          : lang === "base" ? <BaseEmbed notebook={notebook} files={files} folder={folder} yaml={source} />
+          : lang === "baseEmbed" ? <BaseEmbed notebook={notebook} files={files} folder={folder} target={source} />
+          : <DataviewBlock source={source} />}</QueryClientProvider>);
         return () => queueMicrotask(() => root.unmount());
       },
       openPage: follow,

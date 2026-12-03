@@ -26,6 +26,10 @@ export interface NotebookFiles {
   trash(path: string): Promise<unknown>;
 }
 
+/** What `renderQuery` draws: a `dataview` or `tasks` block, a `base` fence (its YAML is the source), or `baseEmbed` (the source is the
+ *  target of `![[x.base#View]]`, resolved in the page's notebook). */
+export type QueryLang = "dataview" | "tasks" | "base" | "baseEmbed";
+
 export interface RichContext {
   /** The URL a picture source written in this page loads from, or null when it must not load or the page's picture
    *  grant is not known yet. A `wiki` source (`![[name.png]]`) names a file anywhere in the notebook. */
@@ -39,7 +43,7 @@ export interface RichContext {
   renderEmbed(el: HTMLElement, page: EmbedPage, target: string): () => void;
   /** Draw a `dataview` block (OBS-2), or a `tasks` block with `lang` "tasks", for `source` into `el`; returns the function that
    *  removes it. Absent where blocks are not run, so the fence stays as code. */
-  renderQuery?(el: HTMLElement, source: string, lang?: "dataview" | "tasks"): () => void;
+  renderQuery?(el: HTMLElement, source: string, lang?: QueryLang): () => void;
   /** Open a `[[target]]`, in a split with `split`. */
   openPage(target: string, split: boolean): void;
   /** Open a link's destination: a web link in the browser, a relative page in a tab, an attachment in its program. */

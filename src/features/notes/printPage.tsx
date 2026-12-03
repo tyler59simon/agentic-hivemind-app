@@ -89,6 +89,7 @@ export function stillDrawing(root: ParentNode): string | null {
   const muted = [...root.querySelectorAll("p.muted")].map((p) => p.textContent);
   if (muted.includes("Loading…")) return "an embedded page";
   if (muted.includes("Running the query…")) return "a query";
+  if (muted.includes("Loading the base…") || muted.includes("Running the view…")) return "a base";
   // A diagram shows its source until it has drawn; one that cannot be drawn shows a note after the source.
   for (const code of root.querySelectorAll("pre > code.language-mermaid")) {
     if (!code.parentElement!.nextElementSibling?.classList.contains("muted")) return "a diagram";

@@ -2,15 +2,15 @@
 // `DataviewBlock`, in a React root the page's context makes (`renderQuery`). The editor leaves every event inside it alone, so its
 // checkboxes and links work; the block shows its source when the cursor enters its lines, or from the Source button.
 import { EditorView, WidgetType } from "@codemirror/view";
-import type { RichContext } from "./context";
+import type { QueryLang, RichContext } from "./context";
 import { sourceAt } from "./widgets";
 
 const cleanups = new WeakMap<HTMLElement, () => void>();
 
 export class DataviewWidget extends WidgetType {
   /** `source` is the page's text of the fence (marks included); `query` is the text between the fence lines; `lang` is the fence's
-   *  word: `dataview` or `tasks` (OBS-2 stage D). */
-  constructor(readonly query: string, readonly source: string, readonly ctx: RichContext, readonly lang: "dataview" | "tasks" = "dataview") { super(); }
+   *  word: `dataview`, `tasks` or `base` (a base's YAML), or `baseEmbed` for a lone `![[x.base#View]]` whose `query` is its target (OBS-2 stage I). */
+  constructor(readonly query: string, readonly source: string, readonly ctx: RichContext, readonly lang: QueryLang = "dataview") { super(); }
   eq(o: DataviewWidget) { return o.query === this.query && o.source === this.source && o.lang === this.lang; }
   get estimatedHeight() { return 120; }
 

@@ -2,7 +2,7 @@
 
 Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md), [obs-1-obsidian-daily-use.md](obs-1-obsidian-daily-use.md), [phase-4a-index-search.md](phase-4a-index-search.md), [phase-7b-tasks-queries.md](phase-7b-tasks-queries.md) and [docos-1h-obsidian-parity.md](docos-1h-obsidian-parity.md) first. On 2026-12-02 the user set the priority to Obsidian parity, with Markdown as the only page format. OBS-1 closed the first-day gaps (previews, aliases, search, tags). OBS-2 closes the gaps of an Obsidian user who runs a vault on plugins: Dataview, Tasks, Periodic Notes, Calendar, core Templates, Properties and Bases.
 
-Status: Stages A to G are built (see the "Stage X: what was built" sections). Stages H and I are not started.
+Status: OBS-2 is complete. Stages A to I are built (see the "Stage X: what was built" sections).
 
 ## Scope
 
@@ -99,7 +99,7 @@ Each stage is one commit plus a review and its own "what was built" section belo
 - **F. Templates.** Insert into the current page (command and palette), offsets, prompts and the fixed `tp.` calls, folder templates. Built.
 - **G. Property types.** The vault-wide type map, the All properties list, typed editing in the Properties panel, the type applied when a value is written. Built.
 - **H. Bases formulas and summaries.** The formula evaluator, typed comparisons, summaries, the `list` view. Built.
-- **I. Embedding a base.** `![[x.base]]` in Live and Reading.
+- **I. Embedding a base.** `![[x.base]]`, `![[x.base#View]]` and a `base` fence in Live and Reading. Built.
 
 ## Reuse, so nothing is rebuilt
 
@@ -499,7 +499,7 @@ The look of the type select, chips and warning note in the dark theme and at a n
 
 ## Stage H: what was built
 
-Bases formulas, typed filter expressions, summaries and the `list` view. Embedding a base in a page is Stage I.
+Bases formulas, typed filter expressions, summaries and the `list` view. Embedding a base in a page is Stage I (built).
 
 ### The expression language (`src/features/notes/basesExpr.ts`)
 
@@ -549,8 +549,48 @@ The controls (Edit view) have a Summaries field (`property: Name, ...`), a list 
 - A sort or group by a formula runs over the 1,000 rows the index returns, so a notebook of more pages says the results may be incomplete.
 - A custom summary has no `values` of other columns, and a summary is not computed for Cards.
 - A `.base` formula that Obsidian reads as a different type (for example text compared case-sensitively with `==`) can differ: here text compares without regard to case, as the index does.
-- Embedding (`![[x.base]]`) is Stage I.
+- Embedding (`![[x.base]]`) was built in Stage I.
 
 ### Needs the running app
 
 The look of the footer row, the list view and the formula controls in both themes and at a narrow width; a real vault's `.base` files with formulas written in Obsidian (their date and duration forms); a notebook large enough to hit the 1,000 row note with a formula sort; and a `.base` edited in Hivemind and then opened in Obsidian.
+
+## Stage I: what was built
+
+Embedding a base in a page. This closes OBS-2: Stages A to I are built.
+
+### Syntax and drawing
+
+- **Embeds:** `![[Books.base]]` draws the base's first view; `![[Books.base#List]]` draws the view named `List` (matched without regard to case). The file is found by name in the page's notebook as a picture is (`findFile`: the page's folder, then the root, then by name). A `|label` after the target is ignored. An embed is block level, as for PDFs and drawings: a line that holds only the embed, at the top level or in a list item or quote. Inside other text it stays text.
+- **Fence:** a ` ```base ` fence holds the `.base` YAML and draws its first view. It has no file, so it has no Open base button.
+- **Parsing:** `parseEmbed` (`src/features/editor/rich/parse.ts`) returns `{ kind: "base", file, view?, target }`. A name that only contains `.base` (`Notes.based`, `a.base notes`) is still a page embed.
+- **Reading:** `walkEmbeds` (`reading.ts`) turns the embed into `div[data-base-embed]` and `PageView.tsx` draws `BaseEmbed` for it and for a `language-base` fence.
+- **Live:** `blocks.ts` draws the lone embed and the fence with the existing `DataviewWidget`, through the page's `renderQuery`, with two new languages: `base` (the source is the YAML) and `baseEmbed` (the source is the target). The `RichContext` gained no member (only the `QueryLang` type), so `latestRich` forwards it as before; `latestRich.test.ts` checks both languages. `richPage.tsx` resolves the file from the page's notebook, files and folder. The widget shows the line as typed under the cursor, as for a `dataview` block.
+- **`BaseEmbed` (`src/features/notes/BaseEmbed.tsx`):** reads the base (an open tab's unsaved text if the file is open, else the file), parses it with `parseBase`, picks the view and draws `BaseBody` (exported from `BaseView.tsx`) with the new props `fixed` (the view index: no view picker, no Add view) and `onOpen` (the Open base button, which opens the `.base` tab).
+
+### Behaviour
+
+- **Read-only definition:** `readOnly` is on, so there is no Edit view panel and nothing writes the `.base` file. **Cells and boards behave as in the Base tab:** a table cell edit writes the page's property (`useWriteProp`) and a card move works as it does there, because the same `Table` and `Cards` are drawn. This is the rule the design doc did not state; it follows Obsidian, where an embedded base is editable.
+- **Refresh:** the file is watched with `watchPage` (saved changes on disk and unsaved text in an open tab, 300 ms), and the answer runs under `INDEX_KEY`, so it is read again when the index changes. A view that changes while the file is read again shows "Loading the base" or "Running the view" briefly.
+- **Errors, in plain text:** no base of that name ("No base named X is in this notebook."), a file that cannot be read, a text that is not a base ("This base cannot be shown: ..."), an unknown view ("X has no view named Y. Its views: A, B."), and a page that is not in a notebook. None throws. The Open base button is offered with the file errors.
+- **No loop:** a base's answer is a list of links and cells, never an embed, so a base that lists the page that embeds it shows a link to that page and nothing is drawn twice. A page embedded in another page (`renderEmbed`) draws its base embeds the same way.
+- **`this` is not available.** Obsidian lets an embedded base read `this.file` (the embedding page). Stage H leaves `this` unavailable (a filter that needs it keeps all pages and says so), and Stage I does not change that. A base that uses `this` shows the same "not supported" note as in its tab.
+- **Exports:** HTML and PDF from Reading copy the drawn DOM, so the table is exported as drawn, without the Open base button (`eager`). `stillDrawing` in `printPage.tsx` waits for "Loading the base" and "Running the view" to finish. Word (`exportDocx.ts`) is unchanged: an embed shows as its target name in italics (counted with the embedded pages) and a `base` fence as a code block.
+
+### Tests
+
+- `src/features/editor/rich/parsing.test.ts`: both embed forms, the view as written, the label dropped, `Notes.based` still a page.
+- `src/features/editor/rich/baseEmbed.test.ts` (5): Live draws a lone embed, an embed in a list item and a quote, a fence at top level and in a list item, shows the line under the cursor, stays text where blocks are not run and inside other text.
+- `src/features/notes/BaseEmbed.test.tsx` (8): Reading draws the first view found by name without edit controls and with Open base; a named view in any case and an unknown view naming the views; a missing base, an invalid base and a loose file; a fence; refresh on a file change on disk and on an open tab's unsaved text; refresh on an index change; no loop; no Open button in an export copy.
+- `src/features/editor/latestRich.test.ts`: `base` and `baseEmbed` pass through `renderQuery`.
+
+### Not done
+
+- `this` in an embedded base (see above); the `map` view; embedding a base in a `.canvas`.
+- An inline `![[x.base]]` inside a sentence stays text. Only a line of its own is drawn.
+- A base in an embedded page is drawn in Live and Reading through the same component, but a base embed inside a page embedded in Live was not exercised in the running app.
+- The Word export does not draw the base.
+
+### Needs the running app
+
+The look of an embed (the frame, the table width inside a narrow page, in both themes); editing a cell and moving a card from inside a page; a `.base` edited in its own tab while a page that embeds it is open beside it (the 300 ms refresh); a PDF and an HTML export of a page with a base, and that the table is complete in the file; a real vault's `.base` files with several views and `#View` names with spaces.

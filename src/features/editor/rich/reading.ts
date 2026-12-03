@@ -296,6 +296,10 @@ function walkEmbeds(node: MdNode) {
       if (embed?.kind === "page") {
         return [{ type: "pageEmbed", data: { hName: "div", hProperties: { className: ["page-embed"], "data-embed": embed.target, "data-heading": embed.heading ?? "", "data-block": embed.block ?? "" } } }];
       }
+      // A base (OBS-2 stage I): a box the reading view fills with the view.
+      if (embed?.kind === "base") {
+        return [{ type: "baseEmbed", data: { hName: "div", hProperties: { className: ["base-embed"], "data-base-embed": embed.target } } }];
+      }
       // A PDF page or a drawing (MD-1 stage C): a box the reading view fills with the embed's drawing.
       if (embed?.kind === "pdf" || embed?.kind === "drawing") {
         const rect = embed.kind === "pdf" && embed.rect ? [embed.rect.x, embed.rect.y, embed.rect.w, embed.rect.h].join(",") : "";

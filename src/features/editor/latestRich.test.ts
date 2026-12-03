@@ -34,3 +34,15 @@ describe("latestRich", () => {
     expect(latestRich(latest).renderQuery).toBeUndefined();
   });
 });
+
+describe("latestRich and bases", () => {
+  it("passes a base fence's and a base embed's language through renderQuery", () => {
+    const render = vi.fn(() => () => {});
+    const latest = { current: { rich: { renderQuery: render } } } as unknown as MutableRefObject<CodeEditorProps>;
+    const el = document.createElement("div");
+    latestRich(latest).renderQuery!(el, "views: []", "base");
+    expect(render).toHaveBeenLastCalledWith(el, "views: []", "base");
+    latestRich(latest).renderQuery!(el, "Books.base#List", "baseEmbed");
+    expect(render).toHaveBeenLastCalledWith(el, "Books.base#List", "baseEmbed");
+  });
+});

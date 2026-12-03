@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 
 import { highlightCode, worthHighlighting, type CodePart } from "../editor/highlight";
 import { EmbedBox } from "../embeds/EmbedBox";
+import { BaseEmbed } from "./BaseEmbed";
 import { readFilesOf, type MdSpec, type Resolver } from "../embeds/markdown";
 import { fenceKind, parseFence } from "../embeds/syntax";
 import { openLightbox } from "../embeds/views";
@@ -298,6 +299,10 @@ export function PageView({ text, tabId, onLink, onPreview, pictures, embed, watc
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-dataview")) {
           return <DataviewBlock source={String(children.props.children ?? "").replace(/\n$/, "")} />;
         }
+        // A ```base block holds a base's YAML (OBS-2 stage I), drawn as its first view.
+        if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-base")) {
+          return <BaseEmbed notebook={notebook} files={files ?? []} folder={folder} yaml={String(children.props.children ?? "").replace(/\n$/, "")} eager={eager} />;
+        }
         // A ```tasks block is a Tasks plugin query (OBS-2 stage D), drawn as the tasks it asks for.
         if (isValidElement<{ className?: string; children?: ReactNode }>(children) && children.props.className?.split(" ").includes("language-tasks")) {
           return <TasksBlock source={String(children.props.children ?? "").replace(/\n$/, "")} />;
@@ -325,6 +330,10 @@ export function PageView({ text, tabId, onLink, onPreview, pictures, embed, watc
       },
       div: ({ node: _node, children, ...rest }) => {
         const props = rest as Record<string, unknown>;
+        // `![[x.base#View]]` (OBS-2 stage I).
+        if (typeof props["data-base-embed"] === "string") {
+          return <BaseEmbed notebook={notebook} files={files ?? []} folder={folder} target={props["data-base-embed"]} eager={eager} />;
+        }
         const mdEmbed = typeof props["data-md-embed"] === "string" ? props["data-md-embed"] : null;
         if (mdEmbed === "pdf" || mdEmbed === "drawing") {
           const file = String(props["data-file"] ?? "");

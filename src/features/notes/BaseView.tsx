@@ -90,13 +90,14 @@ function AddFilter({ onAdd }: { onAdd: (row: { prop: string; op: Cmp; value: str
   );
 }
 
-function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource }: { docKey: string; text: string; base: Base; notebook: string; readOnly: boolean; onChange: (text: string) => void; onSource: () => void }) {
+/** `fixed` is the view an embedded base draws (OBS-2 stage I): there is no view picker and no editing, and `onOpen` opens the file. */
+export function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource, fixed, onOpen }: { docKey: string; text: string; base: Base; notebook: string; readOnly: boolean; onChange: (text: string) => void; onSource: () => void; fixed?: number; onOpen?: () => void }) {
   const [picked, setPicked] = useState(0);
   const [issue, setIssue] = useState<string | null>(null);
   // Several fields can be applied in one go (Save), so each edit builds on the text the one before made.
   const latest = useRef(text);
   latest.current = text;
-  const index = Math.min(picked, Math.max(0, base.views.length - 1));
+  const index = fixed ?? Math.min(picked, Math.max(0, base.views.length - 1));
   const compiled = useMemo(() => (base.views.length ? compileView(base, index, notebook) : null), [base, index, notebook]);
   const write = useWriteProp();
   const folders = useQuery(notebooksQuery());
@@ -149,12 +150,13 @@ function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource }
   return (
     <div className="base-view">
       <div className="base-bar">
-        {base.views.length > 1 && (
+        {fixed === undefined && base.views.length > 1 && (
           <select aria-label="View" value={index} onChange={(e) => setPicked(Number(e.target.value))}>
             {base.views.map((v, i) => <option key={i} value={i}>{v.name}</option>)}
           </select>
         )}
         {!readOnly && <button type="button" onClick={addNew}>Add view</button>}
+        {onOpen && <button type="button" className="link" onClick={onOpen}>Open base</button>}
       </div>
       {!readOnly && (
         <details className="base-edit">
