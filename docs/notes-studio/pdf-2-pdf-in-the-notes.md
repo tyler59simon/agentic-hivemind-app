@@ -1,0 +1,150 @@
+# PDF-2: PDF in the notes
+
+Status: design written 2026-12-02. No stage built yet.
+
+The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read real annotations. PDF-2 ties the PDF to the Markdown notes: links that open a PDF at an exact place, highlights pulled into a note, a PDF that remembers where it was left, drafts for unsaved PDF edits, and reading comfort. References: Obsidian core (a `[[x.pdf#page=3]]` link and the PDF embed), the Obsidian PDF++ plugin (selection and annotation links, backlinks, highlight extraction), Acrobat and Edge (night and sepia reading, two-page view, last-read position).
+
+The PDF++ link forms below are written from memory of the plugin's documentation, not checked against its source. Where Hivemind can differ without breaking a PDF++ vault, it says so.
+
+## What exists (audit, 2026-12-02)
+
+- PDF-1 is complete (`docs/notes-studio/pdf-1-annotations.md`): a pdf.js `TextLayer` per page, `/Annots` written by an incremental append in `src-tauri/src/pdf_annots.rs` (command `pdf_annotate`), annotations from other apps read and editable, the annotation sidebar (`AnnotationList.tsx`, `annotationEntries.ts`), internal and external links with Back and Forward (`pdfLinks.ts`, `NavStack`), the outline.
+- Opening a PDF at a page (MD-0). `pdfPageOf(target)` in `src/features/links/resolve.ts` reads `x.pdf#page=3` (also with `|alias`) and nothing else. `useFollowLink` (`follow.tsx` `openLinked`) calls `openPage(ref, { split, page })` in `src/features/notes/actions.ts`, which opens the tab and calls `showPdfPage(tab, page)`. `showPdfPage` (`src/features/pdf/store.ts`) brings a History or Hex tab back to View and calls `requestPdfPage`, which sets `usePdfStore.goto[key] = page`. `PdfViewer.tsx` takes the request once the pages are laid out, calls `jumpToPage`, and clears it with `clearPdfPage`. When another window holds the file, `openTab` sends `focus-tab` with `{ keys, page }` and `focusTab` in `src/lib/transfer.ts` ends in `showPdfPage`.
+- Where a link's fragment is read: `WIKILINK_FULL` in `src/lib/note.ts` keeps everything after `#` up to `|` or `]]` in `heading`, so `#page=3&selection=1,0,2,5` already parses as a link. But `clickTarget` hands the fragment on only when it matches `^page=[1-9]\d*$`, and `fragmentOf` in `src/features/preview/LinkPreview.tsx` hides only `page=\d+` from heading lookup. Both need to learn the new keys.
+- PDF embeds (MD-1): `![[x.pdf#page=3&rect=x,y,w,h]]`, parsed by `parsePdfFragment` in `src/features/embeds/syntax.ts` (other keys ignored), named by `wikiName(path, files)` (file name when unique, else the whole path). A link with `&selection=` or `&annotation=` used as an embed already shows the page.
+- Identity of what a link can point at. A text selection is a range over the elements of the pdf.js text layer (`textDivs`; `nonEmptyDivs` in `pageLayers.ts` maps the search numbering to them). An annotation has a pdf.js id such as `12R` (object 12), kept in `ListEntry.key` and read by `annotTarget`. PDF-1 writes annotations by append, so an object keeps its number; a pdf-lib rewrite (page edits, flattening) renumbers.
+- Drafts (Markdown). `src-tauri/src/drafts.rs` keeps one JSON file per key in `%APPDATA%\dev.hivemind.app\drafts` (atomic write, 32 MB limit, a damaged file moved aside), commands `draft_put`, `draft_get`, `draft_delete`, `draft_list` in `lib.rs`, the frontend side in `src/documents/` (`useKeepDrafts`, `flush.ts`, `session.ts`). The PDF store (`store.ts`) keeps `PdfEdits` (markups, annotation edits, flattened overlays, page list, form values) only in memory; nothing of it survives a restart.
+- Pages panel: `PdfViewer.tsx` (`pdf-thumbs`) lists `Page N` text buttons with edit controls. No image.
+- Reading: zoom and a page list, no colour mode and one page across only. No memory of the last page or zoom.
+
+## Gap and target, by item
+
+### 1. Copy link to page, selection and annotation
+
+- Obsidian core: a PDF link can name `#page=N`. PDF++: copy a link to the selection (`selection=`) and to an annotation, a link that highlights the place when followed, a "copy link" in the context menu and a hotkey, the link text defaulting to the selected text.
+- Exists: page links open. Nothing builds them.
+- Gap: no way to copy a link at all; links cannot name a place inside a page.
+- Target: Stage A.
+
+### 2. Extract highlights into a note
+
+- PDF++: a command that lists the highlights of a PDF in a note, each with a link back.
+- Exists: the annotation list model (`annotationEntries.ts`, with marked text and contents), and Stage A's annotation links.
+- Target: Stages E and F.
+
+### 3. Last-read page and zoom
+
+- Acrobat, Edge and Obsidian's PDF view reopen where the reader left off.
+- Exists: nothing; the tab opens at page 1 at the default zoom.
+- Target: Stage B.
+
+### 4. Drafts for unsaved PDF edits
+
+- Exists: Markdown drafts; the PDF's `PdfEdits` is in memory and is lost on a crash or quit (the quit path warns about it only through the dirty dot).
+- Target: Stage C.
+
+### 5. Reading comfort
+
+- Acrobat and Edge: dark and sepia page colours, a two-page view, page thumbnails as images.
+- Exists: none of the three.
+- Target: Stages D and G.
+
+## Decisions
+
+### Link syntax
+
+All forms are Markdown wiki links to the file, with the place in the fragment, keys joined by `&` as the embed already does. Unknown keys are ignored, so older Hivemind and the embed keep working.
+
+| Form | Meaning |
+| --- | --- |
+| `[[x.pdf#page=3]]` | page 3 (exists since MD-0, unchanged) |
+| `[[x.pdf#page=3&selection=12,0,14,18]]` | text on page 3 from item 12 offset 0 to item 14 offset 18 |
+| `[[x.pdf#page=3&annotation=12R]]` | the annotation with pdf.js id `12R` on page 3 |
+| `[[x.pdf#page=3&rect=50,600,300,120]]` | a region (embed only; as a link it is the page) |
+
+Choices:
+
+- `selection=bi,bo,ei,eo` follows PDF++: the index of the first and last element of the page's text layer (`textDivs`, in pdf.js order, empty items included, which is the numbering `layer.textDivs` has and not the search's), and the character offset inside each (end offset exclusive). Offsets count the item's string.
+- `annotation=` takes the pdf.js id as PDF++ does. `page=` is always written with it, so a link still lands on the right page if the id no longer resolves.
+- The link text is `[[name#...|alias]]`. `name` comes from `wikiName(path, files)` (the embed's rule). The alias for a selection is the selected text cut at 60 characters, with `]`, `|` and line breaks removed; for an annotation its marked text or contents, else `Page N`; for a page `file.pdf, p. N`. The alias is what the reader sees in the note, so it also records the quote when the PDF later changes.
+- Pasted as Markdown wiki links (`[[...]]`), copied as text to the clipboard. A copy never changes the PDF.
+
+How a link resolves, and what happens when it does not (Stage A):
+
+- Page: as today, scroll to the page. A page past the end of the document opens the last page with the toast "This PDF has N pages, so page M was not found."
+- Selection: scroll to the item's first element, mark the elements from `bi` to `ei` with the class `link-hit` for 2 seconds (no animation with reduced motion). The offsets are used to scroll and to build the selection range (the marked boxes are whole elements in Stage A; exact offsets are a later refinement). A selection that cannot resolve (an index past the page's elements, or the offsets out of range, which is what a changed or re-OCR'd file looks like) opens the page and shows the toast "That selection is no longer in this PDF. The page is shown." Text that moved but still exists is not searched for: the numbers are a position, not a quote. The alias in the note keeps the quote, and the sidebar search finds it.
+- Annotation: scroll to the annotation and flash its box (`.pdf-flash`, as a click in the sidebar does); in Edit mode also select it, as the sidebar pick does. An id not on that page (deleted, or object numbers changed by a rewrite) opens the page with "That annotation is no longer in this PDF. The page is shown."
+- Both anchors work through the same `goto` request as a page does; a request made before the pages are laid out waits for them, as now.
+
+Why not a stable annotation id. A written annotation carries a `/NM` (a UUID, PDF-1 Stage B) that survives a rewrite, but pdf.js does not put `/NM` in the annotation data it hands the viewer, and PDF++ links use the pdf.js id. Stage F uses `/NM`-independent matching to repair extracted notes (below). A `nm:` form can be added later if reading `/NM` proves cheap; it is not in the stage list.
+
+### Extract to a note (Stages E and F)
+
+The command "Extract highlights to a note" writes or refreshes a managed region in a Markdown note, one block per annotation (highlight, underline, strikethrough, sticky note, free text; the same set the sidebar lists).
+
+```
+<!-- hivemind:pdf-extract file="x.pdf" -->
+<!-- hivemind:item key="12R" page="3" -->
+> The marked text.  [[x.pdf#page=3&annotation=12R|p. 3]]
+
+Anything the user types here is theirs.
+<!-- hivemind:end -->
+```
+
+Rules:
+
+- Region and items. The region is delimited by the `hivemind:pdf-extract` comment and the closing `hivemind:end` comment; each item starts at its `hivemind:item` comment. The managed line of an item is the first quote line (`> ...` with its link); everything from the line after it to the next item comment is the user's.
+- Refresh rewrites only managed lines. For an existing key, the quote line and link are replaced (the PDF text or page may have changed); the user's lines under it are kept byte for byte. New annotations are appended at the end of the region in page order. An annotation that is gone is not removed: its quote line gets the suffix `(removed from the PDF)` and its user text stays. Nothing outside the region is touched, and a note with no region gets one appended at the end, never inserted over text.
+- Order is by page, then top to bottom (the sidebar's reading order), but a refresh does not reorder existing items, because the user may have moved them.
+- Keys and rewrites. The key is the pdf.js id. If the file was rewritten (ids changed), a refresh first re-keys an item whose annotation is missing when exactly one annotation on the same page has a box that overlaps its old one by at least 90% and the same marked text; otherwise the item is marked removed and the annotation is added as new. The item's page and box are kept in the comment (`rect="..."`) for this.
+- Frontmatter is not used: a property would say "this note has an extract" but not where the region ends, and Obsidian's PDF++ keeps its extract inside the note body too. The note's own text outside the markers is never parsed.
+- The note is edited through the open document (so an open Markdown tab sees it and the draft system keeps it), or created as `x highlights.md` next to the PDF when the user picks no note. The command shows the diff count ("3 added, 1 updated, 1 removed from the PDF") in a toast. The refresh is manual (a button and a command); no background rewriting of notes.
+
+### Where state is stored
+
+Operational records, never in Living Memory, under `%APPDATA%\dev.hivemind.app`:
+
+- Last-read position (Stage B): `%APPDATA%\dev.hivemind.app\pdf-state\<name>.json`, one small file per PDF, where `<name>` is the draft key's sanitising of the file's notebook id and path (`drafts::file_for` rule). Content: `{ page, frac, zoom, mode, at }` (page number, how far down it, the zoom value or "fit", the reading mode of Stage D, when). It is written (debounced, 1 second after the last change, and on tab close) with the same atomic write as drafts. A PDF opened through a link that names a place does not use the stored place. A renamed or moved file loses its entry (the key is the path); this is accepted, like Obsidian. Old entries are pruned to the newest 500 files at startup.
+- PDF drafts (Stage C): the existing `%APPDATA%\dev.hivemind.app\drafts` folder and `draft_put`/`draft_get`/`draft_delete`, with key `pdf-<notebook>-<path>`, so they are listed and cleaned with the rest. A draft holds the serialisable parts of `PdfEdits` (markups, annotation edits, the page list, form values) plus the stamp (sha256, size, mtime) of the file they were made against. Image and signature overlays carry bytes, so they go in as base64; the 32 MB draft limit applies and a draft over it is refused with the same message ("not kept"), and the dirty dot stays so the quit path still warns. On open, a draft whose stamp equals the file's current stamp is offered ("Restore unsaved changes from <time>" / "Discard"); a draft whose stamp differs is kept aside and the user is told the file changed on disk. Saving or discarding deletes the draft. Undo history is not kept.
+- Reading mode and the two-page setting are per user, in the same pdf-state area as a global `pdf-state\_view.json`, with a per-file override only for the last mode used in that file (Stage D).
+
+### Reading comfort (Stages D and G)
+
+- Night mode inverts the page canvas with a CSS filter (`invert(1) hue-rotate(180deg)`) on the canvas only, so the text layer, annotation frames and selection stay as they are; annotation overlays drawn in SVG keep their colours. Sepia is `sepia(0.45) brightness(0.95)` on the canvas with a warm background behind the pages. Both are view-only and never touch the file or the saved annotations. Edge's and Acrobat's "page colour" is the model. Print and export are unaffected.
+- Two-page spread: pages laid out in pairs (1 | 2 3 | 4 ... with an option to start with the cover alone), still one scroll area, the existing card component twice per row, zoom fit to the pair. Page jump, link jumps and the "active page" logic use the row of the page. Disabled while a page is being edited, in Edit mode (reordering and the edit overlays assume one column), and below a width of 900 px.
+- Thumbnails: the Pages panel gets a small canvas per page (about 96 px wide) rendered by pdf.js with `page.render` into an `OffscreenCanvas`-or-canvas at scale about 0.2, only for rows in view (an `IntersectionObserver`, 2 at a time, cached by page id and rotation), with the "Page N" label under it. Blank and merged pages draw a plain rectangle. Edit controls stay.
+
+## Left out, and why
+
+- Opening a PDF++ vault's `&color=` and `&offset=` forms: the keys are ignored (the page still opens). Colour is a PDF++ highlight-and-backlink feature; in Hivemind a highlight's colour is the annotation's.
+- Backlink markers drawn on the PDF where a note links to it (PDF++ "backlink highlighting"): large (needs the notes index to hold PDF links by anchor and a live layer) and not in the requested scope. It is the natural PDF-3 item.
+- Searching for text that moved when a selection link no longer matches: positions are not quotes, and a fuzzy re-anchor can point at the wrong text. The alias carries the quote.
+- A `/NM`-based annotation link: needs the data pdf.js does not expose.
+- Exact-character highlight for a selection link in Stage A: it marks whole text elements. A text item is usually a line fragment, so the mark is a line, not a word.
+- Cross-device sync of last-read state: operational data stays on the machine.
+- Rewriting the note automatically when the PDF changes.
+
+## Stages
+
+Each stage is one commit plus review.
+
+| Stage | Contents | Done when |
+| --- | --- | --- |
+| A | Link forms (build and parse, `pdfAnchor.ts`); the open path carries the place; selection marked briefly, annotation flashed and selected; "Copy link" for the page, the selection and an annotation (toolbar, selection, annotation list); mismatch messages | tests below pass |
+| B | Last-read page, scroll and zoom per file in `pdf-state`; Rust commands, store, restore on open unless a link names a place | reopening a PDF returns to where it was; a link wins |
+| C | PDF drafts in `drafts`: write on change (debounced), restore offer on open, delete on save or discard, quit path counts them | an app restart keeps pending markup and page edits |
+| D | Night and sepia modes (toolbar menu, remembered) | canvas colour changes, overlays unchanged |
+| E | Extract highlights: the block format, a pure builder and refresher (`extract.ts`) with tests, a command that appends a region to a chosen or new note | the region is written; user text is kept in the pure refresh tests |
+| F | Refresh through the UI (button in the annotation sidebar and a command), re-keying after a rewrite, the toast counts | a refresh after an edit in the PDF updates only managed lines |
+| G | Two-page spread and image thumbnails in the Pages panel | both work with link jumps and zoom |
+
+Order: A is first because B to G all want links that open to a place, and E writes them. F follows E; D and G are independent of the rest and can move.
+
+## Tests (Stage A)
+
+- `src/features/pdf/pdfAnchor.test.ts`: parse and build for each form (page, selection, annotation, a mix, junk keys, bad numbers, `|alias`), alias cleaning, round trip.
+- `src/features/pdf/pageRequest.test.ts`: the request carries the place; an anchor reaches the store from `openPage` and `focusTab`.
+- `src/features/pdf/PdfViewer.layers.test.tsx` or a new viewer test: a selection request marks the right elements and clears; an annotation request scrolls, flashes and selects in Edit mode; a bad selection or annotation shows the toast; Copy link writes the link text to the clipboard for a page, a selection and an annotation.
+- `src/lib/note.test.ts` and `src/features/links/resolve.test.ts`: `clickTarget` keeps the new keys, `pdfPlaceOf` reads them.
+
+What needs the running app: that a copied selection link, pasted in a note and followed, marks the text actually selected, at several zooms and on a rotated page and a PDF with ligatures; the flash position; the copy button with the real clipboard; Ctrl+click in a Markdown preview and in live preview.
