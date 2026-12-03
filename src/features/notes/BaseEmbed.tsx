@@ -15,6 +15,17 @@ import { findFile } from "./pictures";
 
 const none = () => undefined;
 
+/** The base `name` names: the page's folder first, then the notebook's root, then any folder (as a page link resolves). */
+export function baseFile(name: string, files: string[], folder: string): string | null {
+  const plain = name.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (folder && !/(^|\/)\.\.?(\/|$)/.test(plain)) {
+    const want = `${folder}/${plain}`.toLowerCase();
+    const own = files.find((f) => f.toLowerCase() === want);
+    if (own) return own;
+  }
+  return findFile(name, files, folder);
+}
+
 /** The file and view `Books.base#List` names. */
 export function splitBaseTarget(target: string): { file: string; view: string } {
   const at = target.indexOf("#");
@@ -25,7 +36,7 @@ export function splitBaseTarget(target: string): { file: string; view: string } 
  *  Give `target` for an embed, or `yaml` for a fence. `eager` is a copy drawn to export: no Open button. */
 export function BaseEmbed({ notebook, files, folder, target, yaml, eager }: { notebook?: string; files: string[]; folder: string; target?: string; yaml?: string; eager?: boolean }) {
   const { file, view } = splitBaseTarget(target ?? "");
-  const path = notebook && target !== undefined ? findFile(file, files, folder) : null;
+  const path = notebook && target !== undefined ? baseFile(file, files, folder) : null;
   const [read, setRead] = useState<{ path: string; text?: string; error?: string } | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {

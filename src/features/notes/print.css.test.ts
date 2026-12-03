@@ -20,6 +20,11 @@ describe("the print rules", () => {
     expect(rules).toContain(".print-root pre { white-space: pre-wrap; overflow-wrap: anywhere; }");
   });
 
+  it("print an embedded base whole: no scroll clipping, wrapping cells (OBS-2 stage I)", () => {
+    expect(rules).toContain(".print-root .base-embed, .print-root .base-embed .base-view, .print-root .base-embed .query-scroll { overflow: visible; max-height: none; }");
+    expect(rules).toContain(".print-root .base-embed th, .print-root .base-embed td { white-space: normal; overflow-wrap: anywhere; }");
+  });
+
   it("let the page run over as many sheets as it needs", () => {
     expect(rules).toContain("html, body { background: #fff !important; height: auto !important; overflow: visible !important; }");
     expect(rules).toMatch(/\.print-root pre, .*\{ break-inside: avoid; \}/);

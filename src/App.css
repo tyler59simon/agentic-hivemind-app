@@ -2319,6 +2319,10 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
   /* What scrolls sideways on screen wraps on paper (Codex review of f38e4c3, P2). */
   .print-root .query-board { overflow: visible; flex-wrap: wrap; }
   .print-root pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* An embedded base prints whole: no scroll clipping, and the cells wrap (OBS-2 stage I). */
+  .print-root .base-embed, .print-root .base-embed .base-view, .print-root .base-embed .query-scroll { overflow: visible; max-height: none; }
+  .print-root .base-embed table { width: 100%; table-layout: auto; }
+  .print-root .base-embed th, .print-root .base-embed td { white-space: normal; overflow-wrap: anywhere; }
   .print-root .mermaid-diagram svg, .print-root .math-display { max-width: 100%; }
 }
 

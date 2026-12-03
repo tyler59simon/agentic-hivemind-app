@@ -59,13 +59,13 @@ async function until(what: () => unknown, label: string) {
   }
   throw new Error(`timed out waiting for ${label}`);
 }
-async function page(text: string, opts: { notebook?: string; eager?: boolean } = {}) {
+async function page(text: string, opts: { notebook?: string; eager?: boolean; folder?: string; files?: string[] } = {}) {
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
   const notebook = "notebook" in opts ? opts.notebook : "nb-1";
   await act(async () => {
-    root!.render(<QueryClientProvider client={client}><PageView text={text} tabId="t" onLink={() => {}} eager={opts.eager} pictures={{ folder: "", files: FILES, notebook }} /></QueryClientProvider>);
+    root!.render(<QueryClientProvider client={client}><PageView text={text} tabId="t" onLink={() => {}} eager={opts.eager} pictures={{ folder: opts.folder ?? "", files: opts.files ?? FILES, notebook }} /></QueryClientProvider>);
   });
   return el;
 }
@@ -170,5 +170,22 @@ describe("a base embedded in Reading", () => {
     const el = await page("![[Library.base]]", { eager: true });
     await until(() => el.querySelector("tbody tr"), "the rows");
     expect([...el.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Open base");
+  });
+
+  it("finds the base in the page's folder before the notebook's root", async () => {
+    files.set("Books.base", BASE.replace("name: Reading", "name: Root"));
+    files.set("Projects/Books.base", BASE.replace("name: Reading", "name: Own"));
+    const el = await page("![[Books.base#Own]]", { folder: "Projects", files: ["Books.base", "Projects/Books.base", "Projects/Plan.md"] });
+    await until(() => el.querySelector("tbody tr"), "the rows");
+    expect(calls.filter((c) => c.cmd === "file_read").map((c) => c.args.path)).toEqual(["Projects/Books.base"]);
+  });
+
+  it("draws an embed whose name or view holds underscores, which Markdown would read as emphasis", async () => {
+    files.set("_Archive_.base", BASE.replace("name: Reading", "name: By _Status_"));
+    const el = await page("![[_Archive_.base#By _Status_]]", { files: ["_Archive_.base"] });
+    await until(() => el.querySelector("tbody tr"), "the rows");
+    expect(el.querySelector(".base-embed")).not.toBeNull();
+    expect(el.querySelector("em")).toBeNull();
+    expect(calls.filter((c) => c.cmd === "file_read").map((c) => c.args.path)).toEqual(["_Archive_.base"]);
   });
 });

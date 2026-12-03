@@ -288,9 +288,16 @@ export const WIKI_PICTURE = "wikipicture:";
 
 /** `![[picture.png]]` becomes a picture; a paragraph that is only `![[Page]]` becomes an embed (`div[data-embed]`).
  *  An embed of a page inside other text stays text, and `remarkWikilinks` then makes it a link. */
-function walkEmbeds(node: MdNode) {
+function walkEmbeds(node: MdNode, source: string) {
   if (!node.children) return;
   node.children = node.children.flatMap((child): MdNode[] => {
+    // A base's name or view can hold `_x_`, which Markdown has already made emphasis: its source span is read instead.
+    const span = child.type === "paragraph" && child.children && !(child.children.length === 1 && child.children[0].type === "text")
+      && child.position?.start.offset !== undefined && child.position.end.offset !== undefined ? source.slice(child.position.start.offset, child.position.end.offset).trim() : null;
+    const spanned = span !== null && /^!\[\[[^\]\n]+\]\]$/.test(span) ? parseEmbed(span) : null;
+    if (child.type === "paragraph" && spanned?.kind === "base") {
+      return [{ type: "baseEmbed", data: { hName: "div", hProperties: { className: ["base-embed"], "data-base-embed": spanned.target } } }];
+    }
     if (child.type === "paragraph" && child.children?.length === 1 && child.children[0].type === "text") {
       const embed = parseEmbed(child.children[0].value ?? "");
       if (embed?.kind === "page") {
@@ -331,13 +338,13 @@ function walkEmbeds(node: MdNode) {
       if (at < text.length) out.push({ type: "text", value: text.slice(at) });
       return out;
     }
-    walkEmbeds(child);
+    walkEmbeds(child, source);
     return [child];
   });
 }
 
 export function remarkEmbeds() {
-  return (tree: MdNode) => walkEmbeds(tree);
+  return (tree: MdNode, file?: { value?: unknown }) => walkEmbeds(tree, typeof file?.value === "string" ? file.value : "");
 }
 
 /** The table's formulas become their results (the cell's own text is the title), and a table named by a block id after it

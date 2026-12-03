@@ -6,7 +6,7 @@ import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RichContext } from "./context";
+import { richRefresh, type RichContext } from "./context";
 import { livePreview } from "../livePreview";
 import { richEditing, richLanguage, richPreview } from "./index";
 
@@ -48,17 +48,13 @@ describe("a base in Live", () => {
 
   it("draws the embed in a list item and in a quote, and a base fence with its YAML as the source", () => {
     const c = ctx();
-    editor(`Intro
-
-- ![[Books.base]]\n\n> ![[Shelf.base#Cards]]\n\n${FENCE}\n\nEnd`, 0, c);
+    editor(`Intro\n\n- ![[Books.base]]\n\n> ![[Shelf.base#Cards]]\n\n${FENCE}\n\nEnd`, 0, c);
     expect(c.drawn).toEqual([["Books.base", "baseEmbed"], ["Shelf.base#Cards", "baseEmbed"], [YAML, "base"]]);
   });
 
   it("draws a base fence inside a list item", () => {
     const c = ctx();
-    editor(`Intro
-
-- ${FENCE.split("\n").join("\n  ")}\n\nEnd`, 0, c);
+    editor(`Intro\n\n- ${FENCE.split("\n").join("\n  ")}\n\nEnd`, 0, c);
     expect(c.drawn).toEqual([[YAML, "base"]]);
   });
 
@@ -74,5 +70,13 @@ describe("a base in Live", () => {
     const c = ctx();
     editor("See ![[Books.base]] for more.\n\nEnd", 0, c);
     expect(c.drawn).toEqual([]);
+  });
+
+  it("draws an embed again when the page's files change (the refresh stamp), so a base created later appears", () => {
+    const c = ctx();
+    const view = editor("Intro\n\n![[Books.base]]\n\nEnd", 0, c);
+    expect(c.drawn).toHaveLength(1);
+    view.dispatch({ effects: richRefresh.of(null) });
+    expect(c.drawn).toHaveLength(2);
   });
 });

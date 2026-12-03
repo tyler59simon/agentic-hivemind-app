@@ -294,7 +294,7 @@ function leaf(d: Draw, node: SyntaxNode, chain: readonly SyntaxNode[], out: Rang
       const spec = embedSpec(embed);
       if (spec) { draw(new MdEmbedWidget(spec, source, lines, [], ctx, d.stamp, marksFor(source, lens))); return; }
       if (embed.kind === "pdf" || embed.kind === "drawing") return;
-      if (embed.kind === "base") { if (ctx.renderQuery) draw(new DataviewWidget(embed.target, source, ctx, "baseEmbed")); return; }
+      if (embed.kind === "base") { if (ctx.renderQuery) draw(new DataviewWidget(embed.target, source, ctx, "baseEmbed", d.stamp)); return; }
       draw(embed.kind === "picture"
         ? new PictureWidget(source, ctx.pictureUrl(embed.src, embed.wiki), embed.alt, embed.width, true, embed.src, lead)
         : new EmbedWidget(embed.target, embed.heading, ctx, d.stamp, embed.block));
@@ -390,7 +390,7 @@ function draw(d: Draw, node: SyntaxNode, { from, to }: Block, out: Range<Decorat
       if (spec) { out.push(replaceBlock(new MdEmbedWidget(spec, source, [source], [], ctx, d.stamp, { first: "", rest: "" })).range(from, to)); return; }
       if (embed.kind === "pdf" || embed.kind === "drawing") return;
       if (embed.kind === "base") {
-        if (ctx.renderQuery) out.push(replaceBlock(new DataviewWidget(embed.target, source, ctx, "baseEmbed")).range(from, to));
+        if (ctx.renderQuery) out.push(replaceBlock(new DataviewWidget(embed.target, source, ctx, "baseEmbed", d.stamp)).range(from, to));
         return;
       }
       out.push(replaceBlock(embed.kind === "picture"
