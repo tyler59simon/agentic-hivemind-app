@@ -105,7 +105,7 @@ describe("the alias stays literal in Reading", () => {
     const { default: remarkParse } = await import("remark-parse");
     const { default: remarkGfm } = await import("remark-gfm");
     const { remarkWikilinks, WIKI_PREFIX } = await import("../viewer/remarkWikilinks");
-    const tree = unified().use(remarkParse).use(remarkGfm).use(remarkWikilinks).runSync(unified().use(remarkParse).use(remarkGfm).parse(md)) as { children: unknown[] };
+    const tree = unified().use(remarkParse).use(remarkGfm).use(remarkWikilinks).runSync(unified().use(remarkParse).use(remarkGfm).parse(md)) as unknown;
     const found: { url: string; label: string }[] = [];
     const walk = (n: any) => {
       if (n.type === "link" && String(n.url).startsWith(WIKI_PREFIX)) found.push({ url: decodeURIComponent(n.url.slice(WIKI_PREFIX.length)), label: n.children.map((c: any) => c.value).join("") });
