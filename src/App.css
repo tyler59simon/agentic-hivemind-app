@@ -2045,6 +2045,26 @@ button.owner-chip { cursor: pointer; }
 /* What is drawn keeps the size it was drawn at, stretched to the card until the page is drawn again at the new zoom. */
 .pdf-page-inner { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .pdf-page-canvas { display: block; width: 100%; height: 100%; }
+/* Page colour (PDF-2 Stage D). A filter on the page canvas only: the text layer, link and search marks, the vector overlays and the edit frames are
+   other elements and keep their colours. Night inverts and turns the hue back, so a dark page with its colours near the original (a yellow
+   highlight drawn into the canvas stays yellow); a photo is inverted with the page and looks like a negative, which is the known limit of a
+   filter. The card and the area take the colour behind the page, so a page not drawn yet is not a white flash. Thumbnails and the file are not
+   touched: they are not `.pdf-page-canvas`. */
+.pdf-pages-scroll[data-pdf-mode="night"] { background: #0f0f10; }
+.pdf-pages-scroll[data-pdf-mode="night"] .pdf-page-card { background: #121212; box-shadow: 0 2px 12px rgba(0, 0, 0, .6); }
+.pdf-pages-scroll[data-pdf-mode="night"] .pdf-page-canvas { filter: invert(1) hue-rotate(180deg); }
+.pdf-pages-scroll[data-pdf-mode="sepia"] { background: #e7dcc3; }
+.pdf-pages-scroll[data-pdf-mode="sepia"] .pdf-page-card { background: #f4ecd8; }
+.pdf-pages-scroll[data-pdf-mode="sepia"] .pdf-page-canvas { filter: sepia(.45) brightness(.95); }
+/* Marks over a dark page: a pending highlight multiplies with the page on a light one and would vanish on a dark one; the selection, the
+   typed text of an overlay and the page number need a lighter touch. */
+polygon.pdf-markup-pending { mix-blend-mode: multiply; }
+.pdf-pages-scroll[data-pdf-mode="night"] polygon.pdf-markup-pending { mix-blend-mode: normal; }
+.pdf-pages-scroll[data-pdf-mode="night"] .pdf-text-layer ::selection { background: rgba(120, 170, 255, .5); }
+.pdf-pages-scroll[data-pdf-mode="night"] .pdf-text-layer span.hit { background: rgba(250, 204, 21, .55); }
+.pdf-pages-scroll[data-pdf-mode="night"] :is(.pdf-text-box, .pdf-annot-item) :is(textarea, span:not(.pdf-annot-note-glyph)) { background: rgba(255, 255, 255, .9); }
+.pdf-pages-scroll[data-pdf-mode="night"] .pdf-page-badge { background: rgba(40, 40, 42, .85); color: #cbd5e1; }
+.pdf-mode-select { font-size: .82rem; padding: var(--sp-3) var(--sp-5); }
 /* The pdf.js text layer is laid out in the unrotated page and turned by the rule for its rotation; `--total-scale-factor` is the drawn scale. */
 .pdf-text-layer, .pdf-annot-layer { position: absolute; left: 0; top: 0; overflow: clip; transform-origin: 0 0; --scale-round-x: 1px; --scale-round-y: 1px; }
 .pdf-text-layer[data-main-rotation="90"], .pdf-annot-layer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
@@ -2313,6 +2333,8 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
 .print-root { display: none; }
 @media print {
   body > :not(.print-root) { display: none !important; }
+  /* A page colour of the PDF view is never printed. */
+  .pdf-page-canvas { filter: none !important; }
   html, body { background: #fff !important; height: auto !important; overflow: visible !important; }
   .print-root { display: block; background: #fff; color: #000; }
   .print-root .note.page-view { max-width: none; padding: 0; }

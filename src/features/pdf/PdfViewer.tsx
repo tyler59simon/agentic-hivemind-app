@@ -31,6 +31,7 @@ import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex,
 import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
 import { clampPlace, getPlace, putPlace, type ReadingPlace } from "../../lib/pdfState";
 import { SignatureModal } from "./SignatureModal";
+import { READING_MODES, parseMode, usePdfView, type ReadingMode } from "./readingView";
 import {
   addPdfAnnotation, addPdfMarkup, changePdfAnnotation, clearPdfPage, deletePdfPage, removePdfMarkup, updatePdfMarkup, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
   CERTIFIED_REASON, forbidsMarkup, reorderPdfPages, rotatePdfPage, setPdfFormValue, SIGNED_REASON, undoPdf, updatePdfAnnotation, usePdfStore, type PdfSession,
@@ -987,7 +988,7 @@ function PdfPageCard({
             const [tl, tr, bl, br] = [0, 2, 4, 6].map((o) => pts(q * 8 + o));
             const key = `${m.id}-${q}`;
             if (m.subtype === "Highlight") {
-              return <polygon key={key} className="pdf-markup-pending" data-markup={m.id} points={[tl, tr, br, bl].map((p) => p.join(",")).join(" ")} fill={m.color} fillOpacity={m.opacity} style={{ mixBlendMode: "multiply" }} />;
+              return <polygon key={key} className="pdf-markup-pending" data-markup={m.id} points={[tl, tr, br, bl].map((p) => p.join(",")).join(" ")} fill={m.color} fillOpacity={m.opacity} />;
             }
             const [a, b] = m.subtype === "Underline" ? [bl, br] : [[(tl[0] + bl[0]) / 2, (tl[1] + bl[1]) / 2], [(tr[0] + br[0]) / 2, (tr[1] + br[1]) / 2]];
             return <line key={key} className="pdf-markup-pending" data-markup={m.id} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={m.color} strokeWidth={Math.max(1, scale)} />;
@@ -1495,6 +1496,14 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
 
   // Zoom (DOC-ZOOM). The document keeps its zoom; a fit mode follows the size of the scrolling area and page 1.
   const { zoom, setZoom } = useDocZoom(tab);
+  // The page colour (Stage D): the user's last choice, unless the reader chose another in this file, which is kept with the place.
+  const globalMode = usePdfView((s) => s.mode);
+  const [fileMode, setFileMode] = useState<ReadingMode | null>(null);
+  const mode = fileMode ?? globalMode;
+  const modeRestored = useRef<ReadingMode | null>(null);
+  const modeRef = useRef(fileMode);
+  modeRef.current = fileMode;
+  const chooseMode = (m: ReadingMode) => { modeRestored.current = null; setFileMode(m); usePdfView.getState().setMode(m); };
   const [area, setArea] = useState({ w: 0, h: 0 });
   const [firstPage, setFirstPage] = useState<{ w: number; h: number } | null>(null);
   const measureArea = useCallback(() => {
@@ -1890,6 +1899,8 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   useEffect(() => {
     placeStarted.current = placeReady.current = linkAsked.current = false;
     lastPlace.current = placeSaved.current = null;
+    setFileMode(null);
+    modeRestored.current = null;
   }, [key]);
   useEffect(() => {
     if (placeStarted.current || !baseDoc || !pages.length) return;
@@ -1897,6 +1908,8 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
     if (wantedPlace) linkAsked.current = true;
     void getPlace(file).then((stored) => {
       placeReady.current = true;
+      // The colour chosen in this file comes back even when a link named the place.
+      if (stored?.mode) { modeRestored.current = stored.mode; setFileMode(stored.mode); }
       if (!stored || linkAsked.current || usePdfStore.getState().goto[key]) return;
       if (stored.zoom !== undefined) setZoom(stored.zoom);
       setRestoreTo(clampPlace(stored, pages.length));
@@ -1919,7 +1932,7 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
     if (!placeReady.current) return;
     const here = readAnchor(scrollRef.current);
     if (!here) return;
-    lastPlace.current = { page: here.page + 1, frac: Math.round(Math.min(1, Math.max(0, here.frac)) * 1000) / 1000, zoom: zoomRef.current, at: Date.now() };
+    lastPlace.current = { page: here.page + 1, frac: Math.round(Math.min(1, Math.max(0, here.frac)) * 1000) / 1000, zoom: zoomRef.current, ...(modeRef.current ? { mode: modeRef.current } : {}), at: Date.now() };
   }, []);
   useEffect(() => {
     const el = scrollRef.current;
@@ -1943,6 +1956,13 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
     const timer = setTimeout(saveNow, PLACE_SAVE_MS);
     return () => clearTimeout(timer);
   }, [zoom, saveNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A colour chosen in this file is part of the place too; the one that came back with the place is not written again.
+  useEffect(() => {
+    if (!placeReady.current || restoreTo || fileMode === null || fileMode === modeRestored.current) return;
+    noteReading();
+    const timer = setTimeout(saveNow, PLACE_SAVE_MS);
+    return () => clearTimeout(timer);
+  }, [fileMode, saveNow]); // eslint-disable-line react-hooks/exhaustive-deps
   // On close: the place last noted is kept now.
   useEffect(() => saveNow, [saveNow]);
 
@@ -2207,6 +2227,13 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
         <span className="canvas-sep" aria-hidden />
         <TabZoomControl tab={tab} paged />
         <span className="canvas-sep" aria-hidden />
+        <select
+          className="pdf-mode-select" aria-label="Page colour" title="Page colour: light, night or sepia (view only; the file, saves and thumbnails are not tinted)"
+          value={mode} onChange={(e) => { const m = parseMode(e.target.value); if (m) chooseMode(m); }}
+        >
+          {READING_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+        </select>
+        <span className="canvas-sep" aria-hidden />
         <button type="button" onClick={copyHereLink} title="Copy a link to the selected text, or to this page, to paste into a note">
           <Link2 size="1em" aria-hidden /> Copy link
         </button>
@@ -2337,7 +2364,7 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
           </aside>
         )}
 
-        <div className="pdf-pages-scroll" ref={scrollRef} onMouseUp={() => { if (isMarkupTool(tool)) applySelection(tool); }}>
+        <div className="pdf-pages-scroll" ref={scrollRef} data-pdf-mode={mode} onMouseUp={() => { if (isMarkupTool(tool)) applySelection(tool); }}>
           {!baseDoc && !loadError ? (
             <div className="center muted">Loading PDF pages…</div>
           ) : (
