@@ -14,7 +14,7 @@ import { DocumentHeader, HISTORY_MODE } from "../editor/DocumentHeader";
 import { BinaryHistory } from "../history/BinaryHistory";
 import { saveBinaryCopy, trashPath } from "../notes/actions";
 import { DeleteConfirm } from "../notes/DeleteConfirm";
-import { openPdf, pdfBytesWithEdits, pdfKey, restorePdfSnapshot, savePdfSession, usePdfStore } from "./store";
+import { discardPdfOffer, discardPdfRestored, dismissPdfNotice, openPdf, pdfBytesWithEdits, pdfKey, restorePdfOffer, restorePdfSnapshot, savePdfSession, usePdfStore } from "./store";
 
 const PdfViewer = lazy(() => import("./PdfViewer"));
 
@@ -151,6 +151,25 @@ export function PdfTab({ tab }: { tab: Tab }) {
           </div>
         </div>
       )}
+      {session.notice && (
+        <div className="banner note-banner">
+          {session.notice}
+          <div className="actions">
+            <button type="button" onClick={() => dismissPdfNotice(key)}>Keep them</button>
+            <button type="button" onClick={() => void discardPdfRestored(key)}>Discard them</button>
+          </div>
+        </div>
+      )}
+      {session.draftOffer && (
+        <div className="banner warn note-banner">
+          This PDF changed on disk since unsaved changes to it were kept ({new Date(session.draftOffer.savedAt || 0).toLocaleString()}). They were made to the older file, so they are not applied.
+          <div className="actions">
+            <button type="button" disabled={dirty} title={dirty ? "Save or undo your changes first" : undefined} onClick={() => restorePdfOffer(key)}>Apply them to this file</button>
+            <button type="button" onClick={() => discardPdfOffer(key)}>Discard them</button>
+          </div>
+        </div>
+      )}
+      {session.draftWarn && <div className="banner warn note-banner">{session.draftWarn}</div>}
       {session.error && <div className="banner error note-banner">{session.error}</div>}
 
       {mode === "history" ? (

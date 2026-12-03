@@ -7,6 +7,7 @@ import { appendPdfMarkup, pdfAnnotate, pdfBytes, pdfMeta, restorePdfVersion, sav
 import type { Stamp } from "../../lib/notebooks";
 import { useWorkspace } from "../../workspace/store";
 import { annotTarget, markupOpacity } from "./markup";
+import { deletePdfDraft, draftFits, fromBase64, getPdfDraft, putPdfDraft, sameFile, type PdfDraft } from "./pdfDraft";
 import type { PdfPlace } from "./pdfAnchor";
 import type { PdfAnnotEdit, PdfAnnotation, PdfEdits, PdfFormFieldInfo, PdfMarkup, PdfPageSpec } from "./pdfWriter";
 
@@ -37,6 +38,12 @@ export interface PdfSession {
   version: number;
   /** Names the typing that made the last edit: further typing in the same field extends that edit instead of adding an undo step each. */
   typing?: string | null;
+  /** Said above the PDF: unsaved changes came back from a draft (PDF-2 Stage C). */
+  notice?: string | null;
+  /** A draft made against another version of the file: restoring it or discarding it is the user's choice. */
+  draftOffer?: PdfDraft | null;
+  /** Why the unsaved changes are not being kept as a draft (too large, or the write failed). */
+  draftWarn?: string | null;
   error: string | null;
 }
 
@@ -124,10 +131,14 @@ function setSession(key: string, fn: (cur: PdfSession) => PdfSession) {
 }
 
 export async function openPdf(ref: FileRef, force = false): Promise<void> {
+  watchDrafts();
   const key = pdfKey(ref);
   usePdfStore.setState((s) => ({ refs: { ...s.refs, [key]: ref } }));
   const cur = usePdfStore.getState().sessions[key];
   if (!force && cur && cur.status !== "error") return;
+  // Reloading a session with unsaved changes (after a save, or Reload from disk) ends them, and so their draft.
+  if (cur && isPdfDirty(cur)) dropDraft(key, ref);
+  const fresh = !cur;
   setSession(key, (p) => ({ ...p, status: "loading", saving: false, error: null }));
   try {
     const meta = await pdfMeta(ref.notebook, ref.path);
@@ -183,12 +194,127 @@ export async function openPdf(ref: FileRef, force = false): Promise<void> {
       past: [],
       future: [],
       version: p.version + 1,
+      notice: null,
+      draftOffer: null,
+      draftWarn: null,
       error: null,
     }));
+    if (fresh && !ro) await meetDraft(key, ref);
   } catch (e) {
     if (!usePdfStore.getState().refs[key]) return;
     setSession(key, (p) => ({ ...p, status: "error", saving: false, error: e instanceof Error ? e.message : String(e) }));
   }
+}
+
+// ---- Drafts of unsaved edits (PDF-2 Stage C) ----
+
+const DRAFT_DELAY_MS = 1000;
+const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const draftRevs = new Map<string, number>();
+let watching = false;
+
+const timeOf = (iso: string) => (iso ? new Date(iso).toLocaleString() : "an earlier session");
+
+/** The edits of `key` are written now (when there are any) and the write is waited for. */
+export async function flushPdfDraft(key: string): Promise<void> {
+  clearTimeout(draftTimers.get(key));
+  draftTimers.delete(key);
+  const { sessions, refs } = usePdfStore.getState();
+  const s = sessions[key], ref = refs[key];
+  if (!s || !ref || !s.stamp || !isPdfDirty(s)) return;
+  // The draft on disk is the one the user has yet to restore or discard: it is not written over.
+  if (s.draftOffer) {
+    const why = "Restore or discard the earlier unsaved changes first: until then these changes are not kept as a draft.";
+    if (s.draftWarn !== why) setSession(key, (p) => ({ ...p, draftWarn: why }));
+    return;
+  }
+  try {
+    await putPdfDraft(ref, { stamp: s.stamp, edits: s.edits, mergedSources: s.mergedSources, savedMarkups: s.savedMarkups });
+    if (usePdfStore.getState().sessions[key]?.draftWarn) setSession(key, (p) => ({ ...p, draftWarn: null }));
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    if (usePdfStore.getState().sessions[key] && usePdfStore.getState().sessions[key].draftWarn !== why) setSession(key, (p) => ({ ...p, draftWarn: why }));
+  }
+}
+
+/** Every pending write now (a window closing). */
+export const flushPdfDrafts = (): Promise<void> => Promise.all([...draftTimers.keys()].map(flushPdfDraft)).then(() => undefined);
+
+/** The edits of `key` are over (saved, reloaded or discarded): its draft goes, and a write waiting for it is cancelled. */
+function dropDraft(key: string, ref: FileRef) {
+  clearTimeout(draftTimers.get(key));
+  draftTimers.delete(key);
+  draftRevs.delete(key);
+  void deletePdfDraft(ref);
+}
+
+/** Keep the edits of every session as a draft, 1 second after the last change. Started by the first open. */
+function watchDrafts() {
+  if (watching) return;
+  watching = true;
+  usePdfStore.subscribe((state) => {
+    for (const [key, s] of Object.entries(state.sessions)) {
+      if (!isPdfDirty(s)) { draftRevs.delete(key); continue; }
+      if (draftRevs.get(key) === s.rev) continue;
+      draftRevs.set(key, s.rev);
+      clearTimeout(draftTimers.get(key));
+      draftTimers.set(key, setTimeout(() => void flushPdfDraft(key), DRAFT_DELAY_MS));
+    }
+  });
+  if (typeof window !== "undefined") window.addEventListener("pagehide", () => void flushPdfDrafts());
+}
+
+/** A PDF opened for the first time in this run: a draft made against this very file comes back as unsaved changes, with a notice; one made
+ *  against another version of the file is offered, never applied. */
+async function meetDraft(key: string, ref: FileRef) {
+  const draft = await getPdfDraft(ref);
+  const s = usePdfStore.getState().sessions[key];
+  if (!draft || !s || !s.stamp || !usePdfStore.getState().refs[key]) return;
+  if (sameFile(draft.stamp, s.stamp) && draftFits(draft, s.basePages) && !isPdfDirty(s)) {
+    setSession(key, (p) => ({
+      ...p, edits: draft.edits, mergedSources: draft.merged.map(fromBase64), savedMarkups: draft.savedMarkups, status: "dirty", rev: p.rev + 1, past: [], future: [],
+      notice: `Unsaved changes from ${timeOf(draft.savedAt)} came back.`,
+    }));
+  } else {
+    setSession(key, (p) => ({ ...p, draftOffer: draft }));
+  }
+}
+
+/** The notice above the PDF is read. */
+export function dismissPdfNotice(key: string) {
+  setSession(key, (p) => ({ ...p, notice: null }));
+}
+
+/** Use the draft the offer holds on the file as it is now. Changes to annotations already in the file are left out (they name objects of the
+ *  older file), and so is any draft that does not fit the pages the file has now. */
+export function restorePdfOffer(key: string) {
+  const s = usePdfStore.getState().sessions[key];
+  const draft = s?.draftOffer;
+  if (!s || !draft || isPdfDirty(s)) return;
+  if (!draftFits(draft, s.basePages)) {
+    setSession(key, (p) => ({ ...p, draftOffer: null, notice: "Those changes use pages this file no longer has, so they cannot be applied. They were discarded." }));
+    discardPdfOffer(key, false);
+    return;
+  }
+  const left = (draft.edits.annotEdits ?? []).length;
+  setSession(key, (p) => ({
+    ...p, draftOffer: null, draftWarn: null, edits: { ...draft.edits, annotEdits: [] }, mergedSources: draft.merged.map(fromBase64), savedMarkups: [], status: "dirty", rev: p.rev + 1, past: [], future: [],
+    notice: `Unsaved changes from ${timeOf(draft.savedAt)} were applied to the changed file.${left ? ` ${left} change${left === 1 ? "" : "s"} to annotations already in the file ${left === 1 ? "was" : "were"} left out.` : ""}`,
+  }));
+}
+
+/** Throw away the draft of the offer (or, with `clear` false, only its draft file: the caller has set its own notice). */
+export function discardPdfOffer(key: string, clear = true) {
+  const ref = usePdfStore.getState().refs[key];
+  draftRevs.delete(key);
+  if (clear) setSession(key, (p) => ({ ...p, draftOffer: null, draftWarn: null, notice: null }));
+  if (ref) void deletePdfDraft(ref);
+}
+
+/** Throw away the changes that came back from a draft: the file is read again and the draft deleted. */
+export async function discardPdfRestored(key: string) {
+  const ref = usePdfStore.getState().refs[key];
+  if (ref) await openPdf(ref, true);
 }
 
 export function mutatePdf(key: string, fn: (edits: PdfEdits) => PdfEdits, typing: string | null = null) {
@@ -477,7 +603,10 @@ export async function savePdfSession(key: string, opts: { forceOverwrite?: boole
     if (!rewrite && !payload.length) {
       // Nothing to write (markup made and undone): the session is clean again. Markup that an earlier save appended needs a reload.
       if (latest.savedMarkups.length || latest.status === "stale") await openPdf(ref, true);
-      else setSession(key, (p) => (p.rev === saveRev ? { ...p, status: "clean", error: null } : p));
+      else {
+        setSession(key, (p) => (p.rev === saveRev ? { ...p, status: "clean", error: null } : p));
+        if (usePdfStore.getState().sessions[key]?.status === "clean") dropDraft(key, ref);
+      }
       return true;
     }
     setSession(key, (p) => ({ ...p, saving: true, error: null }));
@@ -562,6 +691,8 @@ export function retargetPdf(notebook: string, from: string, to: string) {
       if (nextPath === null) continue;
       const nextKey = pdfKey({ notebook, path: nextPath });
       const sess = sessions[key];
+      // The draft is under the old path's key: it goes, and the session's next change writes one under the new key.
+      if (sess && isPdfDirty(sess)) { dropDraft(key, ref); draftRevs.delete(nextKey); }
       delete sessions[key];
       delete refs[key];
       if (sess) sessions[nextKey] = sess;
@@ -603,6 +734,7 @@ export function exportPdfSession(key: string): PdfMoved | null {
 export function adoptPdfSession(moved: PdfMoved) {
   const key = pdfKey(moved.ref);
   const { baseBytes, mergedSources, ...rest } = moved.session;
+  watchDrafts();
   usePdfStore.setState((st) => ({ refs: { ...st.refs, [key]: moved.ref } }));
   setSession(key, (p) => ({ ...rest, baseBytes: baseBytes?.slice() ?? null, mergedSources: mergedSources.map((b) => b.slice()), saving: false, version: p.version + 1 }));
 }
