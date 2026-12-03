@@ -45,6 +45,7 @@ import { ZoomBadge } from "./ui/ZoomBadge";
 import { unsavedBinaryFiles, unsavedUntitled, useWorkspace } from "./workspace/store";
 import { startDocumentSync } from "./documents/sync";
 import { onIndexProgress } from "./features/search/indexState";
+import { onOcrProgress, resumeOcr, type OcrProgress } from "./features/pdf/ocr";
 import type { IndexProgress } from "./lib/noteindex";
 import { draftsPending, flushAllDrafts, onDraftLost, setLmStore } from "./documents/store";
 import { flushWindowDrafts } from "./documents/flush";
@@ -245,7 +246,10 @@ function useLiveRefresh(enabled: boolean) {
       }),
       listen<{ ref: string }>("open-note", (e) => useWorkspace.getState().openNote(e.payload.ref)),
       listen<IndexProgress>("index-progress", (e) => onIndexProgress(client, e.payload)),
+      // PDF-3 Stage C: text recognition of a scanned PDF, started by the user.
+      listen<OcrProgress>("ocr-progress", (e) => onOcrProgress(client, e.payload)),
     ];
+    void resumeOcr();
     // Linked skills sync when the window gets focus, at most once every 10 seconds. Errors only go to the console.
     let last = 0;
     const onFocus = () => {

@@ -133,6 +133,24 @@ describe("PdfTab & PdfStore", () => {
     expect(unsavedBinaryFiles(useWorkspace.getState())).toBe(false);
   });
 
+  it("offers Recognize text in the more menu, and asks the command to read this file (PDF-3 Stage C)", async () => {
+    const ref = { notebook: "nb-1", path: "Scan.pdf" };
+    useWorkspace.getState().openTab({ kind: "file", file: ref, mode: "preview" });
+    const tab = useWorkspace.getState().panes[0].tabs[0];
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    await act(async () => {
+      root!.render(<QueryClientProvider client={new QueryClient()}><FileTab tab={tab} /></QueryClientProvider>);
+    });
+    await until(() => el.querySelectorAll(".pdf-page-card").length === 2);
+    await act(async () => { el.querySelector<HTMLButtonElement>('button[aria-label="PDF actions"]')!.click(); });
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === "Recognize text");
+    expect(item).toBeTruthy();
+    await act(async () => { item!.click(); });
+    expect(calls.find((c) => c.cmd === "ocr_recognize")?.args).toEqual({ notebook: "nb-1", path: "Scan.pdf", lang: null, first: null, last: null });
+  });
+
   it("jumps to a page smoothly, and without animation when the system asked for less motion (DESK-A11Y A4)", async () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;

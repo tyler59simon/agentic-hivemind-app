@@ -55,7 +55,8 @@ tauri-winrt-notification = "=0.8.1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Print to PDF (platform/print/win.rs), pinned to the versions Tauri itself uses so its webview types match.
 webview2-com = "=0.39.1"
-windows = "=0.62.2"
+# PDF-3 Stage C: Windows.Media.Ocr (ocr/win.rs) reads a SoftwareBitmap built from a DataWriter buffer.
+windows = { version = "=0.62.2", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Print to PDF (platform/print/mac.rs), the versions Tauri itself uses.

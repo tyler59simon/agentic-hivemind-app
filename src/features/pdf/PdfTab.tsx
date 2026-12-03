@@ -16,6 +16,7 @@ import { saveBinaryCopy, trashPath } from "../notes/actions";
 import { DeleteConfirm } from "../notes/DeleteConfirm";
 import { discardPdfOffer, discardPdfRestored, dismissPdfNotice, openPdf, pdfBytesWithEdits, pdfKey, restorePdfOffer, restorePdfSnapshot, savePdfSession, usePdfStore } from "./store";
 
+import { ocrInfoQuery, startOcr, useOcr } from "./ocr";
 import { PdfTextStatus } from "./PdfTextStatus";
 
 const PdfViewer = lazy(() => import("./PdfViewer"));
@@ -36,6 +37,9 @@ export function PdfTab({ tab }: { tab: Tab }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const loose = isLoose(ref);
+  // "Recognize text" in the more menu (PDF-3 Stage C): for a file in a notebook, on a platform that has an OCR engine, one job at a time.
+  const ocrInfo = useQuery({ ...ocrInfoQuery(), enabled: !loose });
+  const ocrRunning = useOcr((s) => s.job?.state === "running");
   const tree = useQuery({ ...treeQuery(ref.notebook), enabled: !loose });
   const files = useMemo(() => (tree.data ? tree.data.entries.filter((e) => e.kind !== "dir").map((e) => e.path) : undefined), [tree.data]);
   const notebook = notebooks.data?.find((n) => n.id === ref.notebook);
@@ -130,6 +134,9 @@ export function PdfTab({ tab }: { tab: Tab }) {
                         if (saved) toast(`Saved copy as ${fileName(saved.path)}`);
                       })().catch((e) => toast(classify(e).message, "error"));
                     })}
+                    {!loose && ocrInfo.data?.supported !== false && (
+                      <li><button role="menuitem" disabled={ocrRunning} title={ocrRunning ? "Text recognition is already running" : "Read the text of the pages that have none, so search finds this file. The PDF is not changed."} onClick={() => { close(); void startOcr(ref); }}>Recognize text</button></li>
+                    )}
                     {item(`Show in ${fileManager()}`, () => revealFile(ref.notebook, ref.path).catch((e) => toast(classify(e).message, "error")))}
                     {item("Open with default app", () => revealFile(ref.notebook, ref.path, true).catch((e) => toast(classify(e).message, "error")))}
                     {item("Hex view", () => updateTab(tab.id, { mode: "hex" }))}

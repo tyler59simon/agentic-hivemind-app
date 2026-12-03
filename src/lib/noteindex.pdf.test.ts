@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { pdfSuffix, pdfTextLine, type PdfTextStatus } from "./noteindex";
 
-const status = (over: Partial<PdfTextStatus>): PdfTextStatus => ({ status: "ok", pages: 12, indexed: 12, textPages: 12, note: "", ...over });
+const status = (over: Partial<PdfTextStatus>): PdfTextStatus => ({ status: "ok", pages: 12, indexed: 12, textPages: 12, ocrPages: 0, note: "", ...over });
 
 describe("pdfSuffix", () => {
   it("is the file's own extension for a PDF and nothing for any other page", () => {
@@ -21,6 +21,11 @@ describe("pdfTextLine", () => {
 
   it("says when a limit cut the reading", () => {
     expect(pdfTextLine(status({ status: "truncated", pages: 3000, indexed: 2000, note: "only the first 2000 pages are read" }))).toBe("Text partly indexed: 2000 of 3000 pages, truncated (only the first 2000 pages are read)");
+  });
+
+  it("says how many pages have text from OCR (PDF-3 Stage C)", () => {
+    expect(pdfTextLine(status({ pages: 3, indexed: 3, textPages: 3, ocrPages: 3 }))).toBe("Text from OCR: 3 of 3 pages");
+    expect(pdfTextLine(status({ pages: 10, indexed: 10, textPages: 10, ocrPages: 4 }))).toBe("Text indexed: 6 of 10 pages, plus 4 from OCR");
   });
 
   it("says a scan has no text layer", () => {

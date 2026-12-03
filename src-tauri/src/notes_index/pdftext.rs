@@ -2,7 +2,8 @@
 //! `scripts/fetch-pdfium.mjs`) reads it. When the library is missing the index still lists the PDF by name and logs why
 //! its text was skipped. The reading runs behind `Engine` so the limits, the skip and the retry are tested without the
 //! library.
-use pdfium_render::prelude::{Pdfium, PdfiumError};
+use crate::ocr::Bitmap;
+use pdfium_render::prelude::{PdfRenderConfig, Pdfium, PdfiumError};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -79,6 +80,28 @@ impl Extracted {
 
 pub trait Engine: Send + Sync {
     fn extract(&self, bytes: &[u8], limits: &Limits) -> Extracted;
+
+    /// Pages in the document (stage C, for OCR).
+    fn page_count(&self, _bytes: &[u8]) -> Result<u32, String> {
+        Err("this engine cannot read pages".into())
+    }
+
+    /// Draw the pages `pages` (numbered from 1) at `dpi`, no more than `max_side` pixels on the long side, and hand each to
+    /// `each`, which answers whether to go on. One document load for all pages. A page that cannot be drawn is handed over as
+    /// an error.
+    fn render(&self, _bytes: &[u8], _pages: &[u32], _dpi: f32, _max_side: u32, _each: &mut dyn FnMut(u32, Result<Bitmap, String>) -> bool) -> Result<(), String> {
+        Err("this engine cannot draw pages".into())
+    }
+}
+
+/// The size in pixels to draw a page of `w` by `h` points at `dpi`, scaled down when the long side would pass `max_side`.
+pub fn pixel_size(w: f32, h: f32, dpi: f32, max_side: u32) -> (u32, u32) {
+    let mut scale = dpi / 72.0;
+    let long = w.max(h) * scale;
+    if long > max_side as f32 {
+        scale *= max_side as f32 / long;
+    }
+    (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1))
 }
 
 /// A page's text with line ends as `\n`, runs of blank space made one, no control characters and no replacement characters.
@@ -188,6 +211,28 @@ impl Engine for PdfiumEngine {
             // `all()` asks for the rectangle (0, 0, width, height), which misses a rotated page and a MediaBox that does not start at 0.
             Ok(text.chars().iter().filter_map(|c| c.unicode_char()).collect())
         })
+    }
+
+    fn page_count(&self, bytes: &[u8]) -> Result<u32, String> {
+        let doc = self.pdfium.load_pdf_from_byte_slice(bytes, None).map_err(|e| format!("{e:?}"))?;
+        Ok(doc.pages().len() as u32)
+    }
+
+    fn render(&self, bytes: &[u8], pages: &[u32], dpi: f32, max_side: u32, each: &mut dyn FnMut(u32, Result<Bitmap, String>) -> bool) -> Result<(), String> {
+        let doc = self.pdfium.load_pdf_from_byte_slice(bytes, None).map_err(|e| format!("{e:?}"))?;
+        let all = doc.pages();
+        for &n in pages {
+            let drawn = (|| {
+                let page = all.get(n as i32 - 1).map_err(|e: PdfiumError| format!("page {n}: {e:?}"))?;
+                let (w, h) = pixel_size(page.width().value, page.height().value, dpi, max_side);
+                let bitmap = page.render_with_config(&PdfRenderConfig::new().set_target_size(w as i32, h as i32)).map_err(|e| format!("page {n}: {e:?}"))?;
+                Ok(Bitmap { width: bitmap.width() as u32, height: bitmap.height() as u32, rgba: bitmap.as_rgba_bytes() })
+            })();
+            if !each(n, drawn) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -421,7 +466,7 @@ pub mod tests {
     }
 
     /// A small valid PDF with one line of Helvetica text per page (`None` leaves a page empty).
-    fn text_pdf(pages: &[Option<&str>]) -> Vec<u8> {
+    pub fn text_pdf(pages: &[Option<&str>]) -> Vec<u8> {
         text_pdf_with(pages, "[0 0 300 200]", "", "20 100")
     }
 

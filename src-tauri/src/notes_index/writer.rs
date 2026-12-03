@@ -41,11 +41,19 @@ struct Found {
 pub struct Reach<'a> {
     root: &'a Path,
     protected: &'a Protected,
+    /// Where OCR results are kept (stage C): the app's folder once it is set, so a PDF read again gets its recognised pages.
+    ocr: Option<PathBuf>,
 }
 
 impl<'a> Reach<'a> {
     pub fn new(root: &'a Path, protected: &'a Protected) -> Self {
-        Reach { root, protected }
+        Reach { root, protected, ocr: crate::ocr::store::dir() }
+    }
+
+    #[cfg(test)]
+    fn with_ocr(mut self, dir: &Path) -> Self {
+        self.ocr = Some(dir.to_path_buf());
+        self
     }
 
     pub fn file(&self, rel: &str) -> Result<PathBuf, String> {
@@ -331,10 +339,82 @@ pub fn index_file_with(conn: &Connection, sem: &Semantic, reach: &Reach, noteboo
             insert_fts.execute(params![conn.last_insert_rowid(), text]).map_err(sql)?;
         }
     }
+    if pdf.is_some() && !hash.is_empty() && let Some(dir) = &reach.ocr {
+        merge_ocr(conn, id, dir, &hash)?;
+    }
     // A PDF has no structure to cut and its title is a file name: no meaning-search units (and no re-reading to embed one).
     let cut = if kind == "pdf" { Vec::new() } else { units::cut(&page.title, &page.lines) };
     store_units(conn, sem, id, &cut)?;
     Ok(Outcome::Indexed)
+}
+
+/// Put the recognised pages kept for a PDF with this hash into its text rows (`source = 'ocr'`): only for pages that have no text
+/// of their own, inside the document's page count and the file's text budget. The `ocr` rows made before go first, so a result
+/// that changed or was removed is followed. The file's `fts` body is made again from all the page rows, and a scan that had
+/// no text (`empty`) becomes `ok` when OCR gave it some (and the other way when the OCR rows are gone).
+fn merge_ocr(conn: &Connection, id: i64, dir: &Path, hash: &str) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    conn.prepare_cached("DELETE FROM pdf_fts WHERE rowid IN (SELECT rowid FROM pdf_pages WHERE page = ?1 AND source = 'ocr')").map_err(sql)?.execute([id]).map_err(sql)?;
+    let removed = conn.prepare_cached("DELETE FROM pdf_pages WHERE page = ?1 AND source = 'ocr'").map_err(sql)?.execute([id]).map_err(sql)?;
+    let mut added = 0usize;
+    if let Some(record) = crate::ocr::store::load(dir, hash) {
+        let pages: i64 = conn.query_row("SELECT pages FROM pdf_docs WHERE page = ?1", [id], |r| r.get(0)).unwrap_or(0);
+        let (have, mut used): (std::collections::HashSet<i64>, usize) = {
+            let mut stmt = conn.prepare_cached("SELECT n, length(text) FROM pdf_pages WHERE page = ?1").map_err(sql)?;
+            let rows: Vec<(i64, i64)> = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql)?.collect::<Result<_, _>>().map_err(sql)?;
+            (rows.iter().map(|r| r.0).collect(), rows.iter().map(|r| r.1 as usize).sum())
+        };
+        let mut insert = conn.prepare_cached("INSERT INTO pdf_pages (page, n, source, text) VALUES (?1, ?2, 'ocr', ?3)").map_err(sql)?;
+        let mut insert_fts = conn.prepare_cached("INSERT INTO pdf_fts (rowid, body) VALUES (?1, ?2)").map_err(sql)?;
+        for (n, page) in &record.pages {
+            let n = *n as i64;
+            if n < 1 || (pages > 0 && n > pages) || have.contains(&n) {
+                continue;
+            }
+            let mut text = page.text();
+            if text.is_empty() {
+                continue;
+            }
+            let room = super::pdftext::MAX_PAGE_TEXT.min(super::pdftext::MAX_TEXT.saturating_sub(used));
+            if room == 0 {
+                break;
+            }
+            if text.len() > room {
+                let mut at = room;
+                while !text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                text.truncate(at);
+            }
+            used += text.len();
+            insert.execute(params![id, n, text]).map_err(sql)?;
+            insert_fts.execute(params![conn.last_insert_rowid(), text]).map_err(sql)?;
+            added += 1;
+        }
+    }
+    if added == 0 && removed == 0 {
+        return Ok(());
+    }
+    let texts: Vec<String> = conn.prepare_cached("SELECT text FROM pdf_pages WHERE page = ?1 ORDER BY n").map_err(sql)?.query_map([id], |r| r.get(0)).map_err(sql)?.collect::<Result<_, _>>().map_err(sql)?;
+    conn.prepare_cached("UPDATE fts SET body = ?1 WHERE rowid = ?2").map_err(sql)?.execute(params![texts.join("\n"), id]).map_err(sql)?;
+    let (empty, ok) = (super::pdftext::Status::Empty.as_str(), super::pdftext::Status::Ok.as_str());
+    if added > 0 {
+        conn.prepare_cached("UPDATE pdf_docs SET status = ?1, note = '' WHERE page = ?2 AND status = ?3").map_err(sql)?.execute(params![ok, id, empty]).map_err(sql)?;
+    } else if texts.is_empty() {
+        conn.prepare_cached("UPDATE pdf_docs SET status = ?1, note = 'no page has text' WHERE page = ?2 AND status = ?3").map_err(sql)?.execute(params![empty, id, ok]).map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// A recognition just finished for the PDF at `rel`: bring its text rows up to date from the kept result without reading the
+/// file again. Nothing happens when the index has no row for it.
+pub fn apply_ocr(conn: &Connection, notebook: &str, rel: &str, dir: &Path) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let row: Option<(i64, String)> = conn.query_row("SELECT id, sha256 FROM pages WHERE notebook = ?1 AND path = ?2 AND kind = 'pdf'", params![notebook, rel], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+    let Some((id, hash)) = row else { return Ok(()) };
+    let tx = conn.unchecked_transaction().map_err(sql)?;
+    merge_ocr(&tx, id, dir, &hash)?;
+    tx.commit().map_err(sql)
 }
 
 /// Make the units of page `id` what `cut` says. A unit whose text is the same as before keeps its row and its vector; the
@@ -1017,5 +1097,168 @@ mod tests {
             assert_eq!(got.note, engine.3);
         }
         assert_eq!(query::pdf_text_status(&s.conn, "nb", "other.pdf").unwrap(), None);
+    }
+
+    // ---- stage C: OCR pages in the index -------------------------------------------------------------------------------
+
+    use crate::ocr::store::{self, Record};
+    use crate::ocr::{OcrLine, OcrPage};
+
+    fn ocr_page(text: &str) -> OcrPage {
+        OcrPage { width: 100, height: 100, lines: text.lines().map(|l| OcrLine { text: l.to_string(), words: vec![] }).collect() }
+    }
+
+    fn ocr_record(pages: &[(u32, &str)]) -> Record {
+        Record { lang: "en-US".into(), engine: "fake".into(), pages: pages.iter().map(|(n, t)| (*n, ocr_page(t))).collect() }
+    }
+
+    impl Setup {
+        fn ocr_dir(&self) -> PathBuf {
+            self.dir.join("ocr")
+        }
+
+        fn hash(&self) -> String {
+            self.conn.query_row("SELECT sha256 FROM pages", [], |r| r.get(0)).unwrap()
+        }
+
+        fn index_ocr(&self, mode: Mode, engine: Result<&dyn Engine, &str>) -> Outcome {
+            let root = self.dir.join("nb");
+            let meta = std::fs::metadata(root.join("a.pdf")).unwrap();
+            let known = known_page(&self.conn, "nb", "a.pdf");
+            let reach = Reach::new(&root, &self.protected).with_ocr(&self.ocr_dir());
+            index_file_with(&self.conn, &self.sem, &reach, "nb", "a.pdf", "pdf", meta.len(), mtime_of(&meta), known.as_ref(), mode, engine).unwrap()
+        }
+
+        fn sources(&self) -> Vec<(i64, String)> {
+            let mut stmt = self.conn.prepare("SELECT n, source FROM pdf_pages ORDER BY n").unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        }
+    }
+
+    #[test]
+    fn a_scan_read_with_a_kept_ocr_result_has_ocr_pages_and_search_opens_it_at_the_page() {
+        let s = setup();
+        // Three pages, none with a text layer.
+        s.put(b"\x0c\x0c");
+        s.index_ocr(Mode::Scan, Ok(&Fake));
+        assert_eq!(s.status().0, "empty");
+        assert!(s.hits("zebra").is_empty());
+        // The result is kept by the file's hash, and the file is read again (Rebuild index).
+        store::save(&s.ocr_dir(), &s.hash(), &ocr_record(&[(1, "cover sheet"), (3, "scanned ledger\nzebra totals")])).unwrap();
+        s.index_ocr(Mode::Force, Ok(&Fake));
+        assert_eq!(s.sources(), [(1, "ocr".to_string()), (3, "ocr".to_string())]);
+        assert_eq!(s.status().0, "ok");
+        assert_eq!(s.place("zebra"), (Some(3), "scanned ledger\n*zebra* totals".to_string()));
+        assert_eq!(s.found("ledger"), ["pdf:a.pdf"], "the file's own search sees the text too");
+        let st = query::pdf_text_status(&s.conn, "nb", "a.pdf").unwrap().unwrap();
+        assert_eq!((st.pages, st.text_pages, st.ocr_pages), (3, 2, 2));
+    }
+
+    #[test]
+    fn a_page_with_a_text_layer_keeps_its_own_text_and_ocr_fills_the_others() {
+        let s = setup();
+        s.put(b"typed words\x0c\x0cthird");
+        store::save(&s.ocr_dir(), &crate::files::sha256(b"typed words\x0c\x0cthird"), &ocr_record(&[(1, "ocr should not replace"), (2, "scanned middle"), (9, "beyond the end")])).unwrap();
+        s.index_ocr(Mode::Scan, Ok(&Fake));
+        assert_eq!(s.sources(), [(1, "text".to_string()), (2, "ocr".to_string()), (3, "text".to_string())]);
+        assert_eq!(s.rows()[0].1, "typed words");
+        assert!(s.hits("beyond").is_empty(), "a page past the document is ignored");
+        assert_eq!(s.place("middle").0, Some(2));
+    }
+
+    #[test]
+    fn applying_a_new_result_follows_it_without_reading_the_file_and_a_removed_one_goes() {
+        let s = setup();
+        let counting = Counting(AtomicUsize::new(0));
+        s.put(b"\x0c");
+        s.index_ocr(Mode::Scan, Ok(&counting));
+        assert_eq!(counting.0.load(Ordering::SeqCst), 1);
+        let hash = s.hash();
+        store::save(&s.ocr_dir(), &hash, &ocr_record(&[(2, "kiwi harvest")])).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        assert_eq!(counting.0.load(Ordering::SeqCst), 1, "the PDF engine was not asked again");
+        assert_eq!(s.place("kiwi").0, Some(2));
+        assert_eq!(s.status().0, "ok");
+        // A second run replaces the page's text.
+        store::save(&s.ocr_dir(), &hash, &ocr_record(&[(2, "mango harvest")])).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        assert!(s.hits("kiwi").is_empty());
+        assert_eq!(s.place("mango").0, Some(2));
+        // Without the result the scan has no text again.
+        std::fs::remove_file(s.ocr_dir().join(format!("{hash}.json"))).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        assert!(s.hits("mango").is_empty());
+        assert_eq!(s.status().0, "empty");
+        assert_eq!(s.conn.query_row("SELECT count(*) FROM pdf_fts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        // A file the index does not know is left alone.
+        apply_ocr(&s.conn, "nb", "other.pdf", &s.ocr_dir()).unwrap();
+    }
+
+    #[test]
+    fn a_changed_file_does_not_get_the_old_result() {
+        let s = setup();
+        s.put(b"\x0c");
+        s.index_ocr(Mode::Scan, Ok(&Fake));
+        store::save(&s.ocr_dir(), &s.hash(), &ocr_record(&[(2, "kiwi harvest")])).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        assert_eq!(s.place("kiwi").0, Some(2));
+        // The bytes change: a new hash has no result, so the OCR text is gone.
+        s.put(b"\x0c\x0c");
+        s.index_ocr(Mode::Compare, Ok(&Fake));
+        assert!(s.hits("kiwi").is_empty());
+        assert_eq!(s.status().0, "empty");
+        // A copy with the first bytes back gets it again: the result follows the content, not the name.
+        s.put(b"\x0c");
+        s.index_ocr(Mode::Compare, Ok(&Fake));
+        assert_eq!(s.place("kiwi").0, Some(2));
+    }
+
+    /// The whole path with the real engines: a generated scan is empty for the index, Windows reads its pages, the result is kept by
+    /// hash, and search finds the file at the right page. Skipped without PDFium or without an OCR language.
+    #[cfg(windows)]
+    #[test]
+    fn a_scanned_pdf_is_found_by_search_after_recognition_at_the_page_that_has_the_word() {
+        let Some(pdf) = crate::ocr::tests::scanned_pdf(&["Quarterly budget review", "Appendix zebra"]) else {
+            eprintln!("skipped: PDFium is not fetched");
+            return;
+        };
+        let ocr = crate::ocr::system();
+        if ocr.languages().is_empty() {
+            eprintln!("skipped: no Windows OCR language is installed");
+            return;
+        }
+        let engine = super::super::pdftext::engine().unwrap();
+        let s = setup();
+        s.put(&pdf);
+        s.index_ocr(Mode::Scan, Ok(engine));
+        assert_eq!(s.status(), ("empty".to_string(), 2, 2));
+        assert!(s.hits("zebra").is_empty(), "a scan has no text before recognition");
+        let todo = crate::ocr::job::select(2, &query::pdf_layer_pages(&s.conn, "nb", "a.pdf").unwrap(), None);
+        assert_eq!(todo, [1, 2]);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let out = crate::ocr::job::run(engine, &pdf, &todo, &*ocr, "", &cancel, &mut |_, _| {}).unwrap();
+        store::save(&s.ocr_dir(), &s.hash(), &out.record).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        let hit = &s.hits("zebra")[0];
+        assert_eq!((hit.path.as_str(), hit.page), ("a.pdf", Some(2)));
+        assert_eq!(s.place("budget").0, Some(1));
+        let st = query::pdf_text_status(&s.conn, "nb", "a.pdf").unwrap().unwrap();
+        assert_eq!((st.status.as_str(), st.pages, st.text_pages, st.ocr_pages), ("ok", 2, 2, 2));
+        // Rebuild index reads the PDF again and keeps the recognised text (same hash).
+        s.index_ocr(Mode::Force, Ok(engine));
+        assert_eq!(s.place("zebra").0, Some(2));
+    }
+
+    #[test]
+    fn the_text_limit_of_a_page_applies_to_ocr_pages() {
+        let s = setup();
+        s.put(b"\x0c");
+        s.index_ocr(Mode::Scan, Ok(&Fake));
+        let long = "word ".repeat(super::super::pdftext::MAX_PAGE_TEXT / 5 + 100);
+        store::save(&s.ocr_dir(), &s.hash(), &ocr_record(&[(1, long.trim_end()), (2, "second page words")])).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        let first: i64 = s.conn.query_row("SELECT length(text) FROM pdf_pages WHERE n = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(first as usize, super::super::pdftext::MAX_PAGE_TEXT);
+        assert_eq!(s.place("second").0, Some(2));
     }
 }

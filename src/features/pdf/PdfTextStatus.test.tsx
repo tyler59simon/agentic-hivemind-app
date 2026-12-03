@@ -33,7 +33,7 @@ async function line(file: { notebook: string; path: string }, reply: unknown): P
   return el.querySelector(".pdf-text-status")?.textContent ?? null;
 }
 const ref = { notebook: "nb-1", path: "Reports/Q3.pdf" };
-const row = (status: string, over: Record<string, unknown> = {}) => ({ status, pages: 10, indexed: 10, textPages: 10, note: "", ...over });
+const row = (status: string, over: Record<string, unknown> = {}) => ({ status, pages: 10, indexed: 10, textPages: 10, ocrPages: 0, note: "", ...over });
 
 describe("the PDF text status line", () => {
   it("asks the index about the file and says how many pages are indexed", async () => {

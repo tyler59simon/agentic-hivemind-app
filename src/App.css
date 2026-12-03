@@ -2025,6 +2025,8 @@ button.owner-chip { cursor: pointer; }
 .file-editor:has(> .pdf-shell) { display: flex; flex-direction: column; overflow: hidden; }
 .pdf-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; outline: none; }
 .pdf-text-status { margin: 0; padding: var(--sp-4) .75rem; border-bottom: 1px solid var(--border); }
+.pdf-text-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-right: .75rem; }
+.pdf-text-row .pdf-text-status { border-bottom: none; }
 .pdf-toolbar { display: flex; flex-wrap: wrap; gap: var(--sp-6); align-items: center; padding: var(--sp-7) .75rem; border-bottom: 1px solid var(--border); background: var(--bg-alt); }
 .pdf-toolbar button { font-size: .82rem; padding: var(--sp-4) var(--sp-9); display: inline-flex; align-items: center; gap: var(--sp-5); }
 .pdf-toolbar button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--fg); }

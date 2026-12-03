@@ -1,6 +1,6 @@
 # PDF-3: the native PDF engine
 
-Status: design written 2026-12-03. Stages A and B are built; the rest is planned.
+Status: design written 2026-12-03. Stages A, B and C are built; the rest is planned.
 
 The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read annotations, PDF-2 tied PDFs to the notes. PDF-3 adds a native engine behind them for five things the webview cannot do: PDF text in the notes index, OCR of scanned pages, true redaction, printing from the PDF tab, and signature verification. References: Acrobat (all five), Obsidian (core has no PDF text search; the Omnisearch and Text Extractor community plugins add it, Text Extractor also runs OCR through its own helper).
 
@@ -141,7 +141,7 @@ Each stage is one commit plus review.
 | --- | --- | --- |
 | A | `fetch-pdfium.mjs`, the runtime loader and an engine trait (`notes_index/pdftext.rs`), index `VERSION` 13 with `pdf_docs` and `pdf_pages`, PDF files indexed as kind `pdf` with limits, retry once the engine appears, tests with a fake engine, and with a PDF generated in the test (the four annotation fixtures in `src/features/pdf/fixtures` have no text layer) when the binary is present | a PDF's words are found by search (and skipped with a logged reason when the binary is missing) |
 | B (built) | Per-page FTS, `Hit.page`, results open at `#page=N`, the `pdf` kind in the filter and the quick switcher, bundling the DLL and its licence files (`bundle.resources` overlay), the status line in the PDF tab and Settings | clicking a hit opens the matching page; an installed build has the text |
-| C | `OcrEngine` trait, Windows implementation, rasterising, the `ocr\<sha256>.json` store, "Recognize text" command and progress, index reads OCR pages | a scanned fixture is found by search after Recognize text |
+| C (built) | `OcrEngine` trait, Windows implementation, rasterising, the `ocr\<sha256>.json` store, "Recognize text" command and progress, index reads OCR pages | a scanned fixture is found by search after Recognize text |
 | D | Redaction: the marked-area tool, content removal in PDFium, verification, signature warning, output as a new file | the verification passes on text, image and vector fixtures; the white box warning points to it |
 | E | Print from the PDF tab | prints a range through the dialog, in batches |
 | F | Signature verification on Windows, the panel, the unchanged-since-signing check | the signed fixtures show their states |
@@ -199,8 +199,48 @@ Not done in Stage B:
 - A PDF has no icon in the lists; the `.pdf` extension tells it apart.
 - macOS and Linux paths for the library are written from Tauri's documented resource locations and were not run on those systems.
 
+## Stage C as built (2026-12-03)
+
+Index. `VERSION` stays 14: no table changed. `pdf_pages.source` already allowed `ocr`; Stage C writes it. `PdfTextStatus` (the `index_pdf_text` answer) gains `ocrPages`, the pages whose text came from OCR; `textPages` counts text-layer and OCR pages together.
+
+Code (all under `src-tauri/src/`).
+
+- `ocr/mod.rs`: the `OcrEngine` trait (`name`, `languages`, `recognize(&Bitmap, lang) -> Result<OcrPage, OcrError>`), `Bitmap` (RGBA), `OcrPage` (image size and lines of words with boxes in image pixels), `OcrError` (`Unsupported`, `NoLanguage`, `Failed`), `no_language_message`, `system()` and the `Unsupported` engine used off Windows (stage G replaces it on macOS; Linux keeps it). Test fixtures: `FakeOcr` and `scanned_pdf`, which draws a generated text PDF with PDFium at 300 dpi and embeds each page as a Flate gray image, so the file has no text layer (a few KB).
+- `ocr/win.rs`: `WindowsOcr` over `Windows.Media.Ocr.OcrEngine` through the `windows` crate (`=0.62.2`, features `Foundation`, `Foundation_Collections`, `Globalization`, `Graphics_Imaging`, `Media_Ocr`, `Storage_Streams` added in `Cargo.toml`). The RGBA page goes through a `DataWriter` buffer into a `SoftwareBitmap` (Bgra8). An empty language uses `TryCreateFromUserProfileLanguages`, a tag uses `TryCreateFromLanguage`; a null engine is `NoLanguage`. Words keep their `BoundingRect`.
+- `ocr/job.rs`: the logic apart from Tauri: `select` (pages without a text layer, inside an optional range), `check` (file over 64 MB, nothing to do, more than 200 pages), `run` (draw, read, progress, cancel), `merge` (a rerun in the same language and engine keeps the pages it did not redo, another language starts over) and `One`, the single-job slot.
+- `ocr/store.rs`: `<app data>/ocr/<sha256>.json` as `{ lang, engine, pages: { "<n>": { width, height, lines: [{ text, words: [{ text, x, y, w, h }] }] } } }`, written beside and renamed over, names checked as 64 hex digits, `load` refreshes the file's time, `prune` keeps the 200 most recently used (run at start). `set_dir` is called in `lib.rs` before the index starts.
+- `ocr/commands.rs`: `ocr_recognize(notebook, path, lang?, first?, last?)`, `ocr_cancel`, `ocr_state`, `ocr_info`; the `ocr-progress` event carries `{ notebook, path, state, done, total, message }` with state `running`, `done`, `cancelled` or `error`.
+- `notes_index/pdftext.rs`: the `Engine` trait gained `page_count` and `render` (one document load, a callback per page, 300 dpi, 3,000 pixels on the long side by `pixel_size`); `PdfiumEngine` implements them with `render_with_config` and `as_rgba_bytes`. No `image` feature of `pdfium-render` was needed.
+- `notes_index/writer.rs`: `merge_ocr` and `apply_ocr`. The indexer reads the kept result by the file's hash (`Reach` carries the folder) when it reads a PDF, so a Rebuild index keeps recognised text, and the `Job::Ocr` of the writer thread applies a fresh result without reading the file again. `query::pdf_layer_pages` lists the pages that have a text layer.
+
+Behaviour.
+
+- Only on request: the PDF tab's "Recognize text" button and the item of the same name in the tab's more menu call `ocr_recognize`. The indexer and the startup scan never recognise anything.
+- The button shows when the status is `empty`, or when the status is `ok`, some pages have no text and none was recognised yet. It does not show on a platform without an engine, for an encrypted or unreadable file, or for a file outside every notebook. While a job runs the line shows "Recognizing text: N of M pages" and a Cancel button; the button of another file is disabled.
+- The job does the pages that have no text layer (the index's `source = 'text'` rows decide), inside the range when `first` or `last` is given. It refuses a file over 64 MB, a file with nothing to do, and more than 200 pages to do. One job runs in the whole app; a second start is refused with the name of the file that is running.
+- It runs on its own thread, so the window stays responsive. Cancel stops before the next page, and the pages already read are kept and indexed. A page that fails is noted in the end message and the others go on; a job in which no page could be read is an error.
+- A job ends with a toast and a line under the status line, for example "Recognised text on 3 of 3 pages." or "Cancelled after 1 of 3 pages; the 1 read are kept."
+- Language: the user's Windows profile languages. When none has the OCR feature installed the job stops with: "No text recognition language is installed for your Windows languages. In Windows, open Settings, Time & language, Language & region, choose a language, Language options, and install its "Optical character recognition" feature." A tag that is not installed says so by name. The `lang` argument exists in the command; the tab does not offer a picker.
+- Index: OCR text goes into `pdf_pages` with `source = 'ocr'` and into `pdf_fts` and the file's `fts.body`, only for pages that have no text layer of their own, inside the page count, under the same 64 KiB per page and 2 MiB per file limits. A scan whose status was `empty` becomes `ok`; when the result goes, it is `empty` again. Search finds the file and opens it at the recognised page (`Hit.page`), through the Stage B code.
+- Changed file: the result is keyed by the file's SHA-256. After an edit the new hash has no result and the OCR text leaves the index; the same bytes under another name or in another folder keep it.
+- Status line: "Text from OCR: N of M pages" when every page with text came from OCR, and "Text indexed: A of M pages, plus N from OCR" when the file has both.
+- The PDF is not changed and has no invisible text layer.
+
+Tests. Rust: `ocr/mod.rs` (fake engine, language message, unsupported engine, `pixel_size`, the scanned fixture, real Windows OCR), `ocr/job.rs` (selection, limits, progress, cancel, missing language, a failed page, merge, one job at a time), `ocr/store.rs` (hash keying, atomic save, refused names, damaged file, prune), `ocr/commands.rs` (info), `notes_index/writer.rs` (OCR rows with `source = 'ocr'`, text layer wins, apply without reading the file, removal, changed file and same content, page limit, and the whole path with the real engines). The real Windows tests skip with a printed reason when PDFium is not fetched or no OCR language is installed. TypeScript: `src/features/pdf/PdfTextStatus.ocr.test.tsx` (button shown only when useful, start arguments, progress, Cancel, end messages, missing language), an assertion in `PdfTab.test.tsx` for the more menu, and the OCR lines in `src/lib/noteindex.pdf.test.ts`.
+
+Not done in Stage C:
+
+- No page range or language picker in the UI; `first`, `last` and `lang` exist on the command only. A file with more than 200 pages without text cannot be done from the tab.
+- Search does not highlight the recognised words in the viewer; the word boxes are stored for it and nothing reads them yet.
+- Only the pages without a text layer are recognised; there is no "redo all pages" option, and a rerun does the pages that still have no text layer, including ones recognised before.
+- No other engine: Apple Vision (stage G) and Linux have none, and the tab hides the offer there.
+- Results are not shown or cleared in Settings; they are pruned to 200 files only.
+- A cancel takes effect between pages; a page that is being read finishes.
+- Not tested on a build without PDFium (the command answers that the PDF engine is missing).
+
 ## What needs the running app
 
+- Stage C: that "Recognize text" on a real scanned PDF in the dev app shows progress and Cancel, ends with the toast, changes the line to "Text from OCR: N of M pages", and that a word from the scan then finds the PDF in the search pane and opens it at the right page; that closing and reopening the window during a job picks the progress up (`ocr_state`); that `%APPDATA%\dev.hivemind.app\ocr\<sha256>.json` appears; and what the message says on a machine with no OCR language pack.
 - That an installed build (`node scripts/install-local.mjs`) has `pdfium\pdfium.dll`, `LICENSE` and `licenses\` beside the executable, loads it, and searches PDF text; and that `node scripts/fetch-pdfium.mjs` then `npm run build:app` works from a clean checkout.
 - That clicking a PDF hit in the search pane opens the PDF scrolled to the page shown in the detail, and that the PDF tab's status line matches `pdf_docs` for a text PDF, a scan and a build without the DLL.
 - That the dev app, after Stage A, indexes the PDFs of a real notebook with the fetched DLL (status `ok`, counts in `pdf_docs`) and that a word from inside a PDF finds the file in the search pane and the quick switcher.

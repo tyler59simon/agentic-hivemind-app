@@ -79,6 +79,8 @@ enum Job {
     Paths(Root, Vec<String>),
     /// Give every page without vectors its vectors, with the model installed now.
     Embed,
+    /// A recognition finished for this PDF (notebook id, path): read its kept result into the text rows.
+    Ocr(String, String),
     /// Answers once every job before it is done (tests).
     #[cfg_attr(not(test), allow(dead_code))]
     Barrier(Sender<()>),
@@ -186,6 +188,11 @@ impl Index {
         }
     }
 
+    /// The kept OCR result of the PDF `rel` is new: put its pages in the PDF's text rows (the file is not read again).
+    pub fn apply_ocr(&self, notebook: &str, rel: &str) {
+        self.send(Job::Ocr(notebook.to_string(), rel.to_string()));
+    }
+
     /// Wait until the writer has done everything sent before this call.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn flush(&self) {
@@ -261,6 +268,10 @@ fn run(mut conn: Connection, jobs: Receiver<Job>, shared: Arc<Shared>, emit: Emi
                 let mut report = |done, total| set(Progress { state: "scanning", phase: "meaning", done, total, error: None });
                 writer::embed_pass(&mut conn, &shared.semantic, &roots, &mut report)
             }
+            Job::Ocr(notebook, rel) => match crate::ocr::store::dir() {
+                Some(dir) => writer::apply_ocr(&conn, notebook, rel, &dir).map(|_| writer::Pass::default()),
+                None => Ok(writer::Pass::default()),
+            },
             Job::Barrier(_) => Ok(writer::Pass::default()),
         }));
         set(idle(match outcome {

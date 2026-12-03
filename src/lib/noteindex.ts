@@ -25,8 +25,8 @@ export const pdfSuffix = (kind: PageKind, path: string): string => (kind === "pd
 /** The text status of a PDF in the index (PDF-3 Stage B). `status` is `ok`, `truncated`, `empty`, `encrypted`, `error` or `no-engine`. */
 export interface PdfTextStatus {
   status: "ok" | "truncated" | "empty" | "encrypted" | "error" | "no-engine";
-  /** Pages in the file, pages whose text was read, and pages that have text. */
-  pages: number; indexed: number; textPages: number;
+  /** Pages in the file, pages whose text was read, pages that have text (text layer or OCR), and of those the pages whose text came from OCR. */
+  pages: number; indexed: number; textPages: number; ocrPages: number;
   /** Why the status is not plain `ok`. */
   note: string;
 }
@@ -36,7 +36,14 @@ export function pdfTextLine(s: PdfTextStatus | null | undefined): string {
   if (!s) return "Text not indexed yet";
   const of = `${s.indexed} of ${s.pages} pages`;
   switch (s.status) {
-    case "ok": return s.note ? `Text indexed: ${of} (${s.note})` : `Text indexed: ${of}`;
+    case "ok": {
+      // PDF-3 Stage C: some or all of the text came from OCR.
+      if (s.ocrPages > 0) {
+        const layer = s.textPages - s.ocrPages;
+        return layer > 0 ? `Text indexed: ${layer} of ${s.pages} pages, plus ${s.ocrPages} from OCR` : `Text from OCR: ${s.ocrPages} of ${s.pages} pages`;
+      }
+      return s.note ? `Text indexed: ${of} (${s.note})` : `Text indexed: ${of}`;
+    }
     case "truncated": return `Text partly indexed: ${of}, truncated${s.note ? ` (${s.note})` : ""}`;
     case "empty": return "No text layer: search finds this file by name only";
     case "encrypted": return "Text not indexed: the file needs a password";

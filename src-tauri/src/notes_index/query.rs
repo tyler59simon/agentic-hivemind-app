@@ -462,19 +462,29 @@ pub struct PdfTextStatus {
     /// Pages in the file, and pages whose text was read.
     pub pages: u32,
     pub indexed: u32,
-    /// Pages that have text.
+    /// Pages that have text, from the text layer or from OCR.
     pub text_pages: u32,
+    /// Of those, the pages whose text came from OCR (stage C).
+    pub ocr_pages: u32,
     /// Why the status is not plain `ok`: a limit, an error or the missing library.
     pub note: String,
+}
+
+/// The pages (numbered from 1) of the PDF `path` of `notebook` that have a text layer, as the index read it. OCR pages are not
+/// in it, so a new recognition does the pages that are still without a text layer.
+pub fn pdf_layer_pages(conn: &Connection, notebook: &str, path: &str) -> rusqlite::Result<std::collections::HashSet<u32>> {
+    let mut stmt = conn.prepare("SELECT g.n FROM pages p JOIN pdf_pages g ON g.page = p.id WHERE p.notebook = ?1 AND p.path = ?2 AND g.source = 'text'")?;
+    let rows = stmt.query_map(params![notebook, path], |r| r.get::<_, u32>(0))?;
+    rows.collect()
 }
 
 /// The text status of the PDF `path` of `notebook`; None when the index has no row for it (not read yet, or not a PDF).
 pub fn pdf_text_status(conn: &Connection, notebook: &str, path: &str) -> rusqlite::Result<Option<PdfTextStatus>> {
     use rusqlite::OptionalExtension;
     conn.query_row(
-        "SELECT d.status, d.pages, d.indexed, d.note, (SELECT count(*) FROM pdf_pages g WHERE g.page = p.id) FROM pages p JOIN pdf_docs d ON d.page = p.id WHERE p.notebook = ?1 AND p.path = ?2",
+        "SELECT d.status, d.pages, d.indexed, d.note, (SELECT count(*) FROM pdf_pages g WHERE g.page = p.id), (SELECT count(*) FROM pdf_pages g WHERE g.page = p.id AND g.source = 'ocr') FROM pages p JOIN pdf_docs d ON d.page = p.id WHERE p.notebook = ?1 AND p.path = ?2",
         params![notebook, path],
-        |r| Ok(PdfTextStatus { status: r.get(0)?, pages: r.get(1)?, indexed: r.get(2)?, note: r.get(3)?, text_pages: r.get(4)? }),
+        |r| Ok(PdfTextStatus { status: r.get(0)?, pages: r.get(1)?, indexed: r.get(2)?, note: r.get(3)?, text_pages: r.get(4)?, ocr_pages: r.get(5)? }),
     )
     .optional()
 }
