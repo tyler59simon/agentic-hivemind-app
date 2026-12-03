@@ -30,6 +30,8 @@ export interface RedactDialogProps {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** History keeps no version of a file over 16 MB (`MAX_SNAPSHOT` in `history.rs`), so such a file cannot be replaced from here. */
+const HISTORY_LIMIT = 16 * 1024 * 1024;
 
 export function RedactDialog({ file, bytes, stamp, marks, ignored, signed, dirty, loose, onClose, onDone }: RedactDialogProps) {
   const [strip, setStrip] = useState(true);
@@ -54,8 +56,7 @@ export function RedactDialog({ file, bytes, stamp, marks, ignored, signed, dirty
       setResult(out);
       setStage("done");
       onDone();
-      if (out.replaced) await openPdf(file, true);
-      else openPage(out.saved);
+      // The report is shown first; the copy opens, or the replaced file is read again, when it is dismissed.
       toast(out.replaced ? "Redacted the PDF and replaced the original; the old version is in History." : "Redacted copy saved.");
     } catch (e) {
       setStage("ask");
@@ -63,9 +64,18 @@ export function RedactDialog({ file, bytes, stamp, marks, ignored, signed, dirty
     }
   };
 
+  /** Leave the report: a replaced file is read again, and the copy opens when asked for. */
+  const finish = (openCopy: boolean) => {
+    if (result?.replaced) void openPdf(file, true);
+    else if (openCopy && result?.saved) openPage(result.saved);
+    onClose();
+  };
+  // A file that is signed, or too big for History to keep a copy of, is saved as a copy only; Rust refuses the replace as well.
+  const canReplace = !loose && !dirty && !signed && stamp.size <= HISTORY_LIMIT;
+
   if (stage === "done" && result) {
     return (
-      <Modal title="Redactions applied" onClose={onClose}>
+      <Modal title="Redactions applied" onClose={() => finish(false)}>
         <div className="pdf-redact-done">
           {redactionLines(result.report).map((l) => <p key={l}>{l}</p>)}
           {result.report.warnings.length > 0 && (
@@ -77,7 +87,11 @@ export function RedactDialog({ file, bytes, stamp, marks, ignored, signed, dirty
           <p>Checked on the written file:</p>
           <ul aria-label="Redaction checks">{result.report.checks.map((c) => <li key={c}>{c}</li>)}</ul>
         </div>
-        <div className="actions"><button className="primary" autoFocus onClick={onClose}>Close</button></div>
+        <div className="actions">
+          <button onClick={() => finish(false)}>Close</button>
+          {!result.replaced && <button className="primary" autoFocus onClick={() => finish(true)}>Open the copy</button>}
+          {result.replaced && <button className="primary" autoFocus onClick={() => finish(false)}>Done</button>}
+        </div>
       </Modal>
     );
   }
@@ -120,7 +134,8 @@ export function RedactDialog({ file, bytes, stamp, marks, ignored, signed, dirty
       </div>
       <div className="actions">
         <button onClick={onClose} disabled={running}>Cancel</button>
-        {!loose && !dirty && <button disabled={running || blocked} onClick={() => setStage("replace")} title="Write the redacted file over this one. The old version is kept in History.">Replace the original…</button>}
+        {canReplace && <button disabled={running || blocked} onClick={() => setStage("replace")} title="Write the redacted file over this one. The old version is kept in History.">Replace the original…</button>}
+        {!canReplace && !loose && !dirty && <span className="small" role="note">{signed ? "A signed PDF is saved as a copy only." : "This PDF is too large for History to keep, so it is saved as a copy only."}</span>}
         <button className="primary" autoFocus disabled={running || blocked} onClick={() => void run("copy")}>Redact and save a copy…</button>
       </div>
     </Modal>

@@ -15,6 +15,8 @@ pub struct Cleaned {
     pub fields: u32,
     pub signatures: u32,
     pub warnings: Vec<String>,
+    /// The words the checks search for: the ones given plus the text of the annotations and fields that were removed.
+    pub needles: Vec<String>,
 }
 
 fn name_is(d: &Dictionary, key: &[u8], want: &[u8]) -> bool {
@@ -107,16 +109,47 @@ fn resources_mut<'a>(doc: &'a mut Document, loc: Loc) -> Option<&'a mut Dictiona
     }
 }
 
-/// Drop `/XObject` entries that the pages marked here no longer draw. Only resource sets used by an edited page are touched, and a set
-/// is left alone when any page that shares it cannot be read.
-fn prune_xobjects(doc: &mut Document, pages: &[ObjectId], edited: &HashSet<ObjectId>) {
-    let mut used: HashMap<Loc, Option<HashSet<Vec<u8>>>> = HashMap::new();
-    let mut touched: HashSet<Loc> = HashSet::new();
+/// A page's `/XObject` dictionary: written in a resource set (`In`) or an object of its own (`Ind`). Pages that share one share its
+/// entries, so what a page uses is counted per dictionary.
+#[derive(Hash, PartialEq, Eq, Clone, Copy)]
+enum XKey {
+    Ind(ObjectId),
+    In(Loc),
+}
+
+fn xkey(doc: &Document, page: ObjectId) -> Option<XKey> {
+    let loc = resources_loc(doc, page)?;
+    let res = match loc {
+        Loc::Indirect(r) => doc.get_dictionary(r).ok()?,
+        Loc::Direct(id) => doc.get_dictionary(id).ok()?.get(b"Resources").ok()?.as_dict().ok()?,
+    };
+    match res.get(b"XObject") {
+        Ok(Object::Reference(x)) => Some(XKey::Ind(*x)),
+        Ok(Object::Dictionary(_)) => Some(XKey::In(loc)),
+        _ => None,
+    }
+}
+
+fn xdict_mut(doc: &mut Document, key: XKey) -> Option<&mut Dictionary> {
+    match key {
+        XKey::Ind(x) => doc.get_dictionary_mut(x).ok(),
+        XKey::In(loc) => resources_mut(doc, loc)?.get_mut(b"XObject").ok()?.as_dict_mut().ok(),
+    }
+}
+
+fn xdict(doc: &Document, key: XKey) -> Option<&Dictionary> {
+    match key {
+        XKey::Ind(x) => doc.get_dictionary(x).ok(),
+        XKey::In(Loc::Indirect(r)) => doc.get_dictionary(r).ok()?.get(b"XObject").ok()?.as_dict().ok(),
+        XKey::In(Loc::Direct(id)) => doc.get_dictionary(id).ok()?.get(b"Resources").ok()?.as_dict().ok()?.get(b"XObject").ok()?.as_dict().ok(),
+    }
+}
+
+/// The names each `/XObject` dictionary is drawn through by the pages that use it; None when one of those pages cannot be read.
+fn xobject_use(doc: &Document, pages: &[ObjectId]) -> HashMap<XKey, Option<HashSet<Vec<u8>>>> {
+    let mut used: HashMap<XKey, Option<HashSet<Vec<u8>>>> = HashMap::new();
     for pid in pages {
-        let Some(loc) = resources_loc(doc, *pid) else { continue };
-        if edited.contains(pid) {
-            touched.insert(loc);
-        }
+        let Some(key) = xkey(doc, *pid) else { continue };
         let names = doc.get_page_content(*pid).ok().and_then(|c| Content::decode(&c).ok()).map(|c| {
             c.operations
                 .iter()
@@ -124,34 +157,71 @@ fn prune_xobjects(doc: &mut Document, pages: &[ObjectId], edited: &HashSet<Objec
                 .filter_map(|op| op.operands.first().and_then(|o| o.as_name().ok()).map(|n| n.to_vec()))
                 .collect::<HashSet<_>>()
         });
-        let slot = used.entry(loc).or_insert_with(|| Some(HashSet::new()));
+        let slot = used.entry(key).or_insert_with(|| Some(HashSet::new()));
         match (slot.as_mut(), names) {
             (Some(all), Some(n)) => all.extend(n),
             _ => *slot = None,
         }
     }
-    for loc in touched {
-        let Some(Some(names)) = used.remove(&loc) else { continue };
-        let xobject_ref = resources_mut(doc, loc).and_then(|r| r.get(b"XObject").ok().and_then(|o| o.as_reference().ok()));
-        let prune = |d: &mut Dictionary| {
-            let drop: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.clone()).filter(|k| !names.contains(k)).collect();
-            drop.into_iter().for_each(|k| {
-                d.remove(&k);
-            });
+    used
+}
+
+/// Drop the `/XObject` entries the edited pages no longer draw, and so the pictures and forms PDFium left behind. A dictionary shared with
+/// other pages keeps every name any of them draws. The objects dropped are returned, and the same entries are taken out of every other
+/// dictionary that names them without drawing them, so no resource list of an unmarked page keeps an original picture alive.
+fn prune_xobjects(doc: &mut Document, pages: &[ObjectId], edited: &HashSet<ObjectId>, candidates: &HashSet<ObjectId>) -> Result<HashSet<ObjectId>, String> {
+    let used = xobject_use(doc, pages);
+    let touched: HashSet<XKey> = pages.iter().filter(|p| edited.contains(p)).filter_map(|p| xkey(doc, *p)).collect();
+    let mut dropped: HashSet<ObjectId> = HashSet::new();
+    for key in &touched {
+        let Some(Some(names)) = used.get(key) else {
+            return Err("A page that shares its pictures with an edited page could not be read, so the pictures it no longer draws cannot be removed.".into());
         };
-        match xobject_ref {
-            Some(x) => {
-                if let Ok(d) = doc.get_dictionary_mut(x) {
-                    prune(d);
+        if let Some(d) = xdict_mut(doc, *key) {
+            let drop: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.clone()).filter(|k| !names.contains(k)).collect();
+            for k in drop {
+                if let Some(Object::Reference(id)) = d.get(&k).ok().cloned() {
+                    dropped.insert(id);
                 }
-            }
-            None => {
-                if let Some(d) = resources_mut(doc, loc).and_then(|r| r.get_mut(b"XObject").ok()).and_then(|o| o.as_dict_mut().ok()) {
-                    prune(d);
-                }
+                d.remove(&k);
             }
         }
     }
+    // What the marked pages drew before and no longer draw, whether or not PDFium took the entry out of the list itself.
+    let live: HashSet<ObjectId> = touched.iter().filter_map(|k| xdict(doc, *k)).flat_map(|d| d.iter().filter_map(|(_, v)| v.as_reference().ok()).collect::<Vec<_>>()).collect();
+    dropped.extend(candidates.difference(&live).copied());
+    for (key, names) in &used {
+        if touched.contains(key) {
+            continue;
+        }
+        let Some(names) = names else { continue };
+        if let Some(d) = xdict_mut(doc, *key) {
+            let drop: Vec<Vec<u8>> = d.iter().filter(|(k, v)| !names.contains(*k) && matches!(v, Object::Reference(id) if dropped.contains(id))).map(|(k, _)| k.clone()).collect();
+            for k in drop {
+                d.remove(&k);
+            }
+        }
+    }
+    Ok(dropped)
+}
+
+/// After pruning: an object that was cut from an edited page and is still in the file must be drawn by a page, through a name that page
+/// uses. Anything else is an original picture that was left reachable, and the redaction stops.
+fn check_dropped(doc: &Document, pages: &[ObjectId], dropped: &HashSet<ObjectId>) -> Result<(), String> {
+    let used = xobject_use(doc, pages);
+    for id in dropped {
+        if !doc.objects.contains_key(id) {
+            continue;
+        }
+        let drawn = used.iter().any(|(key, names)| {
+            let (Some(names), Some(d)) = (names, xdict(doc, *key)) else { return false };
+            d.iter().any(|(k, v)| names.contains(k) && matches!(v, Object::Reference(r) if r == id))
+        });
+        if !drawn {
+            return Err("A picture or drawing that was cut from a page is still reachable in the file, so the redaction was stopped.".into());
+        }
+    }
+    Ok(())
 }
 
 fn decode_title(bytes: &[u8]) -> String {
@@ -163,7 +233,59 @@ fn decode_title(bytes: &[u8]) -> String {
     }
 }
 
-pub fn run(bytes: &[u8], by_page: &BTreeMap<u32, Vec<Rect>>, opts: &Options, needles: &[String]) -> Result<Cleaned, String> {
+/// The text an annotation or form field holds: its contents, rich text, subject and value (a string, or a stream for rich text).
+fn held_text(doc: &Document, d: &Dictionary) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in [&b"Contents"[..], b"RC", b"Subj", b"V", b"DV"] {
+        match d.get(key).ok().and_then(|o| doc.dereference(o).ok()).map(|(_, o)| o) {
+            Some(Object::String(s, _)) => out.push(decode_title(s)),
+            Some(Object::Stream(s)) => out.push(String::from_utf8_lossy(&s.decompressed_content().unwrap_or_else(|_| s.content.clone())).into_owned()),
+            _ => {}
+        }
+    }
+    out.retain(|t| !t.trim().is_empty());
+    out
+}
+
+/// Take every reference to the objects in `gone` out of arrays and dictionaries (a reply's `/IRT`, the form's `/CO`, a `/Popup`), so
+/// removing the objects leaves nothing that points at them.
+fn strip_refs(doc: &mut Document, gone: &HashSet<ObjectId>) {
+    doc.traverse_objects(|o| match o {
+        Object::Array(a) => a.retain(|x| !matches!(x, Object::Reference(r) if gone.contains(r))),
+        Object::Dictionary(d) => {
+            let keys: Vec<Vec<u8>> = d.iter().filter(|(_, v)| matches!(v, Object::Reference(r) if gone.contains(r))).map(|(k, _)| k.clone()).collect();
+            keys.into_iter().for_each(|k| {
+                d.remove(&k);
+            });
+        }
+        _ => {}
+    });
+    for id in gone {
+        doc.objects.remove(id);
+    }
+}
+
+/// The pictures and forms the marked pages of `original` drew, by object number: PDFium keeps the object numbers of what it rewrites.
+fn drawn_by_marked_pages(original: &[u8], by_page: &BTreeMap<u32, Vec<Rect>>) -> HashSet<ObjectId> {
+    let Ok(doc) = Document::load_mem(original) else { return HashSet::new() };
+    let pages = page_ids(&doc);
+    let mut out = HashSet::new();
+    for n in by_page.keys() {
+        if let Some(d) = pages.get(*n as usize - 1).and_then(|p| xkey(&doc, *p)).and_then(|k| xdict(&doc, k)) {
+            out.extend(d.iter().filter_map(|(_, v)| v.as_reference().ok()));
+        }
+    }
+    out
+}
+
+pub fn run(bytes: &[u8], by_page: &BTreeMap<u32, Vec<Rect>>, opts: &Options, needles: &[String], kept: &[String]) -> Result<Cleaned, String> {
+    run_with(bytes, None, by_page, opts, needles, kept)
+}
+
+/// `run`, told which file the marks were made on, so the pictures the marked pages drew are known even when PDFium already took the
+/// entry out of the resource list.
+pub fn run_with(bytes: &[u8], original: Option<&[u8]>, by_page: &BTreeMap<u32, Vec<Rect>>, opts: &Options, needles: &[String], kept: &[String]) -> Result<Cleaned, String> {
+    let candidates = original.map(|o| drawn_by_marked_pages(o, by_page)).unwrap_or_default();
     let signed = security(bytes).signed;
     let mut doc = Document::load_mem(bytes).map_err(|e| format!("The edited PDF could not be read back: {e}"))?;
     if doc.is_encrypted() {
@@ -195,6 +317,15 @@ pub fn run(bytes: &[u8], by_page: &BTreeMap<u32, Vec<Rect>>, opts: &Options, nee
     let is_widget = |doc: &Document, id: &ObjectId| doc.get_dictionary(*id).is_ok_and(|d| name_is(d, b"Subtype", b"Widget"));
     let annotations = under.iter().filter(|id| !is_widget(&doc, id) && !doc.get_dictionary(**id).is_ok_and(|d| name_is(d, b"Subtype", b"Popup"))).count() as u32;
     let fields = under.iter().filter(|id| is_widget(&doc, id)).count() as u32;
+
+    // What the removed annotations and fields said is searched for in the result too.
+    let said: Vec<String> = under.iter().filter_map(|id| doc.get_dictionary(*id).ok()).flat_map(|d| held_text(&doc, d)).collect();
+    let mut needles: Vec<String> = needles.to_vec();
+    for n in super::needles(&said, kept) {
+        if !needles.contains(&n) {
+            needles.push(n);
+        }
+    }
 
     // Signature fields go with their signatures.
     let mut gone = under.clone();
@@ -248,6 +379,7 @@ pub fn run(bytes: &[u8], by_page: &BTreeMap<u32, Vec<Rect>>, opts: &Options, nee
     if signed {
         catalog_mut(&mut doc)?.remove(b"Perms");
     }
+    strip_refs(&mut doc, &gone);
 
     // Bookmarks whose title holds removed text.
     if !needles.is_empty() {
@@ -276,9 +408,10 @@ pub fn run(bytes: &[u8], by_page: &BTreeMap<u32, Vec<Rect>>, opts: &Options, nee
     }
 
     let edited: HashSet<ObjectId> = by_page.keys().filter_map(|n| pages.get(*n as usize - 1).copied()).collect();
-    prune_xobjects(&mut doc, &pages, &edited);
+    let dropped = prune_xobjects(&mut doc, &pages, &edited, &candidates)?;
 
     doc.prune_objects();
+    check_dropped(&doc, &pages, &dropped)?;
     // One revision: no link to an earlier cross-reference section, and a plain table.
     for key in [&b"Prev"[..], b"XRefStm", b"Type", b"Index", b"W", b"Filter", b"DecodeParms", b"Length"] {
         doc.trailer.remove(key);
@@ -286,5 +419,5 @@ pub fn run(bytes: &[u8], by_page: &BTreeMap<u32, Vec<Rect>>, opts: &Options, nee
     doc.reference_table.cross_reference_type = XrefType::CrossReferenceTable;
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| format!("The redacted PDF could not be written: {e}"))?;
-    Ok(Cleaned { bytes: out, annotations, fields, signatures, warnings })
+    Ok(Cleaned { bytes: out, annotations, fields, signatures, warnings, needles })
 }

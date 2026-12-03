@@ -15,6 +15,7 @@ let pdfBytes: Uint8Array;
 let docEpoch = 0;
 let signedFile = false;
 let certifiedFile: 1 | 2 | 3 | null = null;
+let metaSize: number | null = null;
 let redactResult: "ok" | "cancelled" | "fails" = "ok";
 const invokeLog: { cmd: string; args: unknown[] }[] = [];
 
@@ -72,7 +73,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     invokeLog.push({ cmd, args: rest });
     switch (cmd) {
       case "notebooks_list": return [{ id: "nb-1", path: "C:\\nb", title: "Notebook", added: "" }];
-      case "pdf_meta": return { sha256: "sha-pdf-1", size: pdfBytes.byteLength, mtimeMs: 1, readOnly: null, tooLarge: false, signed: signedFile, certified: certifiedFile };
+      case "pdf_meta": return { sha256: "sha-pdf-1", size: metaSize ?? pdfBytes.byteLength, mtimeMs: 1, readOnly: null, tooLarge: false, signed: signedFile, certified: certifiedFile };
       case "pdf_bytes": return pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength);
       case "pdf_redact": {
         if (redactResult === "fails") throw new Error("Redaction was stopped and nothing was saved, because the result did not pass the checks: page 1: a marked area is not filled");
@@ -120,6 +121,7 @@ beforeEach(() => {
   docEpoch++;
   signedFile = false;
   certifiedFile = null;
+  metaSize = null;
   redactResult = "ok";
   invokeLog.length = 0;
   localStorage.clear();
@@ -266,9 +268,37 @@ describe("applying redactions", () => {
     expect(dialog()!.querySelector('ul[aria-label="Redaction notes"]')!.textContent).toContain("removed whole");
     expect(dialog()!.querySelector('ul[aria-label="Redaction checks"]')!.textContent).toContain("no character under a mark");
     expect(session().redactions).toHaveLength(0);
-    // The copy opens in a tab of its own; this one is not touched.
+    // R10: the report stays on screen; the copy opens only when asked for, in a tab of its own.
+    expect(useWorkspace.getState().panes[0].tabs).toHaveLength(1);
+    await click(inDialog("Open the copy"));
     expect(useWorkspace.getState().panes[0].tabs.some((t) => t.file?.path === "Report (redacted).pdf")).toBe(true);
     expect(calls("pdf_save")).toHaveLength(0);
+  });
+
+  it("closing the report does not open the copy", async () => {
+    await withMark();
+    await apply();
+    await click(inDialog("Redact and save a copy"));
+    await until(() => dialog()?.textContent?.includes("Checked on the written file"));
+    await click(inDialog("Close"));
+    expect(dialog()).toBeNull();
+    expect(useWorkspace.getState().panes[0].tabs).toHaveLength(1);
+  });
+
+  it("a signed file is saved as a copy only: no Replace button, and it says why", async () => {
+    signedFile = true;
+    await withMark();
+    await apply();
+    expect([...dialog()!.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Replace the original"))).toBe(false);
+    expect(dialog()!.textContent).toContain("A signed PDF is saved as a copy only.");
+  });
+
+  it("a file over 16 MB, which History cannot keep, is saved as a copy only", async () => {
+    metaSize = 17 * 1024 * 1024;
+    await withMark();
+    await apply();
+    expect([...dialog()!.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Replace the original"))).toBe(false);
+    expect(dialog()!.textContent).toContain("too large for History");
   });
 
   it("a signed file must be accepted before it can run, and then says so to Rust", async () => {
@@ -328,6 +358,10 @@ describe("applying redactions", () => {
     await click(inDialog("Replace the original"));
     await until(() => calls("pdf_redact").length === 1);
     expect(sent().headers).toMatchObject({ mode: "replace", sha256: "sha-pdf-1", size: String(pdfBytes.byteLength) });
+    await until(() => dialog()?.textContent?.includes("Checked on the written file"));
+    // The report is shown first; the file is read again when it is dismissed.
+    expect(calls("pdf_meta")).toHaveLength(1);
+    await click(inDialog("Done"));
     await until(() => calls("pdf_meta").length === 2);
     expect(useWorkspace.getState().panes[0].tabs).toHaveLength(1);
   });

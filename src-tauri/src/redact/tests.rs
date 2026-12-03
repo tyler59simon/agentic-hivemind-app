@@ -31,9 +31,13 @@ fn pixel_at(engine: &dyn Engine, bytes: &[u8], x: f32, y: f32) -> [u8; 3] {
 }
 
 fn pixel_in(engine: &dyn Engine, bytes: &[u8], page: (f32, f32), x: f32, y: f32) -> [u8; 3] {
+    pixel_on(engine, bytes, 1, page, x, y)
+}
+
+fn pixel_on(engine: &dyn Engine, bytes: &[u8], number: u32, page: (f32, f32), x: f32, y: f32) -> [u8; 3] {
     let mut out = [0u8; 3];
     engine
-        .render(bytes, &[1], 100.0, 4000, &mut |_, bitmap| {
+        .render(bytes, &[number], 100.0, 4000, &mut |_, bitmap| {
             let b = bitmap.unwrap();
             let px = ((x / page.0) * b.width as f32) as usize;
             let py = (((page.1 - y) / page.1) * b.height as f32) as usize;
@@ -133,7 +137,7 @@ fn the_scan_finds_a_word_in_a_compressed_stream_and_in_glyph_codes() {
 #[test]
 fn cleaning_drops_annotations_fields_metadata_and_history_under_the_marks() {
     let by_page = marks_by_page(&[mark(1, fx::WORD), mark(1, fx::PICTURE)]).unwrap();
-    let cleaned = clean::run(&fx::doc(), &by_page, &Options::default(), &[]).unwrap();
+    let cleaned = clean::run(&fx::doc(), &by_page, &Options::default(), &[], &[]).unwrap();
     let doc = all_objects(&cleaned.bytes);
     let pages = crate::pdf_annots::page_ids(&doc);
     let annots = doc.get_dictionary(pages[0]).unwrap().get(b"Annots").unwrap().as_array().unwrap().len();
@@ -149,7 +153,7 @@ fn cleaning_drops_annotations_fields_metadata_and_history_under_the_marks() {
     assert_eq!(fields, 0, "the field is out of the form too");
     assert_eq!(count(&cleaned.bytes, b"%%EOF"), 1);
 
-    let kept = clean::run(&fx::doc(), &by_page, &Options { strip_metadata: false, ..Options::default() }, &[]).unwrap();
+    let kept = clean::run(&fx::doc(), &by_page, &Options { strip_metadata: false, ..Options::default() }, &[], &[]).unwrap();
     let text = String::from_utf8_lossy(&kept.bytes).into_owned();
     assert!(text.contains("Secret Project") && text.contains("Alice"), "metadata stays when the user turns the option off");
 }
@@ -160,7 +164,7 @@ fn cleaning_removes_signatures_and_what_certifies_them() {
     for p in [None, Some(3)] {
         let before = fx::signed(p);
         assert!(crate::pdf_annots::security(&before).signed);
-        let cleaned = clean::run(&before, &by_page, &Options::default(), &[]).unwrap();
+        let cleaned = clean::run(&before, &by_page, &Options::default(), &[], &[]).unwrap();
         let after = crate::pdf_annots::security(&cleaned.bytes);
         assert_eq!((after.signed, after.certified), (false, None), "docmdp {p:?}");
         assert!(cleaned.signatures >= 1);
@@ -179,9 +183,9 @@ fn a_bookmark_whose_title_holds_removed_text_is_dropped() {
     b.add("<< /Title (Chapter ALPHA-7731) /Parent 5 0 R /Dest [3 0 R /Fit] >>");
     let pdf = b.finish(1, "");
     let by_page = marks_by_page(&[mark(1, [0.0, 0.0, 50.0, 50.0])]).unwrap();
-    let kept = clean::run(&pdf, &by_page, &Options::default(), &[]).unwrap();
+    let kept = clean::run(&pdf, &by_page, &Options::default(), &[], &[]).unwrap();
     assert!(String::from_utf8_lossy(&kept.bytes).contains("Chapter ALPHA-7731"));
-    let gone = clean::run(&pdf, &by_page, &Options::default(), &["alpha-7731".to_string()]).unwrap();
+    let gone = clean::run(&pdf, &by_page, &Options::default(), &["alpha-7731".to_string()], &[]).unwrap();
     assert!(!String::from_utf8_lossy(&gone.bytes).contains("ALPHA-7731"));
     assert!(gone.warnings.iter().any(|w| w.contains("bookmarks")));
 }
@@ -355,7 +359,7 @@ fn a_file_that_fails_the_checks_is_deleted_and_not_reported_as_done() {
     // A check that cannot pass (a word the page still shows) fails the written file: the output is deleted.
     done.context.needles.push(squash("Public heading"));
     let why = commands::write_checked(engine, &original, &done.bytes, &done.context, &path, |p, b| std::fs::write(p, b).map_err(|e| e.to_string())).unwrap_err();
-    assert!(why.contains("did not pass the checks") && why.contains("was deleted"), "{why}");
+    assert!(why.contains("did not pass the checks") && why.contains("was discarded"), "{why}");
     assert!(!path.exists(), "no output is left behind");
     // A write that fails is not turned into success either.
     let why = commands::write_checked(engine, &original, &done.bytes, &done.context, &path, |_, _| Err("disk full".into())).unwrap_err();
@@ -401,6 +405,185 @@ fn a_scan_is_blacked_out_and_the_old_ocr_result_does_not_follow_the_new_file() {
     assert_ne!(new_hash, old_hash);
     assert!(store::load(&dir, &old_hash).is_some());
     assert!(store::load(&dir, &new_hash).is_none(), "no OCR result is copied to the redacted file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- review fixes (eeae409 and 8d61207) --------------------------------------------------------------------------------------
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("hivemind-redact-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn stamp_of(bytes: &[u8]) -> crate::files::Stamp {
+    crate::files::Stamp { sha256: crate::files::sha256(bytes), size: bytes.len() as u64, mtime_ms: 0 }
+}
+
+#[test]
+fn nothing_points_at_a_removed_annotation_or_field_and_what_they_said_is_searched_for() {
+    // R2: a reply outside the marks names the note under one by /IRT, and the form's /CO names the field under the other.
+    let linked = fx::doc_variant(fx::Variant::Linked);
+    assert!(String::from_utf8_lossy(&linked).contains("/IRT 7 0 R") && String::from_utf8_lossy(&linked).contains("/CO [11 0 R]"));
+    let by_page = marks_by_page(&[mark(1, fx::WORD), mark(1, fx::PICTURE)]).unwrap();
+    let cleaned = clean::run(&linked, &by_page, &Options::default(), &[], &[]).unwrap();
+    let text = String::from_utf8_lossy(&cleaned.bytes).into_owned();
+    assert!(!text.contains("secret note") && !text.contains("PQRS-4521"), "the removed objects are not reachable through /IRT or /CO");
+    assert!(!text.contains("/IRT"), "the reply's reference to the removed note is gone");
+    let doc = all_objects(&cleaned.bytes);
+    let form = doc.get_dictionary(doc.catalog().unwrap().get(b"AcroForm").unwrap().as_reference().unwrap()).unwrap();
+    assert!(form.get(b"CO").map_or(true, |co| co.as_array().unwrap().is_empty()), "the form's /CO names no removed field");
+    assert!(text.contains("keep me"), "the reply stays");
+    for n in ["secretnote", "alpha-7731", "pqrs-4521"] {
+        assert!(cleaned.needles.iter().any(|x| x.contains(n)), "{n} is searched for: {:?}", cleaned.needles);
+    }
+    // A word the document still shows is left out, as for text.
+    let again = clean::run(&linked, &by_page, &Options::default(), &[], &[squash("Secret code here")]).unwrap();
+    assert!(!again.needles.iter().any(|x| x == "secret"));
+}
+
+#[test]
+fn the_scan_decodes_ascii_hex_and_chains_and_fails_on_a_stream_it_cannot_open() {
+    // R6
+    let content = b"BT /F1 18 Tf 20 100 Td (Secret code ALPHA-7731 here) Tj ET";
+    let hex = fx::filtered("/ASCIIHexDecode", &fx::hex(content), None);
+    let found = scan::leaks(&hex, &[squash("ALPHA-7731")]).unwrap();
+    assert!(found.iter().any(|l| l.contains("a stream (object 5)")) && found.iter().any(|l| l.contains("the text of page 1")), "{found:?}");
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut z, content).unwrap();
+    let chained = fx::filtered("[/ASCIIHexDecode /FlateDecode]", &fx::hex(&z.finish().unwrap()), None);
+    assert!(!scan::leaks(&chained, &[squash("ALPHA-7731")]).unwrap().is_empty(), "hex, then Flate");
+    assert!(scan::leaks(&hex, &[squash("nothere")]).unwrap().is_empty(), "a clean hex stream is clean");
+    let odd = fx::filtered("/ASCIIHexDecode", &fx::hex(content), Some(("/DCTDecode", b"\xff\xd8junk")));
+    let found = scan::leaks(&odd, &[squash("nothere")]).unwrap();
+    assert!(found.iter().any(|l| l.contains("could not be decoded") && l.contains("DCTDecode")), "a stream that cannot be opened is a failure: {found:?}");
+}
+
+#[test]
+fn a_map_with_codes_of_no_bytes_does_not_hold_the_scan() {
+    // R12: without the fix the decoder takes zero-byte steps for ever.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found = scan::leaks(&fx::glyph_coded_bad_map(), &["ss".to_string()]);
+        let _ = tx.send(found);
+    });
+    let found = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the scan did not finish").unwrap();
+    assert!(found.iter().any(|l| l.contains("the text of page 1")), "the real code still decodes: {found:?}");
+}
+
+#[test]
+fn a_reply_and_the_form_do_not_keep_removed_objects_through_the_whole_run() {
+    let Some(engine) = engine() else { return };
+    let done = run(engine, &fx::doc_variant(fx::Variant::Linked), &[mark(1, fx::WORD), mark(1, fx::PICTURE)]);
+    let text = String::from_utf8_lossy(&done.bytes).into_owned();
+    assert!(!text.contains("secret note") && !text.contains("PQRS-4521"));
+}
+
+#[test]
+fn an_unmarked_page_that_lists_the_picture_without_drawing_it_does_not_keep_it() {
+    // R3
+    let Some(engine) = engine() else { return };
+    let original = fx::doc_variant(fx::Variant::Linked);
+    // The picture lies wholly inside the mark, so the page no longer draws it at all.
+    let done = run(engine, &original, &[mark(1, [60.0, 290.0, 250.0, 470.0])]);
+    let doc = all_objects(&done.bytes);
+    assert!(!doc.objects.values().any(|o| matches!(o, Object::Stream(s) if s.dict.get(b"Subtype").ok().and_then(|n| n.as_name().ok()) == Some(b"Image"))), "the original picture is still reachable from the other page");
+    let pages = crate::pdf_annots::page_ids(&doc);
+    let second = doc.get_dictionary(pages[1]).unwrap();
+    let res = second.get(b"Resources").unwrap().as_dict().unwrap();
+    assert!(res.get(b"XObject").is_err() || res.get(b"XObject").unwrap().as_dict().unwrap().is_empty(), "the unused entry is gone from page 2");
+}
+
+#[test]
+fn pages_that_share_one_xobject_dictionary_keep_what_any_of_them_draws() {
+    // R8
+    let Some(engine) = engine() else { return };
+    let original = fx::doc_variant(fx::Variant::Shared);
+    let size = (612.0, 792.0);
+    let before = pixel_on(engine, &original, 2, size, 100.0, 100.0);
+    assert!(!is_black(before) && before != [255, 255, 255], "page 2 draws the picture: {before:?}");
+    // Page 1 stops drawing the picture altogether (it lies inside the mark); page 2 still does, through the same dictionary.
+    let done = run(engine, &original, &[mark(1, [60.0, 290.0, 250.0, 470.0])]);
+    assert_eq!(pixel_on(engine, &done.bytes, 2, size, 100.0, 100.0), before, "page 2 still draws its picture");
+    assert!(is_black(pixel_on(engine, &done.bytes, 1, size, 130.0, 360.0)), "page 1 is redacted");
+}
+
+#[test]
+fn replacing_keeps_the_exact_old_bytes_in_history_even_when_there_is_history_and_tells_the_index() {
+    // R1, R4
+    let Some(engine) = engine() else { return };
+    let original = fx::doc();
+    let done = run(engine, &original, &[mark(1, fx::WORD)]);
+    let dir = temp("replace");
+    let (full, hist) = (dir.join("a.pdf"), dir.join("history"));
+    std::fs::write(&full, &original).unwrap();
+    // The file already has a version, as most files do; the old save path then kept nothing new.
+    crate::history::snapshot(&hist, &full, b"%PDF-1.4 an older version", "you", 1).unwrap();
+    let told = std::cell::Cell::new(0);
+    replace_ok(engine, &hist, &full, &original, &done, &told);
+    assert_eq!(told.get(), 1, "the index is told once, after the write");
+    assert_eq!(std::fs::read(&full).unwrap(), done.bytes);
+    let kept: Vec<_> = crate::history::list(&hist, &full).into_iter().map(|e| e.sha256).collect();
+    assert!(kept.contains(&crate::files::sha256(&original)), "the version that was replaced is in History");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn replace_ok(engine: &dyn Engine, hist: &std::path::Path, full: &std::path::Path, original: &[u8], done: &Redacted, told: &std::cell::Cell<i32>) {
+    commands::replace_checked(engine, hist, full, original, done, &stamp_of(original), crate::files::MAX_READ, || told.set(told.get() + 1)).unwrap();
+}
+
+#[test]
+fn a_replace_that_cannot_be_made_safely_changes_nothing() {
+    let Some(engine) = engine() else { return };
+    let original = fx::doc();
+    let mut done = run(engine, &original, &[mark(1, fx::WORD)]);
+    let dir = temp("refuse");
+    let (full, hist) = (dir.join("a.pdf"), dir.join("history"));
+    std::fs::write(&full, &original).unwrap();
+    let told = std::cell::Cell::new(0);
+    let try_it = |done: &Redacted, original: &[u8], limit: u64| commands::replace_checked(engine, &hist, &full, original, done, &stamp_of(original), limit, || told.set(told.get() + 1));
+    // R9: the result is over the limit.
+    let why = try_it(&done, &original, 10).unwrap_err();
+    assert!(why.contains("over the 64 MB limit"), "{why}");
+    // The file is not the version the marks were made on.
+    std::fs::write(&full, b"changed meanwhile").unwrap();
+    assert!(try_it(&done, &original, 1 << 30).unwrap_err().contains("changed on disk"));
+    // R5: a signed file on disk is copy only, whatever the caller sent.
+    let signed = fx::signed(None);
+    let sdone = redact(engine, &signed, &[mark(1, fx::WORD)], &Options { accept_signatures: true, ..Options::default() }).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&full, &signed).unwrap();
+    let why = try_it(&sdone, &signed, 1 << 30).unwrap_err();
+    assert!(why.contains("digitally signed") && why.contains("copy"), "{why}");
+    assert_eq!(std::fs::read(&full).unwrap(), signed);
+    // R4: too big for History to keep: refused, not replaced without a copy.
+    let big = vec![b'x'; crate::history::MAX_SNAPSHOT as usize + 1];
+    std::fs::write(&full, &big).unwrap();
+    let why = try_it(&done, &big, 1 << 30).unwrap_err();
+    assert!(why.contains("16 MB") && why.contains("copy"), "{why}");
+    assert_eq!(std::fs::read(&full).unwrap().len(), big.len());
+    // After the write the checks run again: when they fail the original comes back.
+    std::fs::write(&full, &original).unwrap();
+    done.context.needles.push(squash("Public heading"));
+    let why = try_it(&done, &original, 1 << 30).unwrap_err();
+    assert!(why.contains("the original was put back"), "{why}");
+    assert_eq!(std::fs::read(&full).unwrap(), original);
+    assert_eq!(told.get(), 0, "the index is told only of a replace that held");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_copy_that_fails_its_checks_puts_back_the_file_it_was_written_over() {
+    let Some(engine) = engine() else { return };
+    let original = fx::doc();
+    let mut done = run(engine, &original, &[mark(1, fx::WORD)]);
+    done.context.needles.push(squash("Public heading"));
+    let dir = temp("overwrite");
+    let path = dir.join("out.pdf");
+    std::fs::write(&path, b"a file the user chose to overwrite").unwrap();
+    let why = commands::write_checked(engine, &original, &done.bytes, &done.context, &path, |p, b| std::fs::write(p, b).map_err(|e| e.to_string())).unwrap_err();
+    assert!(why.contains("did not pass the checks"), "{why}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"a file the user chose to overwrite", "not deleted, put back");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

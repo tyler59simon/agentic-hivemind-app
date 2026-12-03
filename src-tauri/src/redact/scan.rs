@@ -97,7 +97,10 @@ fn parse_cmap(data: &[u8], font: &mut Font) {
         let block = block.split("endbfchar").next().unwrap_or("");
         let toks = hex_tokens(block);
         for pair in toks.chunks(2) {
-            if let [(true, src), (true, dst)] = pair {
+            // A source code of no bytes (or of more than four) is not a character code: it would make the decoder stand still.
+            if let [(true, src), (true, dst)] = pair
+                && (1..=4).contains(&src.len())
+            {
                 font.map.insert(src.clone(), utf16(dst));
             }
         }
@@ -111,7 +114,7 @@ fn parse_cmap(data: &[u8], font: &mut Font) {
             let (true, hi) = &toks[i + 1] else { i += 1; continue };
             let n = |b: &Vec<u8>| b.iter().fold(0u64, |a, x| (a << 8) | *x as u64);
             let (lo_n, hi_n, width) = (n(lo), n(hi), lo.len());
-            if hi_n < lo_n || hi_n - lo_n > 65535 {
+            if hi_n < lo_n || hi_n - lo_n > 65535 || !(1..=4).contains(&width) {
                 i += 3;
                 continue;
             }
@@ -185,7 +188,7 @@ fn glyph_char(name: &[u8]) -> Option<String> {
 fn load_font(doc: &Document, dict: &Dictionary) -> Font {
     let mut font = Font { composite: dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()).is_some_and(|n| n == b"Type0"), ..Default::default() };
     if let Some(Object::Stream(s)) = dict.get(b"ToUnicode").ok().and_then(|o| doc.dereference(o).ok()).map(|(_, o)| o) {
-        let data = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
+        let data = decoded(s).unwrap_or_else(|_| s.content.clone());
         parse_cmap(&data, &mut font);
     }
     if let Some(enc) = dict.get(b"Encoding").ok().and_then(|o| doc.dereference(o).ok()).and_then(|(_, o)| o.as_dict().ok()) {
@@ -214,12 +217,13 @@ fn decode(font: Option<&Font>, bytes: &[u8]) -> String {
     if !font.map.is_empty() {
         let mut i = 0;
         while i < bytes.len() {
-            let step = font.lens.iter().find(|n| i + **n <= bytes.len() && font.map.contains_key(&bytes[i..i + **n])).copied();
+            let step = font.lens.iter().find(|n| **n > 0 && i + **n <= bytes.len() && font.map.contains_key(&bytes[i..i + **n])).copied();
             match step {
                 Some(n) => {
                     out.push_str(&font.map[&bytes[i..i + n]]);
                     i += n;
                 }
+                // Always move on: a map that matches nothing must not hold the scan.
                 None => i += 1,
             }
         }
@@ -292,6 +296,92 @@ fn walk_strings(o: &Object, out: &mut Vec<Vec<u8>>, depth: usize) {
     }
 }
 
+fn filter_names(s: &lopdf::Stream) -> Vec<String> {
+    match s.dict.get(b"Filter") {
+        Ok(Object::Name(n)) => vec![String::from_utf8_lossy(n).into_owned()],
+        Ok(Object::Array(a)) => a.iter().filter_map(|o| o.as_name().ok()).map(|n| String::from_utf8_lossy(n).into_owned()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn hex_decode(data: &[u8]) -> Vec<u8> {
+    let digits: Vec<u8> = data.iter().copied().take_while(|c| *c != b'>').filter(|c| c.is_ascii_hexdigit()).collect();
+    digits.chunks(2).filter_map(|p| u8::from_str_radix(std::str::from_utf8(&[p[0], *p.get(1).unwrap_or(&b'0')]).ok()?, 16).ok()).collect()
+}
+
+fn run_length_decode(data: &[u8]) -> Vec<u8> {
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < data.len() {
+        let n = data[i] as usize;
+        i += 1;
+        match n {
+            128 => break,
+            0..=127 => {
+                out.extend_from_slice(&data[i.min(data.len())..(i + n + 1).min(data.len())]);
+                i += n + 1;
+            }
+            _ => {
+                if let Some(b) = data.get(i) {
+                    out.extend(std::iter::repeat_n(*b, 257 - n));
+                }
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The content of a stream after every filter in its chain: Flate, LZW, ASCII85 (through `lopdf`), ASCIIHex and RunLength (here), in
+/// any order. A filter that cannot be undone here (a picture codec on a stream that is not a picture) is an error naming it.
+pub fn decoded(s: &lopdf::Stream) -> Result<Vec<u8>, String> {
+    let names = filter_names(s);
+    let mut data = s.content.clone();
+    let mut i = 0;
+    while i < names.len() {
+        match names[i].as_str() {
+            "ASCIIHexDecode" | "AHx" => {
+                data = hex_decode(&data);
+                i += 1;
+            }
+            "RunLengthDecode" | "RL" => {
+                data = run_length_decode(&data);
+                i += 1;
+            }
+            "FlateDecode" | "Fl" | "LZWDecode" | "LZW" | "ASCII85Decode" | "A85" => {
+                let run: Vec<&String> = names[i..].iter().take_while(|n| matches!(n.as_str(), "FlateDecode" | "Fl" | "LZWDecode" | "LZW" | "ASCII85Decode" | "A85")).collect();
+                let full = |n: &str| match n {
+                    "Fl" => "FlateDecode".to_string(),
+                    "LZW" => "LZWDecode".to_string(),
+                    "A85" => "ASCII85Decode".to_string(),
+                    other => other.to_string(),
+                };
+                let mut dict = s.dict.clone();
+                dict.set("Filter", Object::Array(run.iter().map(|n| Object::Name(full(n).into_bytes())).collect()));
+                if run.len() != names.len() {
+                    dict.remove(b"DecodeParms");
+                }
+                dict.remove(b"Subtype");
+                data = lopdf::Stream::new(dict, data).decompressed_content().map_err(|e| format!("a filter that failed ({}: {e})", run[0]))?;
+                i += run.len();
+            }
+            other => return Err(format!("the filter {other}")),
+        }
+    }
+    Ok(data)
+}
+
+/// The decoded content of a page: its content streams one after the other.
+fn page_content(doc: &Document, page: ObjectId) -> Vec<u8> {
+    let mut out = Vec::new();
+    for id in doc.get_page_contents(page) {
+        if let Ok(s) = doc.get_object(id).and_then(Object::as_stream) {
+            out.extend(decoded(s).unwrap_or_else(|_| s.content.clone()));
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
 /// What in `bytes` still holds a needle, as short descriptions. Empty means the file is clean. `needles` are squashed.
 pub fn leaks(bytes: &[u8], needles: &[String]) -> Result<Vec<String>, String> {
     let mut found: Vec<String> = Vec::new();
@@ -320,8 +410,11 @@ pub fn leaks(bytes: &[u8], needles: &[String]) -> Result<Vec<String>, String> {
         if let Object::Stream(s) = obj {
             let is_image = s.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()).is_some_and(|n| n == b"Image");
             if !is_image {
-                let data = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
-                raw_scan(&data, &format!("a stream (object {})", id.0), &mut found);
+                match decoded(s) {
+                    Ok(data) => raw_scan(&data, &format!("a stream (object {})", id.0), &mut found),
+                    // A stream that cannot be opened cannot be shown to be clean.
+                    Err(why) => found.push(format!("a stream (object {}) could not be decoded ({why}), so it could not be checked for removed text", id.0)),
+                }
             }
         }
         let mut strings = Vec::new();
@@ -346,7 +439,7 @@ pub fn leaks(bytes: &[u8], needles: &[String]) -> Result<Vec<String>, String> {
         }
     };
     for (num, pid) in crate::pdf_annots::page_ids(&doc).into_iter().enumerate() {
-        let Ok(content) = doc.get_page_content(pid) else { continue };
+        let content = page_content(&doc, pid);
         let (res, _) = doc.get_page_resources(pid).unwrap_or((None, Vec::new()));
         let fonts = fonts_of(&doc, res);
         check_shown(shown_strings(&content, &fonts), format!("the text of page {}", num + 1), &mut found);
@@ -359,7 +452,7 @@ pub fn leaks(bytes: &[u8], needles: &[String]) -> Result<Vec<String>, String> {
     for (id, s) in forms {
         let res = s.dict.get(b"Resources").ok().and_then(|o| doc.dereference(o).ok()).and_then(|(_, o)| o.as_dict().ok());
         let fonts = fonts_of(&doc, res);
-        let data = s.decompressed_content().unwrap_or_else(|_| s.content.clone());
+        let data = decoded(s).unwrap_or_else(|_| s.content.clone());
         check_shown(shown_strings(&data, &fonts), format!("the text of a form (object {})", id.0), &mut found);
     }
     Ok(found)

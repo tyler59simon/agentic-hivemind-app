@@ -195,7 +195,8 @@ pub fn redact(engine: &dyn Engine, bytes: &[u8], marks: &[Mark], opts: &Options)
     let pdfium = engine.pdfium().ok_or_else(|| Error::NoEngine("the PDFium library was not loaded".into()))?;
     let edited = edit::run(pdfium, bytes, &by_page)?;
     let needles = needles(&edited.removed, &edited.kept);
-    let cleaned = clean::run(&edited.bytes, &by_page, opts, &needles).map_err(Error::Failed)?;
+    let cleaned = clean::run_with(&edited.bytes, Some(bytes), &by_page, opts, &needles, &edited.kept).map_err(Error::Failed)?;
+    let needles = cleaned.needles.clone();
     let checks = verify::run(pdfium, bytes, &cleaned.bytes, &edited.affected, &by_page, &needles).map_err(Error::Verification)?;
 
     let mut report = Report {
