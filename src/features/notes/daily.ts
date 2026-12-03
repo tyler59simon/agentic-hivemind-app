@@ -6,34 +6,43 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
-/** The week of the year that starts on Sunday and holds January 1 as its first week, which is Moment's `w` for English
- *  (Obsidian's default). */
-function localWeek(d: Date): number {
-  const jan1 = new Date(d.getFullYear(), 0, 1);
-  const day = Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 1)) / 86_400_000);
-  return Math.floor((day + jan1.getDay()) / 7) + 1;
+/** The first day of a week: 0 is Sunday, 1 is Monday. */
+export type WeekStart = 0 | 1;
+
+const dayOfYear = (d: Date) => Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 1)) / 86_400_000) + 1;
+
+/** The first day of the week holding `d`. */
+export function startOfWeek(d: Date, weekStart: WeekStart): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() - weekStart + 7) % 7));
 }
 
-/** The ISO 8601 week number (weeks start on Monday, week 1 holds the first Thursday), Moment's `W`. */
-function isoWeek(d: Date): number {
-  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
-  return Math.ceil(((t.getTime() - Date.UTC(t.getUTCFullYear(), 0, 1)) / 86_400_000 + 1) / 7);
+/** The week of the year and the year it belongs to, as Moment's locale week does (`w` and `gggg`). A week Monday first holds
+ *  its Thursday and week 1 holds January 4 (ISO 8601); a week Sunday first holds its Saturday, so week 1 holds January 1
+ *  (Moment's English default). The week-year is the year of that day. */
+export function localWeek(d: Date, weekStart: WeekStart = 0): { year: number; week: number } {
+  const start = startOfWeek(d, weekStart);
+  const pivot = new Date(start.getFullYear(), start.getMonth(), start.getDate() + (weekStart === 1 ? 3 : 6));
+  return { year: pivot.getFullYear(), week: Math.floor((dayOfYear(pivot) - 1) / 7) + 1 };
 }
+
+/** The ISO 8601 week number and week-year (weeks start on Monday, week 1 holds the first Thursday), Moment's `W` and `GGGG`. */
+function isoWeek(d: Date): { year: number; week: number } { return localWeek(d, 1); }
 
 /** The tokens `formatDate` knows, longest first within a letter; `[text]` is copied as it is. */
-const TOKEN = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|dd|d|WW|W|ww|w|HH|H|hh|h|mm|m|ss|s|A|a|Q/g;
+const TOKEN = /\[([^\]]*)\]|YYYY|YY|GGGG|gggg|MMMM|MMM|MM|M|DD|D|dddd|ddd|dd|d|WW|W|ww|w|HH|H|hh|h|mm|m|ss|s|A|a|Q/g;
 
 /** `date` as Moment would write it with `format`: YYYY YY MMMM MMM MM M DD D dddd ddd dd d (day of the week) WW W (ISO week)
- *  ww w (week of the year, from Sunday) HH H hh h mm m ss s A a Q, and `[text]` for letters that are not tokens. Other
+ *  ww w (week of the year, from Sunday unless `weekStart` is 1) gggg (the year of that week) GGGG (the ISO week's year) HH H hh h mm m ss s A a Q, and `[text]` for letters that are not tokens. Other
  *  characters, `/` and `-` included, are kept. */
-export function formatDate(date: Date, format: string): string {
+export function formatDate(date: Date, format: string, weekStart: WeekStart = 0): string {
+  const iso = isoWeek(date);
+  const loc = localWeek(date, weekStart);
   const hours12 = date.getHours() % 12 || 12;
   const out: Record<string, string> = {
     YYYY: pad(date.getFullYear(), 4), YY: pad(date.getFullYear() % 100), MMMM: MONTHS[date.getMonth()], MMM: MONTHS[date.getMonth()].slice(0, 3),
     MM: pad(date.getMonth() + 1), M: String(date.getMonth() + 1), DD: pad(date.getDate()), D: String(date.getDate()),
     dddd: DAYS[date.getDay()], ddd: DAYS[date.getDay()].slice(0, 3), dd: DAYS[date.getDay()].slice(0, 2), d: String(date.getDay()),
-    WW: pad(isoWeek(date)), W: String(isoWeek(date)), ww: pad(localWeek(date)), w: String(localWeek(date)),
+    WW: pad(iso.week), W: String(iso.week), ww: pad(loc.week), w: String(loc.week), GGGG: pad(iso.year, 4), gggg: pad(loc.year, 4),
     HH: pad(date.getHours()), H: String(date.getHours()), hh: pad(hours12), h: String(hours12),
     mm: pad(date.getMinutes()), m: String(date.getMinutes()), ss: pad(date.getSeconds()), s: String(date.getSeconds()),
     A: date.getHours() < 12 ? "AM" : "PM", a: date.getHours() < 12 ? "am" : "pm", Q: String(Math.floor(date.getMonth() / 3) + 1),
@@ -150,7 +159,7 @@ export function dailyDateOf(settings: DailySettings, path: string): Date | null 
 export const addDays = (date: Date, days: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 
 /** What a template can use. `project` is the picked project's name, or empty. */
-export interface TemplateContext { title: string; date: Date; notebook: string; project?: string }
+export interface TemplateContext { title: string; date: Date; notebook: string; project?: string; weekStart?: WeekStart }
 
 /** `{{name}}` and `{{name:FORMAT}}` of the variables a template may hold. */
 const VARIABLE = /\{\{(title|date|time|notebook|project|cursor)(?::([^{}]*))?\}\}/g;
@@ -167,8 +176,8 @@ export function expandTemplate(template: string, ctx: TemplateContext): { text: 
     const [whole, name, format] = m;
     out += template.slice(last, m.index);
     last = m.index + whole.length;
-    if (name === "date") out += formatDate(ctx.date, format || "YYYY-MM-DD");
-    else if (name === "time") out += formatDate(ctx.date, format || "HH:mm");
+    if (name === "date") out += formatDate(ctx.date, format || "YYYY-MM-DD", ctx.weekStart);
+    else if (name === "time") out += formatDate(ctx.date, format || "HH:mm", ctx.weekStart);
     else if (format !== undefined) out += whole;
     else if (name === "cursor") cursor ??= out.length;
     else out += name === "title" ? ctx.title : name === "notebook" ? ctx.notebook : ctx.project ?? "";

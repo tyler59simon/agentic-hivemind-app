@@ -310,7 +310,12 @@ pub async fn notebook_meta_set(state: State<'_, AppState>, id: String, patch: Va
 /// The files of an Obsidian vault's `.obsidian` folder that Hivemind reads: the daily notes and templates settings (NS-7A)
 /// and `app.json` for the attachment and link settings (NS-9A). Hivemind reads nothing else there (`inside` and `visible`
 /// keep every other hidden part out of reach) and never writes there.
-const OBSIDIAN_FILES: &[&str] = &["daily-notes.json", "templates.json", "app.json"];
+const OBSIDIAN_FILES: &[&str] = &["daily-notes.json", "templates.json", "app.json", "periodic-notes.json"];
+/// The path under `.obsidian` that a name stands for. `periodic-notes.json` is the Periodic Notes plugin's settings file, the
+/// one file read below `plugins` (OBS-2 Stage E); every other name is a file of `.obsidian` itself.
+fn obsidian_rel(name: &str) -> String {
+    if name == "periodic-notes.json" { ".obsidian/plugins/periodic-notes/data.json".to_string() } else { format!(".obsidian/{name}") }
+}
 const OBSIDIAN_MAX: u64 = 64 * 1024;
 
 /// `.obsidian/<name>` at the notebook's root as JSON, or None when there is no such file. Only the files named in
@@ -318,9 +323,9 @@ const OBSIDIAN_MAX: u64 = 64 * 1024;
 /// write, which refuses a link or junction on any part of it.
 fn read_obsidian_setting(root: &Path, name: &str) -> Result<Option<Value>, String> {
     if !OBSIDIAN_FILES.contains(&name) {
-        return Err(format!("Hivemind reads only .obsidian/daily-notes.json, .obsidian/templates.json and .obsidian/app.json, not \"{name}\""));
+        return Err(format!("Hivemind reads only .obsidian/daily-notes.json, .obsidian/templates.json, .obsidian/app.json and the Periodic Notes settings, not \"{name}\""));
     }
-    let rel = format!(".obsidian/{name}");
+    let rel = obsidian_rel(name);
     let full = contain::resolve_inside(root, &rel, true)?;
     let meta = match std::fs::symlink_metadata(&full) {
         Ok(meta) => meta,
@@ -1284,6 +1289,10 @@ mod tests {
         std::fs::write(root.join(".obsidian/templates.json"), "{\"folder\":\"Templates\"}").unwrap();
         std::fs::write(root.join(".obsidian/app.json"), "\u{feff}{\"attachmentFolderPath\":\"assets\"}").unwrap();
         std::fs::write(root.join(".obsidian/workspace.json"), "{}").unwrap();
+        assert_eq!(read_obsidian_setting(&root, "periodic-notes.json").unwrap(), None);
+        std::fs::create_dir_all(root.join(".obsidian/plugins/periodic-notes")).unwrap();
+        std::fs::write(root.join(".obsidian/plugins/periodic-notes/data.json"), "{\"weekly\":{\"format\":\"gggg-[W]ww\",\"enabled\":true}}").unwrap();
+        assert_eq!(read_obsidian_setting(&root, "periodic-notes.json").unwrap().unwrap()["weekly"]["format"], "gggg-[W]ww");
         assert_eq!(read_obsidian_setting(&root, "daily-notes.json").unwrap().unwrap()["format"], "YYYY/MM/DD");
         assert_eq!(read_obsidian_setting(&root, "templates.json").unwrap().unwrap()["folder"], "Templates");
         assert_eq!(read_obsidian_setting(&root, "app.json").unwrap().unwrap()["attachmentFolderPath"], "assets");

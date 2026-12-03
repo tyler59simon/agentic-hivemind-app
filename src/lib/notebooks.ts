@@ -28,6 +28,8 @@ export interface NotebookMeta {
   inbox?: string | null;
   /** Daily notes and templates (NS-7A): `{ folder, format, template, templates, inbox }`, see features/notes/daily.ts. */
   daily?: Record<string, unknown> | null;
+  /** Weekly and monthly notes (OBS-2 Stage E): `{ weekStart, weekly: {...}, monthly: {...} }`, see features/notes/periodic.ts. */
+  periodic?: Record<string, unknown> | null;
   [key: string]: unknown;
 }
 
@@ -49,7 +51,7 @@ export const sidecarReach = (id: string) => invoke<SidecarReach | null>("noteboo
 
 /** One of the Obsidian settings files at a notebook's root, read-only (NS-7A, NS-9A): `daily-notes.json`, `templates.json` or
  *  `app.json`. Null when the notebook has none; Rust refuses any other name. */
-export const obsidianSetting = (notebook: string, name: "daily-notes.json" | "templates.json" | "app.json") => invoke<unknown | null>("obsidian_setting", { notebook, name });
+export const obsidianSetting = (notebook: string, name: "daily-notes.json" | "templates.json" | "app.json" | "periodic-notes.json") => invoke<unknown | null>("obsidian_setting", { notebook, name });
 
 /** What a notebook takes from an Obsidian vault (NS-9A), read now by Rust. `vault` is false unless `.obsidian` is a real folder
  *  at the root; the rest hold Obsidian's own values and defaults. `attachmentFolderPath` is `/`, `./`, `./sub` or a folder. */

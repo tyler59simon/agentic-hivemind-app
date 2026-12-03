@@ -5,6 +5,8 @@ import { useFolderPolicyEnabled, useLevelsEnabled } from "../../lib/connection";
 import { classify } from "../../lib/errors";
 import { domains, type Visibility } from "../../lib/lm";
 import { dailyPatch, type StoredDaily } from "./daily";
+import { PERIOD_NAME, periodicPatch, type Period, type StoredPeriod, type StoredPeriodic } from "./periodic";
+import { periodicQuery } from "./periodicPages";
 import { metaQuery, removeNotebook, renameNotebook, setNotebookMeta, vaultQuery, type Notebook, type NotebookMeta, type VaultInfo } from "../../lib/notebooks";
 import { indexRebuild, statusQuery } from "../../lib/noteindex";
 import { useApp } from "../../store";
@@ -79,6 +81,47 @@ export function DailyFields({ value, onChange }: { value: StoredDaily; onChange:
   );
 }
 
+/** Weekly and monthly notes (OBS-2 Stage E): whether each is on, where the pages live, how they are named and what they start
+ *  from. A blank field falls back to the Periodic Notes plugin's setting in an Obsidian vault, then to the default; the
+ *  placeholder shows what applies now. */
+export function PeriodicFields({ value, onChange, notebook }: { value: StoredPeriodic; onChange: (v: StoredPeriodic) => void; notebook: string }) {
+  const info = useQuery(periodicQuery(notebook));
+  const now = info.data?.settings;
+  const edit = (period: Period, change: StoredPeriod) => onChange({ ...value, [period]: { ...value[period], ...change } });
+  const block = (period: Period, hint: { folder: string; format: string; template: string }) => (
+    <div key={period} className="periodic-block">
+      <label className="check">
+        <input type="checkbox" checked={value[period]?.enabled ?? now?.[period].enabled ?? false} onChange={(e) => edit(period, { enabled: e.target.checked })} />
+        <span>{PERIOD_NAME[period].title} notes</span>
+      </label>
+      {(["folder", "format", "template"] as const).map((key) => (
+        <label className="field" key={key}>
+          <span>{PERIOD_NAME[period].title} {key === "folder" ? "folder" : key === "format" ? "date format" : "template page"}</span>
+          <input value={(value[period]?.[key] as string | null | undefined) ?? ""} placeholder={(now?.[period][key] as string | null | undefined) || hint[key]} onChange={(e) => edit(period, { [key]: e.target.value })} />
+        </label>
+      ))}
+    </div>
+  );
+  return (
+    <fieldset className="field periodic-fields">
+      <legend>Weekly and monthly notes</legend>
+      {block("weekly", { folder: "Weekly", format: "gggg-[W]ww", template: "Templates/Weekly" })}
+      {block("monthly", { folder: "Monthly", format: "YYYY-MM", template: "Templates/Monthly" })}
+      <label className="field"><span>Week starts on</span>
+        <select value={value.weekStart ?? (now?.weekStart === 0 ? "sunday" : "monday")} onChange={(e) => onChange({ ...value, weekStart: e.target.value as "monday" | "sunday" })}>
+          <option value="monday">Monday (ISO weeks)</option>
+          <option value="sunday">Sunday</option>
+        </select>
+      </label>
+      <p className="muted small">
+        In a template, {"{{date}}"} is the first day of the week or month. gggg and ww number weeks by the day the week starts on.
+        {info.data?.plugin ? " The Periodic Notes plugin's settings in this vault are used for any field left blank." : " A vault with the Periodic Notes plugin supplies these when they are left blank."}
+        {" "}Notes are off until turned on here or in the plugin.
+      </p>
+    </fieldset>
+  );
+}
+
 const ATTACHMENT_PLACES: Record<string, string> = { "/": "the notebook's root folder", ".": "the page's own folder", "./": "the page's own folder" };
 
 /** What Hivemind read from an Obsidian vault's `.obsidian` folder (NS-9A). Read-only: Hivemind never changes those files, and an
@@ -125,6 +168,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
   const [title, setTitle] = useState(notebook.title);
   const [form, setForm] = useState<NotebookMeta | null>(null);
   const [dailyForm, setDailyForm] = useState<StoredDaily | null>(null);
+  const [periodicForm, setPeriodicForm] = useState<StoredPeriodic | null>(null);
   const [edits, setEdits] = useState<Partial<Reach>>({});
   const [domain, setDomain] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -136,6 +180,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
   const memoryDomains = known.data?.domains ?? [];
   const chosenDomain = domain ?? notebook.domain ?? domainForFolder(notebook.path, memoryDomains, fallback) ?? "";
   const storedDaily = (meta.data?.daily && typeof meta.data.daily === "object" ? meta.data.daily : {}) as StoredDaily;
+  const storedPeriodic = (meta.data?.periodic && typeof meta.data.periodic === "object" ? meta.data.periodic : {}) as StoredPeriodic;
   const field = (key: "attachments" | "templates" | "inbox", label: string, hint: string) => (
     <label className="field">
       <span>{label}</span>
@@ -164,6 +209,10 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
         const next = dailyPatch(meta.data?.daily, dailyForm);
         await setNotebookMeta(notebook.id, { daily: Object.keys(next).length ? next : null });
       }
+      if (periodicForm) {
+        const next = periodicPatch(meta.data?.periodic, periodicForm);
+        await setNotebookMeta(notebook.id, { periodic: Object.keys(next).length ? next : null });
+      }
       // Only what the user changed goes to Living Memory, so a privacy decision made elsewhere while this dialog was open
       // stays (Codex review of 32fee20, P3). A folder never registered keeps what Living Memory holds for it, or becomes
       // searchable.
@@ -181,6 +230,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
       client.invalidateQueries({ queryKey: ["notebooks"] });
       client.invalidateQueries({ queryKey: ["notebook-meta", notebook.id] });
       client.invalidateQueries({ queryKey: ["daily-settings", notebook.id] });
+      client.invalidateQueries({ queryKey: ["periodic-settings", notebook.id] });
       onClose();
     } catch (e) {
       toast(classify(e).message, "error");
@@ -216,6 +266,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
         {field("templates", "Templates folder", "Templates")}
         {field("inbox", "Inbox page", "Inbox.md")}
         <DailyFields value={dailyForm ?? storedDaily} onChange={setDailyForm} />
+        <PeriodicFields value={periodicForm ?? storedPeriodic} onChange={setPeriodicForm} notebook={notebook.id} />
         <p className="muted small">These are kept in <code>.hivemind/notebook.json</code> inside the notebook, so they travel with the folder.</p>
         {vault.data?.vault && <VaultFields info={vault.data} />}
         <IndexFields notebook={notebook} />

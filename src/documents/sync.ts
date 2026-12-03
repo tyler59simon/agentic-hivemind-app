@@ -159,6 +159,7 @@ export function onFilesChanged(client: QueryClient, { notebook, paths }: FilesCh
   if (paths.some((p) => p.toLowerCase() === ".hivemind/notebook.json")) {
     client.invalidateQueries({ queryKey: ["notebook-meta", notebook] });
     client.invalidateQueries({ queryKey: ["daily-settings", notebook] });
+    client.invalidateQueries({ queryKey: ["periodic-settings", notebook] });
     // Its privacy may have changed (a git pull, another machine): Living Memory's registry follows, never looser.
     scheduleReconcile([notebook], client);
   }

@@ -44,7 +44,7 @@ import { useRichPage } from "./richPage";
 import { RICH_LIMIT } from "../editor/rich/context";
 import { canvasProblem } from "../canvas/model";
 import { BaseView, flushBase } from "./BaseView";
-import { DayNav } from "./DailyViews";
+import { DayNav, PeriodNav } from "./DailyViews";
 import { useComparePicker } from "../power/ComparePicker";
 import { encodingLabel, StatusLine } from "../power/StatusLine";
 
@@ -472,6 +472,7 @@ function TextFileTab({ tab }: { tab: Tab }) {
           <PageName tab={tab} notebook={notebook} />
           <span className="fill" />
           <DayNav file={ref} />
+          <PeriodNav file={ref} />
           {isZoomableTab(tab) && <TabZoomControl tab={tab} />}
           {doc.status !== "readOnly" && (
             <button className="primary" disabled={!unsaved || doc.status === "stale"} onClick={doSave} title="Save (Ctrl+S)">

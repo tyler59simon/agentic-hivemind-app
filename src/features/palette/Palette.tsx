@@ -28,6 +28,7 @@ import { readTyped } from "./switcher";
 import { createNamedPage, currentNotebook, firstNotebook, newPageHere, openPage, splitTyped } from "../notes/actions";
 import { anchorAt, bookmarkOfTab, openAtOffset, toggleBookmark } from "../notes/bookmarkActions";
 import { openToday } from "../notes/dailyActions";
+import { openThisPeriod, stepPeriodic } from "../notes/periodicActions";
 import { usePrintIntent } from "../notes/printPage";
 import { useTemplateIntent } from "../notes/DailyViews";
 import { useImportIntent } from "../import/ImportDialog";
@@ -37,6 +38,7 @@ import { usePdfCapable } from "../../lib/pdfExport";
 import { openPdfDialog } from "../pdf/PdfDialog";
 import { fuzzy } from "../../lib/text";
 import { classify } from "../../lib/errors";
+import { isLoose } from "../../lib/opens";
 import { useHidden } from "../../shell/hidden";
 import { leaveFocusMode, toggleFocusMode, toggleFullscreen, toggleRail, toggleSidebar, useLayout } from "../../shell/layout";
 import { useBudget } from "../../shell/useBudget";
@@ -236,6 +238,12 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       { key: "tags", label: "Tags", detail: "tags across notes and pages, and taxonomy", section: "notes" as Page, run: page({ page: "notes", view: "tags" }) },
       { key: "graph", label: "Open the graph", detail: format("graph.open"), section: "notes" as Page, run: page({ page: "notes", view: "graph" }) },
       { key: "today", label: "Today", detail: "open today's daily page", section: "notes" as Page, run: () => { close(); void onNotebook((notebook) => openToday(client, notebook)); } },
+      { key: "this-week", label: "This week's note", detail: "open or make the weekly note", section: "notes" as Page, run: () => { close(); void onNotebook((notebook) => openThisPeriod(client, notebook, "weekly")); } },
+      { key: "this-month", label: "This month's note", detail: "open or make the monthly note", section: "notes" as Page, run: () => { close(); void onNotebook((notebook) => openThisPeriod(client, notebook, "monthly")); } },
+      ...(onTab?.file && !isLoose(onTab.file) ? [
+        { key: "period-previous", label: "Previous weekly or monthly note", detail: "from the open weekly or monthly note", section: "notes" as Page, run: () => { close(); const f = onTab.file!; void stepPeriodic(client, f.notebook, f.path, -1).catch((e) => toast(classify(e).message, "error")); } },
+        { key: "period-next", label: "Next weekly or monthly note", detail: "from the open weekly or monthly note", section: "notes" as Page, run: () => { close(); const f = onTab.file!; void stepPeriodic(client, f.notebook, f.path, 1).catch((e) => toast(classify(e).message, "error")); } },
+      ] : []),
       { key: "new-from-template", label: "New page from template…", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useTemplateIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
       { key: "import-onenote", label: "Import from OneNote…", detail: "OneNote section exports (.mht or .docx) as Markdown pages", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useImportIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
       { key: "add-notebook", label: "Add a notebook…", section: "notes" as Page, run: () => { close(); void addNotebook(); } },

@@ -2,7 +2,7 @@
 
 Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md), [obs-1-obsidian-daily-use.md](obs-1-obsidian-daily-use.md), [phase-4a-index-search.md](phase-4a-index-search.md), [phase-7b-tasks-queries.md](phase-7b-tasks-queries.md) and [docos-1h-obsidian-parity.md](docos-1h-obsidian-parity.md) first. On 2026-12-02 the user set the priority to Obsidian parity, with Markdown as the only page format. OBS-1 closed the first-day gaps (previews, aliases, search, tags). OBS-2 closes the gaps of an Obsidian user who runs a vault on plugins: Dataview, Tasks, Periodic Notes, Calendar, core Templates, Properties and Bases.
 
-Status: Stages A, B and C are built (see "Stage A: what was built", "Stage B: what was built" and "Stage C: what was built"). Stages D to I are not started.
+Status: Stages A to E are built (see the "Stage X: what was built" sections). Stages F to I are not started.
 
 ## Scope
 
@@ -95,7 +95,7 @@ Each stage is one commit plus a review and its own "what was built" section belo
 - **B. TABLE, GROUP BY, FLATTEN, WITHOUT ID, more functions, dates and durations.** Inline fields available to saved queries and Bases (`props` merge on the webview side). Inline `` `= expr` `` for `this` fields.
 - **C. Tasks plugin fields.** Index columns for scheduled, start, created, done and cancelled dates, recurrence, status character; the Tasks view filters and chips for them; ticking writes `✅` and the next recurrence; custom statuses.
 - **D. `tasks` query blocks.** The Tasks plugin filter language over the task index, drawn in Live and Reading with ticking. Built.
-- **E. Periodic notes and the calendar.** Weekly and monthly settings, paths, commands and palette entries; the calendar gets week numbers, a month and week click, and marks for pages and open tasks of a day.
+- **E. Periodic notes and the calendar.** Weekly and monthly settings, paths, commands and palette entries; the calendar gets week numbers, a month and week click, and marks for pages and open tasks of a day. Built.
 - **F. Templates.** Insert into the current page (command and palette), offsets, prompts and the fixed `tp.` calls, folder templates.
 - **G. Property types.** The vault-wide type map, the All properties list, typed editing in the Properties panel, the type applied when a value is written.
 - **H. Bases formulas and summaries.** The formula evaluator, typed comparisons, summaries, the `list` view.
@@ -341,3 +341,46 @@ One instruction per line. Blank lines and lines starting with `#` are skipped. E
 ### Needs the running app
 
 The first index of an existing vault after the version 12 bump, a `tasks` fence in Live (drawn, source under the cursor, ticking with the cursor in another place, the undo step) and in Reading, a vault of real Tasks plugin queries (their `group by` and `sort by` lines), a vault with thousands of tasks (time of a narrowed query, the cap note), the block redrawing when a task is edited in another pane, and the chips and `explain` block in light and dark themes and a narrow pane.
+
+## Stage E: what was built
+
+Weekly and monthly notes with Obsidian's settings as the fallback, commands, and a calendar with week numbers, a month link, and due-task counts. Quarterly and yearly notes are left out (the settings shape allows adding them).
+
+### Settings and precedence (`src/features/notes/periodic.ts`, `periodicPages.ts`)
+
+- **Per notebook, per kind (`weekly`, `monthly`):** `enabled`, `folder`, `format`, `template`, plus one `weekStart` (`monday` or `sunday`). Stored in the notebook sidecar as `periodic` (`.hivemind/notebook.json`), edited in Notebook settings under "Weekly and monthly notes".
+- **Who wins, field by field:** a value set in Hivemind, then the Periodic Notes plugin's value from `.obsidian/plugins/periodic-notes/data.json` (`weekly` and `monthly` objects with `format`, `folder`, `template`, `enabled`), then the default. A blank or wrong-kind Hivemind field counts as not set. The plugin's empty folder means the notebook's top level. `enabled` follows the same order, so a vault whose plugin has weekly notes on has them on in Hivemind until Hivemind says otherwise. `weekStart` is Hivemind's only (the plugin file has none): default Monday.
+- **Defaults:** both kinds off; weekly folder `Weekly`, format `gggg-[W]ww`; monthly folder `Monthly`, format `YYYY-MM`; no template. (The plugin's own default folder is the vault root; Hivemind uses a folder to match `Daily`.)
+- **Daily notes are unchanged:** Hivemind, then `.obsidian/daily-notes.json`, then the default. The plugin's `daily` object is not read.
+- **Reading the plugin file:** the Rust command `obsidian_setting` takes the new name `periodic-notes.json`, which maps to the one path above (`obsidian_rel` in `studio.rs`). It keeps the existing rules (64 KB cap, no links, not valid JSON is an error, a missing file is none). The webview treats an error as no setting. The file is never written.
+- **Refresh:** the `["periodic-settings", notebook]` query is invalidated with `daily-settings` when the sidecar changes or settings are saved. A change to the plugin's file is read the next time the query reloads (the app does not watch `.obsidian`).
+
+### Names and parsing
+
+- **Tokens:** `formatDate` gains `gggg` (week-year) and `GGGG` (ISO week-year) and takes a week start: `ww` and `gggg` count weeks from Monday (week 1 holds January 4, ISO) or from Sunday (week 1 holds January 1, Moment's English default); `WW` and `GGGG` are always ISO. This also makes `ww` right for the last days of December from Sunday, which the old count put in week 53 and Moment puts in week 1.
+- **A period's page** is named from its first day (Monday or Sunday of the week, the first of the month): `periodPath`. The date a path names is found by turning the format into a pattern and checking that the period found writes the same path back (`periodDateOf`), so `2025-W53` (a 52-week year) and `2026-13` are not periodic pages. A format with `YYYY` and `ww` can fail that check in the first and last week of a year (calendar year against week-year); use `gggg`.
+- **Templates:** `{{date}}`, `{{date:FORMAT}}`, `{{time}}` and the week tokens resolve against the period's first day, not today (`TemplateContext.weekStart` carries the week start). `{{title}}` is the page name.
+
+### Commands and calendar
+
+- **Commands (`periodicActions.ts`):** `openPeriod` (open, making the page from the template when missing; if the kind is off it says so and does nothing), `openThisPeriod`, `stepPeriodic` (the period before or after the open weekly or monthly note). Palette entries: "This week's note", "This month's note", "Previous weekly or monthly note", "Next weekly or monthly note" (the last two only with a notebook page focused; they say so when the page is not a periodic note).
+- **Previous and next buttons:** `PeriodNav` beside `DayNav` in the page header, on a weekly or monthly note of a kind that is on ("Previous week", "Next month" and so on).
+- **Calendar (`DailyCalendar`):** the week starts on the `weekStart` setting. With weekly on, a week-number column ("Wk"): each number opens, and makes, the week's note and is marked when the note exists. With monthly on, the month title is a button for the month's note; otherwise plain text. A dot for each day with a daily page (as before). A small number on each day with open tasks due (from `index_tasks`, `done: false`, a `due` range of the shown month under `[INDEX_KEY, "calendar-due", ...]`, so it refreshes with the index), also in the day's accessible name. Keyboard: one tab stop in the grid (today, or the last focused day), arrow keys move by day and week and cross into the next or previous month, Page Up and Page Down change month, Enter and Space open the day. The calendar is Monday-first by default now; set "Week starts on" to Sunday for the old layout.
+
+### Tests
+
+- `periodic.test.ts` (14): ISO and Sunday week numbers around the new year (`2026-W53`, `2025-W01`, `2020-W53`), period starts and neighbours, path formatting, parsing and refusing look-alikes, which kind a page is, resolution (defaults, plugin only, Hivemind over plugin per field, bad kinds) and the stored patch.
+- `periodicPages.test.ts` (5): sidecar over plugin file over defaults, no plugin or a damaged file, template dates for a week (Thursday in ISO week 53) and a month and a Sunday week, an existing page, a missing template.
+- `DailyCalendar.test.tsx` (8): Monday-first grid, the week column and its numbers, week click creates and opens `Weekly/2026-W53.md`, the title opens `Monthly/2026-12.md`, daily-page dots and due counts with the index conditions sent, arrow keys across months and one tab stop, month buttons, and the off state.
+- Rust: `the_obsidian_settings_read_reaches_only_the_three_files` also reads the plugin file and still refuses `plugins/x/data.json`.
+
+### Not done
+
+- Quarterly and yearly notes; the plugin's `daily` settings; the plugin's "Calendar" settings such as locale week start; creating a note by clicking an empty week of another month's overflow (the grid shows only days of the month).
+- Due counts count open tasks from folder notebooks' index only (not Living Memory action items), and only tasks with a `due` date.
+- When a daily, weekly or monthly setting overlaps another (same folder and a format that fits both), the page gets both pairs of Previous and Next buttons.
+
+### Needs the running app
+
+The calendar in the rail with a real vault that has the Periodic Notes plugin (its folder, format and template picked up; enabled state), clicking a week number and the month title (page created in the right folder, template dates, cursor placement), the Previous and Next buttons across a year end, the palette entries, Notebook settings (fields, placeholders showing the plugin's values, saving), the week-number column width and due badges in the narrow rail and in light, dark and forced-colors themes, and keyboard focus rings in the grid.
+
