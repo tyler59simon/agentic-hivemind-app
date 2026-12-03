@@ -107,12 +107,12 @@ const WHY = "outside the supported subset";
 /** The expression a filter string says, or why it is not one the subset computes. A comparison of a property with a literal, and
  *  `file.hasTag` and `file.inFolder`, keep their fast forms (the index answers them); any other expression of the language is
  *  an `x` expression, run over the rows. */
-export function parseExpr(source: string): { expr: Expr } | { reason: string } {
+export function parseExpr(source: string, defs?: Formulas["defs"]): { expr: Expr } | { reason: string } {
   const simple = parseSimple(source);
   if ("expr" in simple) return simple;
   try {
     const ast = parseBasesExpr(source);
-    return { expr: { k: "x", ast, problems: staticProblems(ast) } };
+    return { expr: { k: "x", ast, problems: staticProblems(ast, [], defs) } };
   } catch (e) {
     return { reason: e instanceof ExprError ? e.message : WHY };
   }
@@ -146,8 +146,8 @@ function parseSimple(source: string): { expr: Expr } | { reason: string } {
   return { expr: { k: "cmp", prop, op: op as Cmp, lit } };
 }
 
-const leaf = (source: string): FilterNode => {
-  const r = parseExpr(source);
+const leaf = (source: string, defs?: Formulas["defs"]): FilterNode => {
+  const r = parseExpr(source, defs);
   return "expr" in r ? { kind: "leaf", source, expr: r.expr } : { kind: "leaf", source, expr: null, reason: r.reason };
 };
 const MAX_DEPTH = 64;
@@ -158,14 +158,14 @@ const lost = (raw: unknown): FilterNode => {
 };
 
 /** A filter: a string, or an object with one of and, or, not holding a list of filters. */
-export function parseFilter(raw: unknown, depth = 0): FilterNode {
+export function parseFilter(raw: unknown, depth = 0, defs?: Formulas["defs"]): FilterNode {
   if (depth > MAX_DEPTH) throw new Error("A filter nests too deeply or refers to itself");
-  if (typeof raw === "string") return leaf(raw);
+  if (typeof raw === "string") return leaf(raw, defs);
   if (isObject(raw)) {
     const keys = Object.keys(raw);
     const key = keys[0];
     if (keys.length === 1 && (key === "and" || key === "or" || key === "not") && Array.isArray(raw[key])) {
-      return { kind: key, items: (raw[key] as unknown[]).map((i) => parseFilter(i, depth + 1)) };
+      return { kind: key, items: (raw[key] as unknown[]).map((i) => parseFilter(i, depth + 1, defs)) };
     }
   }
   return lost(raw);
@@ -181,7 +181,7 @@ function textMap(raw: unknown): Record<string, string> {
   return out;
 }
 
-function parseView(raw: unknown, n: number): BaseView {
+function parseView(raw: unknown, n: number, defs: Formulas["defs"]): BaseView {
   const v = isObject(raw) ? raw : {};
   const sortRaw = Array.isArray(v.sort) ? v.sort : [];
   const group = v.groupBy;
@@ -189,7 +189,7 @@ function parseView(raw: unknown, n: number): BaseView {
     type: text(v.type) ?? "table",
     name: text(v.name) ?? `View ${n + 1}`,
     limit: typeof v.limit === "number" && Number.isInteger(v.limit) && v.limit > 0 ? v.limit : null,
-    filters: v.filters === undefined || v.filters === null ? null : parseFilter(v.filters),
+    filters: v.filters === undefined || v.filters === null ? null : parseFilter(v.filters, 0, defs),
     order: Array.isArray(v.order) ? v.order.filter((o): o is string => typeof o === "string") : [],
     sort: sortRaw.filter(isObject).filter((s) => typeof s.property === "string").map((s) => ({ property: s.property as string, dir: dir(s.direction) })),
     groupBy: typeof group === "string" ? { property: group, dir: "asc" } : isObject(group) && typeof group.property === "string" ? { property: group.property, dir: dir(group.direction) } : null,
@@ -216,12 +216,14 @@ function readBase(raw: unknown): BaseRead {
   if (isObject(raw.formulas)) for (const [k, v] of Object.entries(raw.formulas)) formulas[k] = typeof v === "string" ? v : JSON.stringify(v);
   const names: Record<string, string> = {};
   if (isObject(raw.properties)) for (const [k, v] of Object.entries(raw.properties)) if (isObject(v) && typeof v.displayName === "string") names[k] = v.displayName;
+  // Filters know the formulas, so one that reads `file.tags` through a formula is found to be unavailable.
+  const defs = makeFormulas(formulas).defs;
   return {
     ok: true,
     base: {
-      filters: raw.filters === undefined || raw.filters === null ? null : parseFilter(raw.filters),
+      filters: raw.filters === undefined || raw.filters === null ? null : parseFilter(raw.filters, 0, defs),
       formulas, names, summaries: textMap(raw.summaries),
-      views: ((raw.views as unknown[] | undefined) ?? []).map(parseView),
+      views: ((raw.views as unknown[] | undefined) ?? []).map((v, i) => parseView(v, i, defs)),
     },
   };
 }
@@ -404,7 +406,8 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
   const columns: BaseColumn[] = asked.map((id) => {
     const ref = propRef(id);
     const norm = ref.k === "note" ? ref.key : id;
-    return { id, ref, label: base.names[id] ?? base.names[norm] ?? norm };
+    // The display name from `properties:`, else the formula's name or the property's key (a file property keeps its id).
+    return { id, ref, label: base.names[id] ?? base.names[norm] ?? (ref.k === "formula" ? ref.name : norm) };
   });
   for (const c of columns) {
     if (c.ref.k === "formula" && !Object.prototype.hasOwnProperty.call(base.formulas, c.ref.name)) unsupported.push(`Column ${c.id} names a formula that the base does not define`);
@@ -570,7 +573,8 @@ export function summaryRow(c: Compiled, rows: QueryRow[], fx: Formulas): Record<
     const name = wanted.get(refName(col.ref));
     if (name === undefined) continue;
     const text = summaryText(name, rows.map((r) => columnValue(r, col, fx)), customs, fx);
-    if (text !== null) out[columnKey(col)] = text;
+    // The footer names the summary with its value ("Average 4").
+    if (text !== null) out[columnKey(col)] = `${builtinName(name) ?? name} ${text}`.trim();
   }
   return out;
 }

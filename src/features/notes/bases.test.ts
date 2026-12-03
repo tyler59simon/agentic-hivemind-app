@@ -83,7 +83,7 @@ describe("compiling a view", () => {
     expect(c.sort).toEqual([{ property: "file.mtime", dir: "desc" }]);
     expect(c.groupBy).toEqual({ property: "status", dir: "asc" });
     expect(c.display).toBe("table");
-    expect(c.columns.map((x) => x.label)).toEqual(["file.name", "Status", "formula.ppu"]);
+    expect(c.columns.map((x) => x.label)).toEqual(["file.name", "Status", "ppu"]);
     expect(c.unsupported).toEqual([]);
     expect(c.wider).toBe(false);
   });

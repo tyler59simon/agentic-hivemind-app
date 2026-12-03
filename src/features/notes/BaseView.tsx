@@ -144,7 +144,7 @@ function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource }
   const show = (list: QueryRow[]): ReactNode => compiled.display === "cards"
     ? <Cards spec={compiled.spec} rows={list} {...shape} />
     : compiled.display === "list"
-      ? <PageList spec={listSpec} rows={list} {...shape} />
+      ? <PageList spec={listSpec} rows={list} columns={listSpec.columns} {...shape} />
       : <Table spec={compiled.spec} rows={list} names={names} write={write} {...shape} foot={summaryRow(compiled, list, fx)} />;
   return (
     <div className="base-view">

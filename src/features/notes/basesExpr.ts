@@ -259,9 +259,16 @@ export function equal(a: Val, b: Val): boolean {
   return order(a, b) === 0;
 }
 
-/** A total order for sorting: values that compare by `order`, then by what they show as. */
+/** The place of a kind of value in a sort: null, booleans, numbers and durations, dates, text, links, lists. */
+const rank = (v: Val): number => (v === null ? 0 : typeof v === "boolean" ? 1 : typeof v === "number" || isDur(v) ? 2 : isDate(v) ? 3 : typeof v === "string" ? 4 : isLink(v) ? 5 : 6);
+
+/** A total order for sorting (it is transitive): values are ordered by kind first, then within the kind (numbers by value with
+ *  NaN last, text without regard to case, lists by what they show as). */
 export function compareVal(a: Val, b: Val): number {
-  const o = order(a, b);
+  const r = rank(a) - rank(b);
+  if (r !== 0) return r;
+  if (typeof a === "number" && typeof b === "number" && (Number.isNaN(a) || Number.isNaN(b))) return Number(Number.isNaN(a)) - Number(Number.isNaN(b));
+  const o = rank(a) === 6 ? null : order(a, b);
   if (o !== null) return o;
   const [x, y] = [show(a).toLowerCase(), show(b).toLowerCase()];
   return x < y ? -1 : x > y ? 1 : 0;
@@ -289,6 +296,9 @@ export function makeFormulas(source: Record<string, string>, types?: TypeMap): F
   return { defs, types };
 }
 
+/** The steps (nodes run, items made) one row's evaluation may take, all its formulas together. */
+const MAX_STEPS = 200_000;
+const MAX_TEXT = 100_000;
 const NO_ROW: QueryRow = { notebook: "", path: "", title: "", hash: "", props: {} };
 const UNAVAILABLE = ["tags", "links", "embeds", "backlinks", "properties"];
 
@@ -297,7 +307,14 @@ class Ctx {
   private stack = new Set<string>();
   locals: Record<string, Val>[] = [];
   readonly now = Date.now();
+  /** What is left of the row's budget of steps and produced items; nested list callbacks cannot run past it. */
+  private left = MAX_STEPS;
   constructor(readonly row: QueryRow, readonly fx: Formulas) {}
+
+  tick(n = 1) {
+    this.left -= n;
+    if (this.left < 0) throw new ExprError("The expression is too large to compute");
+  }
 
   formula(name: string): Val {
     const def = has(this.fx.defs, name) ? this.fx.defs[name] : undefined;
@@ -409,7 +426,11 @@ function arith(op: string, a: Val, b: Val): Val {
     if (op === "/" && b === 0) throw new ExprError("Division by zero");
     return dur(op === "*" ? totalMs(a.d) * b : totalMs(a.d) / b);
   }
-  if (op === "+" && (typeof a === "string" || typeof b === "string")) return str(a) + str(b);
+  if (op === "+" && (typeof a === "string" || typeof b === "string")) {
+    const joined = str(a) + str(b);
+    if (joined.length > MAX_TEXT) throw new ExprError("The text is too long");
+    return joined;
+  }
   if (typeof a === "number" && typeof b === "number") {
     if ((op === "/" || op === "%") && b === 0) throw new ExprError("Division by zero");
     return op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "/" ? a / b : a % b;
@@ -418,6 +439,7 @@ function arith(op: string, a: Val, b: Val): Val {
 }
 
 function run(n: Ast, c: Ctx): Val {
+  c.tick();
   switch (n.n) {
     case "lit": return n.v;
     case "id": return lookup(c, n.name);
@@ -539,7 +561,7 @@ function methodOn(o: Val, name: string, a: Val[], c: Ctx): Val {
       case "title": return o.toLowerCase().replace(/(^|\s)(\S)/g, (_, s: string, ch: string) => s + ch.toUpperCase());
       case "trim": return o.trim();
       case "replace": argCount(name, a, 2); return o.split(str(a[0])).join(str(a[1]));
-      case "repeat": { argCount(name, a, 1); const n = num(a[0], name); if (!(n >= 0) || n * o.length > 10_000) throw new ExprError("repeat() is out of range"); return o.repeat(Math.floor(n)); }
+      case "repeat": { argCount(name, a, 1); const n = num(a[0], name); if (!Number.isInteger(n) || n < 0 || n * o.length > 10_000) throw new ExprError("repeat() is out of range"); return o.repeat(n); }
       case "reverse": return [...o].reverse().join("");
       case "slice": argCount(name, a, 1, 2); return o.slice(num(a[0], name), a[1] === undefined ? undefined : num(a[1], name));
       case "split": argCount(name, a, 1); return o.split(str(a[0]));
@@ -613,6 +635,7 @@ function call(n: Extract<Ast, { n: "call" }>, c: Ctx): Val {
     if (!Array.isArray(o)) throw new Unavailable(`${typeName(o)} has no method ${fn.name}()`);
     const reduce = fn.name === "reduce";
     if (n.args.length < 1 || n.args.length > (reduce ? 2 : 1)) throw new ExprError(`${fn.name}() takes ${reduce ? "an expression and a start value" : "one expression"}`);
+    c.tick(o.length);
     let acc: Val = reduce ? (n.args[1] ? run(n.args[1], c) : null) : null;
     const out: Val[] = [];
     o.forEach((value, index) => {
@@ -669,30 +692,38 @@ const FILE_METHODS = ["inFolder", "hasProperty", "asLink"];
 
 /** What in the expression a Base cannot run, in words: data it does not read (tags, links), `this`, and functions or methods
  *  outside the list. A filter with any of these cannot be applied to every row. */
-export function staticProblems(n: Ast, out: string[] = []): string[] {
+export function staticProblems(n: Ast, out: string[] = [], defs?: Formulas["defs"], seen: Set<string> = new Set()): string[] {
   const add = (p: string) => { if (!out.includes(p)) out.push(p); };
+  const again = (x: Ast) => staticProblems(x, out, defs, seen);
+  /** `file.tags` or `file["tags"]`, and a formula read as `formula.x` or `formula["x"]`: its own problems count too. */
+  const named = (obj: Ast, name: string) => {
+    if (obj.n !== "id") return;
+    if (obj.name === "file" && UNAVAILABLE.includes(name)) add(`file.${name} is not read from the index`);
+    if (obj.name === "formula" && defs && has(defs, name) && !seen.has(name)) {
+      const def = defs[name];
+      seen.add(name);
+      if ("ast" in def) again(def.ast);
+    }
+  };
   switch (n.n) {
     case "lit": break;
     case "id": if (n.name === "this") add("this is not supported here"); break;
-    case "mem":
-      if (n.obj.n === "id" && n.obj.name === "file" && UNAVAILABLE.includes(n.name)) add(`file.${n.name} is not read from the index`);
-      staticProblems(n.obj, out);
-      break;
-    case "idx": staticProblems(n.obj, out); staticProblems(n.idx, out); break;
+    case "mem": named(n.obj, n.name); again(n.obj); break;
+    case "idx": if (n.idx.n === "lit" && typeof n.idx.v === "string") named(n.obj, n.idx.v); again(n.obj); again(n.idx); break;
     case "call": {
       const f = n.fn;
       if (f.n === "id") { if (!GLOBALS.includes(f.name)) add(`${f.name}() is not supported`); } else if (f.n === "mem") {
         const onFile = f.obj.n === "id" && f.obj.name === "file";
         if (onFile && (f.name === "hasTag" || f.name === "hasLink")) add(`file.${f.name}() is not read from the index`);
         else if (onFile ? !FILE_METHODS.includes(f.name) : !METHODS.has(f.name)) add(`${f.name}() is not supported`);
-        staticProblems(f.obj, out);
+        again(f.obj);
       }
-      n.args.forEach((a) => staticProblems(a, out));
+      n.args.forEach(again);
       break;
     }
-    case "un": staticProblems(n.x, out); break;
-    case "bin": staticProblems(n.a, out); staticProblems(n.b, out); break;
-    case "list": n.items.forEach((x) => staticProblems(x, out)); break;
+    case "un": again(n.x); break;
+    case "bin": again(n.a); again(n.b); break;
+    case "list": n.items.forEach(again); break;
   }
   return out;
 }

@@ -1,6 +1,6 @@
 // OBS-2 Stage H: the Bases expression language, its functions, date maths and its errors.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ExprError, Unavailable, evalAst, evalTruth, formulaValue, makeFormulas, parseBasesExpr, parseDuration, show, shortError, staticProblems, type Val } from "./basesExpr";
+import { ExprError, Unavailable, compareVal, evalAst, evalTruth, formulaValue, makeFormulas, parseBasesExpr, parseDuration, show, shortError, staticProblems, type Val } from "./basesExpr";
 import type { QueryRow } from "./queries";
 import type { TypeMap } from "./propertyTypes";
 
@@ -339,5 +339,47 @@ describe("show", () => {
     expect(show(["a", 1, null])).toBe("a, 1, ");
     expect(show(run("date('2026-01-02 03:04')"))).toBe("2026-01-02 03:04");
     expect(shortError(new ExprError("bad"))).toBe("Error: bad");
+  });
+});
+
+describe("review fixes of e5a5949", () => {
+  it("stops nested list callbacks with an error in the cell instead of running without bound (R1)", () => {
+    const l = `[${Array.from({ length: 40 }, (_, i) => i).join(",")}]`;
+    const f = { l, deep: "formula.l.map(formula.l.map(formula.l.map(formula.l.map(value))))" };
+    const t0 = Date.now();
+    expect(() => run("formula.deep", {}, undefined, {}, f)).toThrow(/too large/);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    // A modest nesting still runs, and so does a growing text up to its cap.
+    expect(run("formula.l.map(formula.l.length).length", {}, undefined, {}, f)).toBe(40);
+    expect(() => run("[1].reduce(acc + acc, 'x'.repeat(5000))")).not.toThrow();
+    expect(() => run(`[${"1,".repeat(30)}1].reduce(acc + acc, 'x'.repeat(5000))`)).toThrow(ExprError);
+  });
+
+  it("orders mixed kinds by kind first, so a sort gives one answer whatever the input order (R5)", () => {
+    const vals: Val[] = [10, "9", 2, "b", "A", true, null, [1], 3.5];
+    const sorted = (xs: Val[]) => [...xs].sort(compareVal);
+    const want = sorted(vals);
+    expect(want).toEqual([null, true, 2, 3.5, 10, "9", "A", "b", [1]]);
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const shuffled = [...vals].sort((a, b) => ((String(a).length * seed) % 7) - ((String(b).length * seed) % 7) || seed % 2 - 0.5);
+      expect(sorted(shuffled)).toEqual(want);
+    }
+    expect(compareVal(Number.NaN, 1)).toBeGreaterThan(0);
+  });
+
+  it("refuses a repeat count that is not a finite whole number as a cell error, not a thrown RangeError (R7)", () => {
+    expect(() => run("'a'.repeat(number('1e999'))")).toThrow(ExprError);
+    expect(() => run("''.repeat(number('1e999'))")).toThrow(/out of range/);
+    expect(() => run("'a'.repeat(1.5)")).toThrow(/out of range/);
+    expect(() => run("'a'.repeat(-1)")).toThrow(/out of range/);
+    expect(run("'ab'.repeat(2)")).toBe("abab");
+  });
+
+  it("finds an unavailable value through bracket access and through formulas (R6)", () => {
+    const defs = makeFormulas({ t: "file.tags", u: "formula.t.length", v: "1" }).defs;
+    expect(staticProblems(parseBasesExpr('file["tags"].contains("x")'))).toEqual(["file.tags is not read from the index"]);
+    expect(staticProblems(parseBasesExpr("formula.u > 1"), [], defs)).toEqual(["file.tags is not read from the index"]);
+    expect(staticProblems(parseBasesExpr('formula["u"] > 1'), [], defs)).toEqual(["file.tags is not read from the index"]);
+    expect(staticProblems(parseBasesExpr("formula.v > 1"), [], defs)).toEqual([]);
   });
 });

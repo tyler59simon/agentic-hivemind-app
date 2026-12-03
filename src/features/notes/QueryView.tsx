@@ -99,8 +99,9 @@ export function Table({ spec, rows, names, write, label, read, foot }: { spec: Q
 }
 
 /** One bullet for each page: a link to it, then the columns as a label and a value. */
-export function PageList({ spec, rows, label, read }: { spec: QuerySpec; rows: QueryRow[] } & Shape) {
-  const columns = columnsOf(spec).filter((c) => c !== "title");
+export function PageList({ spec, rows, label, read, columns: given }: { spec: QuerySpec; rows: QueryRow[]; columns?: string[] } & Shape) {
+  // `columns` is the resolved list (it may be empty: a list of links only); without it the query's own columns are used.
+  const columns = given ?? columnsOf(spec).filter((c) => c !== "title");
   return (
     <ul className="query-list">
       {rows.map((r) => (

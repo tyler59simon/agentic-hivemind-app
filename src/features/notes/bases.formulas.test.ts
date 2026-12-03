@@ -57,7 +57,7 @@ describe("formulas as columns", () => {
   const fx = makeFormulas(b.formulas);
 
   it("computes a formula per row, shows the display name, and a bad formula as a short error in its cell", () => {
-    expect(c.columns.map((x) => x.label)).toEqual(["file.name", "price", "Price per page", "formula.label", "formula.bad", "pages"]);
+    expect(c.columns.map((x) => x.label)).toEqual(["file.name", "price", "Price per page", "label", "bad", "pages"]);
     expect(cellText(ROWS[0], "formula.ppp", fx)).toBe("0.2");
     expect(cellText(ROWS[1], "formula.label", fx)).toBe("To read");
     expect(cellText(ROWS[0], "formula.label", fx)).toBe("Read");
@@ -179,18 +179,18 @@ describe("summaries", () => {
 
   it("computes each column's summary over the rows, by the column's key, with built-in and custom names", () => {
     const rows = ROWS.slice(0, 2);
-    expect(summaryRow(c, rows, fx)).toEqual({ price: "40", "formula.ppp": "0.25", "formula.label": "2", pages: "300" });
+    expect(summaryRow(c, rows, fx)).toEqual({ price: "Sum 40", "formula.ppp": "Average 0.25", "formula.label": "Unique 2", pages: "doubled 300" });
   });
 
   it("does not draw a summary of a property that is not a column, and recomputes over fewer rows", () => {
     expect(Object.keys(summaryRow(c, ROWS.slice(0, 1), fx)).sort()).toEqual(["formula.label", "formula.ppp", "pages", "price"]);
-    expect(summaryRow(c, ROWS.slice(0, 1), fx).price).toBe("10");
-    expect(summaryRow(c, [], fx)).toEqual({ price: "0", "formula.ppp": "", "formula.label": "0", pages: "0" });
+    expect(summaryRow(c, ROWS.slice(0, 1), fx).price).toBe("Sum 10");
+    expect(summaryRow(c, [], fx)).toEqual({ price: "Sum 0", "formula.ppp": "Average", "formula.label": "Unique 0", pages: "doubled 0" });
   });
 
   it("uses the property types: a number summary over a Text property has nothing to sum", () => {
     const typed = makeFormulas({}, { price: "text" });
-    expect(summaryRow(c, ROWS.slice(0, 2), typed).price).toBe("0");
+    expect(summaryRow(c, ROWS.slice(0, 2), typed).price).toBe("Sum 0");
   });
 
   it("names a summary it does not know, and reads the summaries of a view and of the base", () => {
@@ -295,5 +295,27 @@ other:
     const next = setFormula(crlf, "a", "1 + 1");
     expect(next).toBe(`${crlf}formulas:\r\n  a: '1 + 1'\r\n`);
     expect(next.replace(/\r\n/g, "")).not.toContain("\n");
+  });
+});
+
+describe("review fixes of e5a5949", () => {
+  it("names a filter that reads file.tags through a formula or a bracket, and says the results can be wider (R6)", () => {
+    const text = "formulas:\n  t: 'file.tags'\n  u: 'formula.t.length > 0'\nviews:\n  - type: table\n    name: V\n    filters:\n      and:\n        - formula.u\n        - 'file[\"tags\"].contains(\"x\")'\n";
+    const c = compileView(base(text), 0, "nb");
+    expect(c.wider).toBe(true);
+    expect(c.unsupported).toEqual([
+      "Filter not applied: formula.u (file.tags is not read from the index)",
+      'Filter not applied: file["tags"].contains("x") (file.tags is not read from the index)',
+    ]);
+  });
+
+  it("labels a column by its display name, else by the formula's name or the property's key (H1)", () => {
+    const c = compileView(base("formulas:\n  score: 'rating * 2'\n  shout: 'a'\nproperties:\n  formula.score:\n    displayName: Score\n  rating:\n    displayName: Rating\nviews:\n  - type: table\n    name: V\n    order: [rating, author, formula.score, formula.shout]\n"), 0, "nb");
+    expect(c.columns.map((x) => x.label)).toEqual(["Rating", "author", "Score", "shout"]);
+  });
+
+  it("names each summary with its value, and uses the canonical name (H2)", () => {
+    const c = compileView(base("views:\n  - type: table\n    name: V\n    order: [rating]\n    summaries:\n      rating: average\n"), 0, "nb");
+    expect(summaryRow(c, [row("a.md", { rating: "3" }), row("b.md", { rating: "5" })], makeFormulas({}))).toEqual({ rating: "Average 4" });
   });
 });

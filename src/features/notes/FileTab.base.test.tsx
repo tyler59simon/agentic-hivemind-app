@@ -131,7 +131,7 @@ describe("a base in its tab", () => {
     const el = await open("Reading.base");
     expect(tabs(el)).toEqual(["Base", "Source", "History"]);
     await until(() => el.querySelector("tbody tr"), "the rows");
-    expect(headers(el)).toEqual(["Page", "file.name", "Status", "formula.ppu", "Notebook"]);
+    expect(headers(el)).toEqual(["Page", "file.name", "Status", "ppu", "Notebook"]);
     expect([...el.querySelectorAll("tbody tr")].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent))).toEqual([
       ["Dune", "Dune.md", "reading", "", "Notebook"], ["Emma", "Emma.md", "later", "", "Notebook"],
     ]);
@@ -313,14 +313,14 @@ describe("formulas, summaries and the list view (OBS-2 Stage H)", () => {
     files.set("F.base", FORMULAS);
     const el = await open("F.base");
     await until(() => el.querySelector("tbody tr"), "the rows");
-    expect(headers(el)).toEqual(["Page", "file.name", "price", "formula.double", "formula.oops", "Notebook"]);
+    expect(headers(el)).toEqual(["Page", "file.name", "price", "double", "oops", "Notebook"]);
     const rows = rowsOf(el);
     expect(rows[0]).toEqual(["Dune", "Dune.md", "10", "20", "Error: Division by zero", "Notebook"]);
     // A page with no price has an empty formula cell and is last in the sort.
     expect(rows[1][0]).toBe("Emma");
     expect(rows[1][3]).toBe("");
     const foot = [...el.querySelectorAll("tfoot td")].map((c) => c.textContent);
-    expect(foot).toEqual(["", "10", "20", "", ""]);
+    expect(foot).toEqual(["", "Sum 10", "Average 20", "", ""]);
     expect(el.querySelector("tfoot th")!.textContent).toBe("Summary");
     expect(el.querySelector('[role="note"]')).toBeNull();
     // The sort by a formula ran over the rows here, not in the index.
@@ -359,5 +359,15 @@ describe("formulas, summaries and the list view (OBS-2 Stage H)", () => {
     await click(button(el, "Save formula"));
     expect(el.querySelector('[role="alert"]')!.textContent).toContain("The formula is not valid");
     expect(docs.useDocuments.getState().docs[key("B.base")].text).toBe(text);
+  });
+});
+
+describe("list labels (review fixes of e5a5949)", () => {
+  it("shows only links for a list whose columns are the file name, though it sorts by a property (R9)", async () => {
+    files.set("N.base", "views:\n  - type: list\n    name: L\n    order: [file.name]\n    sort:\n      - property: status\n");
+    const el = await open("N.base");
+    await until(() => el.querySelector(".query-list li"), "the list");
+    expect([...el.querySelectorAll(".query-list li")].map((li) => li.textContent)).toEqual(["Emma", "Dune"]);
+    expect(el.querySelector(".query-list")!.textContent).not.toContain("status");
   });
 });
