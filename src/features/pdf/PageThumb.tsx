@@ -80,12 +80,15 @@ export function PageThumb({ spec, baseDoc, mergedDocs, queue, pageCount }: PageT
     const have = drawn.current;
     if (have && have.doc === doc && have.index === spec.sourcePageIndex && have.rotation === spec.rotation) return;
     let cancelled = false;
+    let stop!: () => void;
+    const stopped = new Promise<null>((resolve) => { stop = () => resolve(null); });
     let task: { cancel: () => void; promise: Promise<unknown> } | null = null;
     const index = spec.sourcePageIndex, rotation = spec.rotation;
     const drop = queue.add(async () => {
       if (cancelled) return;
-      const page = await doc.getPage(index + 1);
-      if (cancelled) return;
+      // A worker that was stopped never answers: cleanup ends the wait, so the slot of the queue is free for the next row.
+      const page = await Promise.race([doc.getPage(index + 1), stopped]);
+      if (!page || cancelled) return;
       // The canvas is about to hold something else: until the draw ends it matches nothing.
       drawn.current = null;
       const turnedBy = (page.rotate + rotation) % 360;
@@ -96,20 +99,22 @@ export function PageThumb({ spec, baseDoc, mergedDocs, queue, pageCount }: PageT
       c.height = Math.floor(vp.height);
       c.style.width = `${THUMB_WIDTH}px`;
       c.style.height = `${Math.round(THUMB_WIDTH * (size.height / size.width))}px`;
+      // The box takes the page's own proportions once they are known.
+      if (host.current) { host.current.style.width = c.style.width; host.current.style.height = c.style.height; }
       task = page.render({ canvas: c, viewport: vp, annotationMode: ANNOTATION_MODE_ENABLE });
       await task.promise;
       if (!cancelled) drawn.current = { doc, index, rotation };
     });
-    return () => { cancelled = true; drop(); task?.cancel(); };
+    return () => { cancelled = true; stop(); drop(); task?.cancel(); };
   }, [visible, doc, blank, spec.sourcePageIndex, spec.rotation, queue, pageCount]);
 
   // A blank page is 612 x 792 points (US Letter), turned with the page.
   const tall = Math.round(THUMB_WIDTH * 792 / 612);
   return (
-    <span ref={host} className="pdf-thumb-img" aria-hidden>
+    <span ref={host} className="pdf-thumb-img" aria-hidden style={{ width: turned ? tall : THUMB_WIDTH, height: turned ? THUMB_WIDTH : tall }}>
       {blank
-        ? <span className="pdf-thumb-blank" style={{ width: turned ? tall : THUMB_WIDTH, height: turned ? THUMB_WIDTH : tall }} />
-        : <canvas ref={canvas} className="pdf-thumb-canvas" />}
+        ? <span className="pdf-thumb-blank" style={{ width: "100%", height: "100%" }} />
+        : <canvas ref={canvas} className="pdf-thumb-canvas" width={0} height={0} />}
     </span>
   );
 }

@@ -1550,8 +1550,45 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   const spread = spreadSetting !== "none" && area.w >= SPREAD_MIN_WIDTH && pages.length > 1 ? spreadSetting : "none";
   const rows = useMemo(() => spreadRows(pages.length, spread), [pages.length, spread]);
   const across = spread === "none" ? 1 : 2;
-  const fitWidth = firstPage && area.w > 0 ? (area.w - (across - 1) * SPREAD_GAP) / (across * firstPage.w * PX_PER_PT) : null;
-  const fitHeight = firstPage && area.h > 0 ? area.h / (firstPage.h * PX_PER_PT) : null;
+  // The size in points of every page as shown, read while two pages are across so that a mixed portrait and landscape pair is fitted by what it
+  // holds; a page not read yet counts as page 1.
+  const [pageDims, setPageDims] = useState<Map<string, { w: number; h: number }>>(new Map());
+  useEffect(() => {
+    if (spread === "none") return;
+    let live = true;
+    void (async () => {
+      const out = new Map<string, { w: number; h: number }>();
+      for (const spec of pages) {
+        if (spec.source === "blank") {
+          const turned = spec.rotation === 90 || spec.rotation === 270;
+          out.set(spec.id, turned ? { w: 792, h: 612 } : { w: 612, h: 792 });
+          continue;
+        }
+        const doc = spec.source === "base" ? baseDoc : spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
+        if (!doc || spec.sourcePageIndex === undefined) continue;
+        const page = await doc.getPage(spec.sourcePageIndex + 1).catch(() => null);
+        if (!live) return;
+        if (!page) continue;
+        const vp = page.getViewport({ scale: 1, rotation: (page.rotate + spec.rotation) % 360 });
+        out.set(spec.id, { w: vp.width, h: vp.height });
+      }
+      if (live) setPageDims(out);
+    })();
+    return () => { live = false; };
+  }, [spread, pages, baseDoc, mergedDocs]);
+  let fitWidth: number | null = null, fitHeight: number | null = null;
+  if (firstPage && area.w > 0) {
+    if (spread === "none") fitWidth = area.w / (firstPage.w * PX_PER_PT);
+    else {
+      // The widest pair decides: its two widths and the space between them fill the area.
+      const dim = (i: number) => pageDims.get(pages[i].id) ?? firstPage;
+      fitWidth = Math.min(...rows.map((r) => (area.w - (r.length - 1) * SPREAD_GAP) / (r.reduce((sum, i) => sum + dim(i).w, 0) * PX_PER_PT)));
+    }
+  }
+  if (firstPage && area.h > 0) {
+    const tallest = spread === "none" ? firstPage.h : Math.max(...rows.map((r) => Math.max(...r.map((i) => (pageDims.get(pages[i].id) ?? firstPage).h))));
+    fitHeight = area.h / (tallest * PX_PER_PT);
+  }
   const wanted = typeof zoom === "number" ? zoom : zoom === "fit-width" ? fitWidth : fitWidth !== null && fitHeight !== null ? Math.min(fitWidth, fitHeight) : null;
   const shownZoom = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, wanted ?? 1)) * 1000) / 1000;
   const displayScale = shownZoom * PX_PER_PT;
@@ -1569,15 +1606,18 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   // It is read while rendering, before the cards have their new size.
   const anchor = useRef<ReadingAnchor | null>(null);
   const laidOutAt = useRef(displayScale);
-  if (laidOutAt.current !== displayScale) {
+  // The same over a change of layout (one page or two across): the cards are laid out again at a fixed zoom too.
+  const spreadAt = useRef(spread);
+  if (laidOutAt.current !== displayScale || spreadAt.current !== spread) {
     laidOutAt.current = displayScale;
+    spreadAt.current = spread;
     anchor.current = readAnchor(scrollRef.current);
   }
   useLayoutEffect(() => {
     const at = anchor.current;
     anchor.current = null;
     if (at) restoreAnchor(scrollRef.current, at);
-  }, [displayScale]);
+  }, [displayScale, spread]);
   const showZoom = useShownZoom((s) => s.show);
   useEffect(() => { showZoom(tab.id, shownZoom); }, [tab.id, shownZoom, showZoom]);
   useEffect(() => () => showZoom(tab.id, null), [tab.id, showZoom]);
@@ -1627,7 +1667,7 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
     const cards = container.querySelectorAll<HTMLElement>("[data-pdf-index]");
     cards.forEach((el) => obs.observe(el));
     return () => obs.disconnect();
-  }, [pages, baseDoc]);
+  }, [pages, baseDoc, spread]);
 
   const jumpToPage = useCallback((idx: number) => {
     const clamped = Math.min(Math.max(0, idx), Math.max(0, pages.length - 1));
@@ -2291,11 +2331,14 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
         </select>
         <select
           className="pdf-mode-select" aria-label="Page layout"
-          title={area.w > 0 && area.w < SPREAD_MIN_WIDTH ? `Two pages across need a pane ${SPREAD_MIN_WIDTH} px wide` : "Pages across: one, or two (odd pages first, or with the cover alone)"}
+          title={area.w > 0 && area.w < SPREAD_MIN_WIDTH ? `Two pages across need a page area ${SPREAD_MIN_WIDTH} px wide` : "Pages across: one, or two (odd pages first, or with the cover alone)"}
           value={spreadSetting} onChange={(e) => { const v = parseSpread(e.target.value); if (v) usePdfView.getState().setSpread(v); }}
         >
           {SPREAD_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
         </select>
+        {spreadSetting !== "none" && spread === "none" && (
+          <span className="small muted pdf-layout-note" role="status">{pages.length > 1 ? "One page: the pane is too narrow for two" : "One page: only one page"}</span>
+        )}
         <span className="canvas-sep" aria-hidden />
         <button type="button" onClick={copyHereLink} title="Copy a link to the selected text, or to this page, to paste into a note">
           <Link2 size="1em" aria-hidden /> Copy link

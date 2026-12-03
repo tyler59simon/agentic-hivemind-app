@@ -19,3 +19,8 @@ it("keeps a pending highlight visible on a dark page", () => {
   expect(css).toContain("polygon.pdf-markup-pending { mix-blend-mode: multiply; }");
   expect(css).toContain('.pdf-pages-scroll[data-pdf-mode="night"] polygon.pdf-markup-pending { mix-blend-mode: normal; }');
 });
+
+it("puts the page operations under the thumbnail, in a row of their own", () => {
+  expect(css).toMatch(/\.pdf-thumb-row \{[^}]*flex-wrap: wrap/);
+  expect(css).toMatch(/\.pdf-thumb-ops \{[^}]*flex: 0 0 100%/);
+});

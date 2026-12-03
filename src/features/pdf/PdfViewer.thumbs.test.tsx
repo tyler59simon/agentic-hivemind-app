@@ -16,6 +16,8 @@ const thumbs: { page: number; width: number; rotation: number; canvas: HTMLCanva
 /** Every other drawing request (the page view). */
 const pageDraws: { page: number; canvas: HTMLCanvasElement }[] = [];
 let hold = false;
+/** getPage never answers, as a document whose worker was stopped. */
+let hung = false;
 let held: (() => void)[] = [];
 
 function mockDocTask() {
@@ -23,7 +25,7 @@ function mockDocTask() {
     promise: Promise.resolve({
       numPages: pageCount,
       getOutline: async () => null,
-      getPage: async (n: number) => ({
+      getPage: async (n: number) => hung ? new Promise<never>(() => {}) : ({
         rotate: 0,
         getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => {
           const turned = rotation % 180 !== 0;
@@ -130,6 +132,7 @@ beforeEach(async () => {
   pageDraws.length = 0;
   watchers.length = 0;
   hold = false;
+  hung = false;
   held = [];
   localStorage.clear();
   applyDocZoomDefault(1, false);
@@ -288,5 +291,29 @@ describe("the Pages panel's keyboard behaviour and names", () => {
     const row = el.querySelectorAll<HTMLElement>(".pdf-thumb-row")[1];
     expect(row.querySelector("input[aria-label='Select page 2']")).not.toBeNull();
     for (const t of ["Move up", "Move down", "Delete page"]) expect(row.querySelector(`button[title='${t}']`)).not.toBeNull();
+  });
+});
+
+describe("the thumbnail box", () => {
+  it("has its size before anything is drawn, and an empty canvas (not the 300 x 150 of a new one)", async () => {
+    await mount();
+    const box = boxes()[0];
+    expect(box.style.width).toBe("96px");
+    expect(box.style.height).toBe("124px");
+    const canvas = box.querySelector("canvas")!;
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+  });
+
+  it("frees its place in the queue when the document goes away while a page is being asked for", async () => {
+    await mount();
+    hung = true;
+    await see([0, 1]);
+    expect(thumbs).toHaveLength(0);
+    // Both rows leave (as when the file is saved and read again); the pages of the new document answer.
+    hung = false;
+    await see([0, 1], false);
+    await see([2, 3]);
+    expect(pagesOf().sort()).toEqual([3, 4]);
   });
 });

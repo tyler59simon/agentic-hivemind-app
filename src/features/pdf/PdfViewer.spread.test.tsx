@@ -10,6 +10,8 @@ import { createRoot, type Root } from "react-dom/client";
 
 let samplePdfBytes: Uint8Array;
 let pageCount = 5;
+/** Page 2 is landscape (792 x 612) while this is on. */
+let wide2 = false;
 const PAGE_W = 612, PAGE_H = 792, PX = 96 / 72;
 
 function mockDocTask() {
@@ -19,11 +21,14 @@ function mockDocTask() {
       getOutline: async () => null,
       getPage: async (n: number) => ({
         rotate: 0,
-        getViewport: ({ scale }: { scale: number }) => ({
-          width: PAGE_W * scale, height: PAGE_H * scale, transform: [scale, 0, 0, -scale, 0, PAGE_H * scale],
-          convertToPdfPoint: (vx: number, vy: number) => [vx / scale, PAGE_H - vy / scale],
-          convertToViewportPoint: (px: number, py: number) => [px * scale, (PAGE_H - py) * scale],
-        }),
+        getViewport: ({ scale }: { scale: number }) => {
+          const w = n === 2 && wide2 ? PAGE_H : PAGE_W, h = n === 2 && wide2 ? PAGE_W : PAGE_H;
+          return {
+            width: w * scale, height: h * scale, transform: [scale, 0, 0, -scale, 0, h * scale],
+            convertToPdfPoint: (vx: number, vy: number) => [vx / scale, h - vy / scale],
+            convertToViewportPoint: (px: number, py: number) => [px * scale, (h - py) * scale],
+          };
+        },
         render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
         // Only page 3 has text, so a search has one place to go to.
         getTextContent: async () => ({ items: n === 3 ? [{ str: "needle in a haystack" }] : [] }),
@@ -83,6 +88,16 @@ HTMLElement.prototype.getBoundingClientRect = function () {
   }
   return new DOMRect();
 };
+// The page cards an IntersectionObserver is watching now (the panel's thumbnails watch their own boxes).
+const watched = new Set<Element>();
+class FakeIntersectionObserver {
+  private mine = new Set<Element>();
+  constructor(_cb: unknown) {}
+  observe(e: Element) { this.mine.add(e); watched.add(e); }
+  unobserve(e: Element) { this.mine.delete(e); watched.delete(e); }
+  disconnect() { for (const e of this.mine) watched.delete(e); this.mine.clear(); }
+}
+(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIntersectionObserver;
 class FakeResizeObserver {
   observe() {}
   unobserve() {}
@@ -134,6 +149,8 @@ const stateKey = () => draftKeyOf(`file:${REF.notebook}:${REF.path}`);
 
 beforeEach(async () => {
   pageCount = 5;
+  wide2 = false;
+  watched.clear();
   const doc = await PDFDocument.create();
   for (let i = 0; i < 5; i++) doc.addPage([PAGE_W, PAGE_H]);
   samplePdfBytes = await doc.save();
@@ -199,14 +216,24 @@ describe("the pairs", () => {
     expect(rows()).toEqual([[1, 2], [3, 4], [5]]);
   });
 
-  it("are shown as one page across in a pane under 900 px, the setting kept and the control saying why", async () => {
+  it("are made in a normal layout: a page area of 784 px (1000 less the 216 px sidebar) is wide enough", async () => {
     layout.w = 1000;
     await mount();
     await pick("odd");
-    // 1000 less the 216 px sidebar is 784.
+    expect(rows()).toEqual([[1, 2], [3, 4], [5]]);
+    expect(el.querySelector(".pdf-layout-note")).toBeNull();
+  });
+
+  it("are shown as one page across in a page area under 560 px, the setting kept and a note beside the control saying so", async () => {
+    layout.w = 700;
+    await mount();
+    expect(el.querySelector(".pdf-layout-note")).toBeNull();
+    await pick("odd");
+    // 700 less the 216 px sidebar is 484.
     expect(rows()).toEqual([[1], [2], [3], [4], [5]]);
     expect(layoutPicker().value).toBe("odd");
-    expect(layoutPicker().title).toContain("900 px");
+    expect(layoutPicker().title).toContain("560 px");
+    expect(el.querySelector(".pdf-layout-note")?.textContent).toBe("One page: the pane is too narrow for two");
   });
 
   it("are not made for a one page document", async () => {
@@ -288,5 +315,37 @@ describe("what goes by the page", () => {
     expect(rows()).toEqual([[1, 2], [3, 4], [5, 6]]);
     // The page list in the panel follows.
     expect(el.querySelectorAll(".pdf-thumb-row")).toHaveLength(6);
+  });
+});
+
+describe("after the layout changes", () => {
+  it("watches the cards that are on the page now, not the ones that were taken off (the active page keeps following the scroll)", async () => {
+    await mount();
+    expect([...watched].filter((e) => e.classList.contains("pdf-page-card"))).toHaveLength(5);
+    await pick("odd");
+    const cards = [...watched].filter((e) => e.classList.contains("pdf-page-card"));
+    expect(cards).toHaveLength(5);
+    expect(cards.every((c) => c.isConnected)).toBe(true);
+  });
+
+  it("keeps the reader on the page at the top when the layout changes at a fixed zoom", async () => {
+    await mount();
+    const step = Math.floor(PAGE_H * PX) + GAP;
+    await act(async () => { area().scrollTop = 2 * step; area().dispatchEvent(new Event("scroll")); });
+    await pick("odd");
+    // Page 3 is the first page of the second row now.
+    expect(area().scrollTop).toBe(step);
+    await pick("none");
+    expect(area().scrollTop).toBe(2 * step);
+  });
+
+  it("fits a mixed portrait and landscape pair by the two widths together, the widest pair deciding", async () => {
+    wide2 = true;
+    await mount();
+    await act(async () => setDocZoomOf(tab(), "fit-width"));
+    await pick("odd");
+    await settle(100);
+    // Pair 1-2 is 612 + 792 = 1404 pt, the widest: (1184 - 16) / (1404 x 96 / 72) = 0.6239.
+    expect(status()).toBe("62%");
   });
 });

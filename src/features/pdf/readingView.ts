@@ -19,8 +19,9 @@ export const SPREAD_MODES: readonly { value: SpreadMode; label: string }[] = [
   { value: "even", label: "Two pages, cover alone (1, 2-3)" },
 ];
 
-/** A pane narrower than this (in CSS pixels) shows one page across whatever the setting. */
-export const SPREAD_MIN_WIDTH = 900;
+/** A page area narrower than this (in CSS pixels, after the sidebar and the padding) shows one page across whatever the setting. At this width
+ *  each page of a pair is about 270 px, which fit width still draws legibly; a wider area only makes the pair larger. */
+export const SPREAD_MIN_WIDTH = 560;
 /** The space between the two pages of a row, in CSS pixels. */
 export const SPREAD_GAP = 16;
 
