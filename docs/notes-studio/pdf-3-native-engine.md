@@ -1,6 +1,6 @@
 # PDF-3: the native PDF engine
 
-Status: design written 2026-12-03. Stages A, B, C and D are built; the rest is planned.
+Status: design written 2026-12-03. Stages A, B, C, D and E are built; the rest is planned.
 
 The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read annotations, PDF-2 tied PDFs to the notes. PDF-3 adds a native engine behind them for five things the webview cannot do: PDF text in the notes index, OCR of scanned pages, true redaction, printing from the PDF tab, and signature verification. References: Acrobat (all five), Obsidian (core has no PDF text search; the Omnisearch and Text Extractor community plugins add it, Text Extractor also runs OCR through its own helper).
 
@@ -143,7 +143,7 @@ Each stage is one commit plus review.
 | B (built) | Per-page FTS, `Hit.page`, results open at `#page=N`, the `pdf` kind in the filter and the quick switcher, bundling the DLL and its licence files (`bundle.resources` overlay), the status line in the PDF tab and Settings | clicking a hit opens the matching page; an installed build has the text |
 | C (built) | `OcrEngine` trait, Windows implementation, rasterising, the `ocr\<sha256>.json` store, "Recognize text" command and progress, index reads OCR pages | a scanned fixture is found by search after Recognize text |
 | D (built) | Redaction: the marked-area tool, content removal in PDFium, verification, signature warning, output as a new file | the verification passes on text, image and vector fixtures; the white box warning points to it |
-| E | Print from the PDF tab | prints a range through the dialog, in batches |
+| E (built) | Print from the PDF tab | prints a range through the dialog, in batches |
 | F | Signature verification on Windows, the panel, the unchanged-since-signing check | the signed fixtures show their states |
 | G | Apple Vision OCR and macOS verification | the same tests on macOS |
 
@@ -320,7 +320,41 @@ Not done in Stage D.
 - The scan could not be run against a very large file; time and memory for a 60 MB file are untested.
 - The pixel check allows a small number of differing pixels, so a one-glyph shift on a page with thousands of pixels of text could pass it. The text-layer and file scans do not depend on it.
 
+## Stage E as built (2026-12-03)
+
+The design in "Print (Stage E)" holds, with the changes below.
+
+Code (all under `src/features/pdf/`).
+
+- `printPdf.ts`: `parsePageRange`, `selectPages`, `printScale`, `pageRules` and `printPdfBytes(bytes, pages, hooks)`. It opens the bytes in a pdf.js document of its own (`openPdfJsDocument`, so it never shares the viewer's document), draws each chosen page, builds the container and calls `page_print`.
+- `printState.ts`: `usePdfPrintIntent` (the palette's request, taken by the tab) and `useViewedPage` (the page the viewer shows, set by `PdfViewer.tsx`, for "Current page"). They are apart from `printPdf.ts` so the viewer does not load the print code.
+- `PdfPrintDialog.tsx`: the page choice (all pages, current page, or a typed range such as `1-3, 5, 8-`), progress ("Preparing page N of M"), Cancel, and the error text for a bad range.
+- `PdfTab.tsx`: "Print…" in the PDF actions menu (View and Edit, not History) and the handler of the palette's request. `Palette.tsx`: the command "Print PDF…" for a PDF tab on the Notes page in View or Edit mode. `App.css`: the `.pdf-print-root` rules in `@media print`. `printPage.tsx` exports `untilBackInPage`, which the notes' print already used.
+
+Behaviour.
+
+- Method: the same one as printing a note. The pages are drawn into a `.print-root` container in the body (hidden on screen; the existing `@media print` rule hides everything else), then `page_print` opens the WebView2 print preview (`ShowPrintUI`). Copies, scale, paper and orientation are chosen there. The page choice is ours because it decides which pages are drawn.
+- Each page is drawn by pdf.js onto a canvas at 200 dpi (`PRINT_DPI`), at most 3,300 pixels on the long side, on a white background, with `intent: "print"` and `annotationMode` ENABLE, so annotations that are set to print are drawn and screen-only ones are not. A page's own rotation is applied by `getViewport`. The canvas is then encoded as JPEG (quality 0.92), the canvas is released, and the container holds one `img` per page. This replaces the design's "one canvas per page": 500 canvases at 200 dpi would be several gigabytes, and a picture per page is a few hundred KB.
+- Orientation per page: each distinct page size gets a named page (`@page pdf-p0 { size: 612pt 792pt; margin: 0; }`, and `page: pdf-p0` on its image), so a landscape page and a portrait page each print the way they are.
+- Batches: pages are drawn one at a time and the work pauses after every 20 (`BATCH`) so the window repaints and Cancel is heard; progress is reported per page. At most 500 pages (`MAX_PRINT_PAGES`) are printed at once; a longer selection is refused with the reason and the user prints a range.
+- Pending edits: it prints the saved file (`session.baseBytes`). With unsaved changes (status `dirty` or `stale`) it refuses with the toast "Save this PDF first. Print uses the saved file, and this one has unsaved changes." The saved file includes the white boxes and annotations written by earlier saves. Redaction marks are not edits and are never printed. A file too large for the viewer (no `baseBytes`) is refused with a message.
+- No tint: the picture comes from pdf.js, not from the viewer's `.pdf-page-canvas`, so the night and sepia filters are never applied; the `@media print` rule `.pdf-page-canvas { filter: none !important; }` from PDF-2 stays, and `.pdf-print-page` has `filter: none`.
+- Ctrl+P: not taken. It is the command palette's key (`Palette.tsx`, and `guardBrowserKeys` keeps the webview's own print off it). Print is a menu item and a palette command ("Print PDF…").
+- Cleanup: the container, the blob URLs and the pdf.js document are removed after the user is back in the app (the first pointer or key event after the dialog, as for notes), when a later note print takes over, when drawing is cancelled, and when a page fails. One print runs at a time; a second is refused while a note export or another PDF print is running.
+
+Tests: `printPdf.test.ts` (selection and range rules, page cap, scale, `@page` rules, the container at the moment the dialog opens, print intent and annotation mode, cleanup and blob URLs revoked, page sizes, cancel, refusal while busy), `print.pdf.css.test.ts` (no tint, one sheet per picture), `PdfTab.print.test.tsx` (menu item, bad range, chosen pages, current page, unsaved changes refuse, palette request), `Palette.printpdf.test.tsx` (command listed for a PDF tab only, asks that tab).
+
+Not done in Stage E.
+
+- Unsaved changes are refused, not printed. Printing "what is shown" would need the edits applied first (`pdfBytesWithEdits`); not built.
+- The printed pages are JPEG pictures: text is not selectable in a "Print to PDF" output and is not vector. A rewritten native path through PDFium stays unplanned, as designed.
+- No "booklet", "selected pages from the thumbnail strip" or odd and even options; the browser dialog has its own page range as well, which applies to the pages we drew.
+- A password-protected file cannot be printed (the print document opens without the password the viewer was given).
+- Not run in the app: the container and `ShowPrintUI` path was tested with the Tauri call mocked. See "What needs the running app".
+
 ## What needs the running app
+
+- Stage E: in the dev app, Print… from the PDF actions menu and "Print PDF…" from the palette on a real PDF with highlights and a text note: that the choice dialog shows progress; that WebView2's print preview opens with the drawn pages, one per sheet at the right size (a portrait and a landscape page together); that "Print to PDF" from it gives a readable file; that night and sepia views print on white; that a 200-page file stays within a reasonable memory; that a click after the dialog removes the container (no hidden images left in the DOM); that Print is refused with unsaved changes; and that Ctrl+P still opens the palette on a PDF tab.
 
 - Stage D: in the dev app, a real text PDF (one made by Word or a browser, with embedded fonts), a real scan and a signed PDF. That Redact marks show as red outlines in the right place on a rotated page and a cropped page; that Mark selected text covers the selected words and not their neighbours; that Apply asks for the signature consent on a signed file; that "Redact and save a copy" opens the native Save as dialog in the original's folder and the copy opens in a tab; that the text in the copy cannot be selected or found by the PDF search and the search pane; that Replace the original keeps the old version in History; that cancelling Save as saves nothing; and that the messages read well.
 - Stage C: that "Recognize text" on a real scanned PDF in the dev app shows progress and Cancel, ends with the toast, changes the line to "Text from OCR: N of M pages", and that a word from the scan then finds the PDF in the search pane and opens it at the right page; that closing and reopening the window during a job picks the progress up (`ocr_state`); that `%APPDATA%\dev.hivemind.app\ocr\<sha256>.json` appears; and what the message says on a machine with no OCR language pack.

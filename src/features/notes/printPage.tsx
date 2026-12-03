@@ -58,7 +58,7 @@ let letGo: (() => void) | null = null;
 /** Resolve when the user is back in the page: while the print dialog is open the page gets no pointer or key input. The
  *  browser print preview redraws from the page whenever a setting changes, so the drawn copy stays until then. A new job
  *  also ends the wait. */
-function untilBackInPage(): Promise<void> {
+export function untilBackInPage(): Promise<void> {
   return new Promise((resolve) => {
     const events = ["pointerdown", "keydown"] as const;
     const end = () => {

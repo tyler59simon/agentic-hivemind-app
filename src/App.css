@@ -2364,7 +2364,13 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
   .print-root .base-embed table { width: 100%; table-layout: auto; }
   .print-root .base-embed th, .print-root .base-embed td { white-space: normal; overflow-wrap: anywhere; }
   .print-root .mermaid-diagram svg, .print-root .math-display { max-width: 100%; }
+  /* Print from the PDF tab (PDF-3 Stage E): one picture per page, each on its own sheet at the size of the PDF page (named @page rules). */
+  .pdf-print-root .pdf-print-page { display: block; margin: 0; padding: 0; break-after: page; filter: none; }
+  .pdf-print-root .pdf-print-page:last-of-type { break-after: auto; }
 }
+.pdf-print-dialog { display: grid; gap: .5rem; }
+.pdf-print-dialog fieldset { display: grid; gap: .35rem; border: 1px solid var(--border); border-radius: .4rem; }
+.pdf-print-dialog label { display: flex; gap: .5rem; align-items: center; }
 
 /* Export PDF (PDF-1): the domain and look fields side by side, the template and look groups, and the saved agent documents. */
 .pdf-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--sp-10) var(--sp-14); }

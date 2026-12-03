@@ -16,7 +16,7 @@ import { turnOffSnippets } from "../../lib/snippets";
 import { isPopout } from "../../lib/windows";
 import { useWorkspaceDialog } from "../workspaces/WorkspaceDialogs";
 import { domains, list } from "../../lib/lm";
-import { folderOf, isMarkdown, notebooksQuery, pageTitle, treeQuery } from "../../lib/notebooks";
+import { folderOf, isMarkdown, isPdf, notebooksQuery, pageTitle, treeQuery } from "../../lib/notebooks";
 import { pagesQuery } from "../../lib/noteindex";
 import { recentQuery, recentRef } from "../../lib/opens";
 import { openFromDisk } from "../notes/opening";
@@ -30,6 +30,7 @@ import { anchorAt, bookmarkOfTab, openAtOffset, toggleBookmark } from "../notes/
 import { openToday } from "../notes/dailyActions";
 import { openThisPeriod, stepPeriodic } from "../notes/periodicActions";
 import { usePrintIntent } from "../notes/printPage";
+import { usePdfPrintIntent } from "../pdf/printState";
 import { useTemplateIntent } from "../notes/DailyViews";
 import { useImportIntent } from "../import/ImportDialog";
 import { useAddNotebook } from "../notes/NotesPage";
@@ -188,6 +189,10 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
     }
     if (pageOnScreen) power.push({ key: "export-docx", label: "Export to Word…", run: () => { close(); usePrintIntent.getState().request(tab.id, "docx"); } });
     if (pageOnScreen) power.push({ key: "print", label: "Print page", run: () => { close(); usePrintIntent.getState().request(tab.id, "print"); } });
+    // Print PDF (PDF-3 Stage E): Ctrl+P is this palette's key, so the PDF tab's Print is a command and a menu item, not a shortcut.
+    if (tab?.kind === "file" && tab.file && isPdf(tab.file.path) && railHere && tab.mode !== "history" && tab.mode !== "hex") {
+      power.push({ key: "print-pdf", label: "Print PDF…", run: () => { close(); usePdfPrintIntent.getState().request(tab.id); } });
+    }
     // Zoom of the document on screen (DOC-ZOOM); the window zoom entries below stay for everything else.
     // What is on screen decides: a file in the hex or large file viewer is zoomed as that, whatever mode its tab has.
     const onScreen = tab?.kind === "file" && tab.file ? drawnTab(tab, useDocuments.getState().docs[keyOf(tab.file)]) : tab;

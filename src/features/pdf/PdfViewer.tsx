@@ -25,6 +25,7 @@ import { TabZoomControl } from "../../ui/ZoomControl";
 import type { Tab } from "../../workspace/store";
 import { extractPdfPageSpecs, type PdfAnnotEdit, type PdfAnnotation, type PdfFormFieldInfo, type PdfMarkup, type PdfPageSpec, type PdfPoint, type PdfRect } from "./pdfWriter";
 import { annotKind, editLabel, markupLabel, markupOpacity, rectsToQuads, selectionInLayer, unsupportedChars } from "./markup";
+import { clearViewedPage, setViewedPage } from "./printState";
 import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, noteAnnotations, nonEmptyDivs, noteTitle, pageLinkService, selectableAnnotations, textNotes, type NoteData } from "./pageLayers";
 import { AnnotationList } from "./AnnotationList";
 import { extractToNote, refreshNote } from "./extractActions";
@@ -1670,6 +1671,10 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   const showZoom = useShownZoom((s) => s.show);
   useEffect(() => { showZoom(tab.id, shownZoom); }, [tab.id, shownZoom, showZoom]);
   useEffect(() => () => showZoom(tab.id, null), [tab.id, showZoom]);
+
+  // The page on screen, for "Current page" in Print (PDF-3 Stage E).
+  useEffect(() => { setViewedPage(key, activePage + 1); }, [key, activePage]);
+  useEffect(() => () => clearViewedPage(key), [key]);
 
   // Keep `activePage` clamped and prune deleted page IDs from `selectedPageIds`.
   useEffect(() => {

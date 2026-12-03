@@ -18,6 +18,9 @@ import { discardPdfOffer, discardPdfRestored, dismissPdfNotice, openPdf, pdfByte
 
 import { ocrInfoQuery, startOcr, useOcr } from "./ocr";
 import { PdfTextStatus } from "./PdfTextStatus";
+import { PdfPrintDialog } from "./PdfPrintDialog";
+import { printing } from "./printPdf";
+import { useViewedPage, usePdfPrintIntent } from "./printState";
 
 const PdfViewer = lazy(() => import("./PdfViewer"));
 
@@ -44,6 +47,24 @@ export function PdfTab({ tab }: { tab: Tab }) {
   const files = useMemo(() => (tree.data ? tree.data.entries.filter((e) => e.kind !== "dir").map((e) => e.path) : undefined), [tree.data]);
   const notebook = notebooks.data?.find((n) => n.id === ref.notebook);
   const mode: Mode = tab.mode === "hex" ? "hex" : tab.mode === "edit" || tab.mode === "history" ? tab.mode : "preview";
+
+  // Print (PDF-3 Stage E): from the more menu, or from the palette through the print intent. It prints the saved file, so unsaved changes stop it.
+  const [showPrint, setShowPrint] = useState(false);
+  const askedToPrint = usePdfPrintIntent((s) => s.tabId === tab.id);
+  const viewedPage = useViewedPage((s) => s.pages[key] ?? 1);
+  const askPrint = () => {
+    const s = usePdfStore.getState().sessions[key];
+    if (!s || s.status === "loading" || s.status === "error") return;
+    if (s.status === "dirty" || s.status === "stale") { toast("Save this PDF first. Print uses the saved file, and this one has unsaved changes.", "warn"); return; }
+    if (!s.baseBytes || s.basePages < 1) { toast("This PDF is too large to print from here.", "warn"); return; }
+    if (printing()) { toast("A print is already being prepared.", "warn"); return; }
+    setShowPrint(true);
+  };
+  useEffect(() => {
+    if (!askedToPrint) return;
+    usePdfPrintIntent.getState().clear();
+    askPrint();
+  }, [askedToPrint]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { void openPdf(ref); }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { updateTab(tab.id, { title: pageTitle(ref.path) }); }, [ref.path, tab.id, updateTab]);
@@ -134,6 +155,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
                         if (saved) toast(`Saved copy as ${fileName(saved.path)}`);
                       })().catch((e) => toast(classify(e).message, "error"));
                     })}
+                    {mode !== "history" && item("Print…", askPrint)}
                     {!loose && ocrInfo.data?.supported !== false && (
                       <li><button role="menuitem" disabled={ocrRunning} title={ocrRunning ? "Text recognition is already running" : "Read the text of the pages that have none, so search finds this file. The PDF is not changed."} onClick={() => { close(); void startOcr(ref); }}>Recognize text</button></li>
                     )}
@@ -196,6 +218,10 @@ export function PdfTab({ tab }: { tab: Tab }) {
             <PdfViewer tab={tab} file={ref} session={session} editing={mode === "edit" && canEdit} linkFiles={files} />
           </Suspense>
         </div>
+      )}
+
+      {showPrint && session.baseBytes && (
+        <PdfPrintDialog bytes={session.baseBytes} pageCount={session.basePages} current={viewedPage} name={fileName(ref.path)} onClose={() => setShowPrint(false)} />
       )}
 
       {confirmDelete && (
