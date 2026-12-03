@@ -112,7 +112,7 @@ fn security_of(doc: &Document) -> (bool, Option<u8>) {
 }
 
 /// The pages in order, with an indirect `/Kids` array followed (`lopdf`'s `get_pages` skips such a branch, which shifts every page index).
-fn page_ids(doc: &Document) -> Vec<ObjectId> {
+pub(crate) fn page_ids(doc: &Document) -> Vec<ObjectId> {
     fn walk(doc: &Document, id: ObjectId, out: &mut Vec<ObjectId>, depth: usize) {
         let Ok(dict) = doc.get_dictionary(id) else { return };
         let kids = dict.get(b"Kids").ok().and_then(|k| doc.dereference(k).ok()).and_then(|(_, o)| o.as_array().ok());
@@ -655,7 +655,7 @@ fn add_annotation(rev: &mut Revision, a: &NewAnnot, page_id: ObjectId) -> Result
     Ok((id, 0))
 }
 
-fn nums(doc: &Document, o: &Object) -> Vec<f64> {
+pub(crate) fn nums(doc: &Document, o: &Object) -> Vec<f64> {
     match doc.dereference(o).map(|(_, o)| o) {
         Ok(Object::Array(a)) => a.iter().filter_map(|x| doc.dereference(x).ok().and_then(|(_, x)| x.as_float().ok()).map(f64::from)).collect(),
         _ => Vec::new(),

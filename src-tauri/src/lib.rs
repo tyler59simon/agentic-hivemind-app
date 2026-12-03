@@ -37,6 +37,7 @@ mod ocr;
 mod pdf;
 mod pdf_annots;
 mod platform;
+mod redact;
 mod replace;
 mod resources;
 mod review;
@@ -2237,7 +2238,7 @@ pub fn run() {
             studio::file_reveal, studio::asset_base, studio::notebook_add_dropped, studio::file_attach_bytes, studio::file_attach_dropped, opens::open_dropped, opens::claim_drop, opens::unclaimed_drops, studio::notebook_reach_record, lm_body, opens::open_dialog, opens::open_pending, opens::open_recent,
             bookmarks::bookmarks_get, bookmarks::bookmarks_set, workspaces::workspaces_get, workspaces::workspaces_set, snippets::snippets_list, snippets::snippet_read, snippets::snippets_open_folder, opens::open_forget, opens::file_save_as, opens::file_save_bytes_as, opens::page_export_pdf, opens::page_print, bigfile::bigfile_open, bigfile::bigfile_lines, bigfile::bigfile_search, bigfile::bigfile_bytes, bigfile::bigfile_find_bytes, bigfile::bigfile_close, replace::replace_preview, replace::replace_apply, replace::replace_undo, history::history_list, history::history_read, history::history_pin, history::history_snapshot, history::git_file_log, history::git_file_commit,
             notes_index::commands::index_search, notes_index::commands::index_links, notes_index::commands::index_incoming, notes_index::commands::index_pages,
-            notes_index::commands::index_tags, notes_index::commands::index_graph, notes_index::commands::index_tasks, notes_index::commands::index_query, notes_index::commands::index_dql, notes_index::commands::index_property_keys, notes_index::commands::index_status, notes_index::commands::index_pdf_text, ocr::commands::ocr_info, ocr::commands::ocr_state, ocr::commands::ocr_cancel, ocr::commands::ocr_recognize, notes_index::commands::index_rebuild, notes_index::commands::index_related,
+            notes_index::commands::index_tags, notes_index::commands::index_graph, notes_index::commands::index_tasks, notes_index::commands::index_query, notes_index::commands::index_dql, notes_index::commands::index_property_keys, notes_index::commands::index_status, notes_index::commands::index_pdf_text, ocr::commands::ocr_info, ocr::commands::ocr_state, ocr::commands::ocr_cancel, ocr::commands::ocr_recognize, redact::commands::pdf_redact, notes_index::commands::index_rebuild, notes_index::commands::index_related,
             docx::commands::docx_read, docx::commands::docx_raw, docx::commands::binary_restore,
             export::page_inline_image, pdf::pdf_meta, pdf::pdf_bytes, pdf::pdf_range, pdf::pdf_save, pdf::pdf_append_markup, pdf_annots::pdf_annotate, pdf::pdf_create, pdf::pdf_pick_merge,
             import::import_pick, import::import_docx, import::import_attach, import::import_close,

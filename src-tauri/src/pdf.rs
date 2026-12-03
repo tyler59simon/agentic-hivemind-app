@@ -24,7 +24,7 @@ pub struct PdfMeta {
     pub certified: Option<u8>,
 }
 
-fn header_decoded(req: &Request<'_>, name: &str) -> Result<String, String> {
+pub(crate) fn header_decoded(req: &Request<'_>, name: &str) -> Result<String, String> {
     let raw = req
         .headers()
         .get(name)
@@ -51,7 +51,7 @@ fn percent_decode(input: &str) -> Result<String, String> {
     String::from_utf8(out).map_err(|_| "Header is not valid UTF-8".into())
 }
 
-fn body_bytes(req: Request<'_>) -> Result<Vec<u8>, String> {
+pub(crate) fn body_bytes(req: Request<'_>) -> Result<Vec<u8>, String> {
     match req.body() {
         InvokeBody::Raw(bytes) => {
             if bytes.len() as u64 > MAX_READ {

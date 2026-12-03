@@ -92,6 +92,11 @@ pub trait Engine: Send + Sync {
     fn render(&self, _bytes: &[u8], _pages: &[u32], _dpi: f32, _max_side: u32, _each: &mut dyn FnMut(u32, Result<Bitmap, String>) -> bool) -> Result<(), String> {
         Err("this engine cannot draw pages".into())
     }
+
+    /// The PDFium library itself, for stage D (redaction), which edits page objects. None for an engine that is not PDFium.
+    fn pdfium(&self) -> Option<&Pdfium> {
+        None
+    }
 }
 
 /// The size in pixels to draw a page of `w` by `h` points at `dpi`, scaled down when the long side would pass `max_side`.
@@ -211,6 +216,10 @@ impl Engine for PdfiumEngine {
             // `all()` asks for the rectangle (0, 0, width, height), which misses a rotated page and a MediaBox that does not start at 0.
             Ok(text.chars().iter().filter_map(|c| c.unicode_char()).collect())
         })
+    }
+
+    fn pdfium(&self) -> Option<&Pdfium> {
+        Some(&self.pdfium)
     }
 
     fn page_count(&self, bytes: &[u8]) -> Result<u32, String> {
