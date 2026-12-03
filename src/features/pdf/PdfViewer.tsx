@@ -29,6 +29,7 @@ import { AnnotationList } from "./AnnotationList";
 import { buildPdfLink, linkableName, linkAlias, markSelection, pageAlias, pdfLinkName, selectionFits, selectionOfRange, type PdfPlace, type PdfSelection } from "./pdfAnchor";
 import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex, type FileAnnot, type ListEntry, type PageAnnots } from "./annotationEntries";
 import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
+import { clampPlace, getPlace, putPlace, type ReadingPlace } from "../../lib/pdfState";
 import { SignatureModal } from "./SignatureModal";
 import {
   addPdfAnnotation, addPdfMarkup, changePdfAnnotation, clearPdfPage, deletePdfPage, removePdfMarkup, updatePdfMarkup, insertBlankPdfPage, mergePdfBytes, pdfKey, redoPdf, removePdfAnnotation,
@@ -57,6 +58,8 @@ const RENDER_WINDOW = 6;
 /** 100% is real size, as in Acrobat: a point is 1/72 inch and CSS draws 96 pixels to the inch, so pdf.js scale = zoom x 96/72. */
 const PX_PER_PT = 96 / 72;
 /** Wait this long after the last zoom change before the canvases are drawn again; the cards take their new size at once. */
+/** How long after the last scroll or zoom the reading place is kept. */
+const PLACE_SAVE_MS = 1000;
 const REDRAW_DELAY_MS = 120;
 const ZOOM_MIN = DOC_ZOOM_STEPS[0], ZOOM_MAX = DOC_ZOOM_STEPS[DOC_ZOOM_STEPS.length - 1];
 
@@ -1491,7 +1494,7 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   const annotEdits = session.edits.annotEdits ?? [];
 
   // Zoom (DOC-ZOOM). The document keeps its zoom; a fit mode follows the size of the scrolling area and page 1.
-  const { zoom } = useDocZoom(tab);
+  const { zoom, setZoom } = useDocZoom(tab);
   const [area, setArea] = useState({ w: 0, h: 0 });
   const [firstPage, setFirstPage] = useState<{ w: number; h: number } | null>(null);
   const measureArea = useCallback(() => {
@@ -1618,6 +1621,8 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
 
   // A `[[file.pdf#page=3...]]` link asked for a place: taken once the pages are laid out (see `showPlace`, further down).
   const wantedPlace = usePdfStore((s) => s.goto[key]);
+  /** A link asked this viewer for a place, so the remembered one is not used. */
+  const linkAsked = useRef(false);
 
   // Links, back and forward, and the annotation sidebar (PDF-1 Stage D).
   const nav = useRef(new NavStack());
@@ -1867,9 +1872,77 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   };
   useEffect(() => {
     if (!wantedPlace || !baseDoc || !pages.length) return;
+    linkAsked.current = true;
     clearPdfPage(key);
     void showPlace(wantedPlace);
   }, [wantedPlace, baseDoc, pages.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The last-read place (PDF-2 Stage B). It is restored once, when the pages are laid out, unless a link asked for a place; it is kept
+  // 1 second after the reader stops scrolling or zooming, and when the tab closes. Nothing is kept before the restore has been decided,
+  // so the first screen of a PDF never replaces the place it is about to go to.
+  const [restoreTo, setRestoreTo] = useState<{ page: number; frac: number } | null>(null);
+  const placeStarted = useRef(false);
+  const placeReady = useRef(false);
+  const lastPlace = useRef<ReadingPlace | null>(null);
+  const placeSaved = useRef<ReadingPlace | null>(null);
+  const fileRef = useRef(file);
+  fileRef.current = file;
+  useEffect(() => {
+    placeStarted.current = placeReady.current = linkAsked.current = false;
+    lastPlace.current = placeSaved.current = null;
+  }, [key]);
+  useEffect(() => {
+    if (placeStarted.current || !baseDoc || !pages.length) return;
+    placeStarted.current = true;
+    if (wantedPlace) linkAsked.current = true;
+    void getPlace(file).then((stored) => {
+      placeReady.current = true;
+      if (!stored || linkAsked.current || usePdfStore.getState().goto[key]) return;
+      if (stored.zoom !== undefined) setZoom(stored.zoom);
+      setRestoreTo(clampPlace(stored, pages.length));
+    });
+  }, [baseDoc, pages.length, key]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!restoreTo) return;
+    scrollToPos(restoreTo.page - 1, restoreTo.frac);
+    setRestoreTo(null);
+  }, [restoreTo]); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveNow = useCallback(() => {
+    const at = lastPlace.current;
+    if (!at || at === placeSaved.current) return;
+    placeSaved.current = at;
+    void putPlace(fileRef.current, at);
+  }, []);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const noteReading = useCallback(() => {
+    if (!placeReady.current) return;
+    const here = readAnchor(scrollRef.current);
+    if (!here) return;
+    lastPlace.current = { page: here.page + 1, frac: Math.round(Math.min(1, Math.max(0, here.frac)) * 1000) / 1000, zoom: zoomRef.current, at: Date.now() };
+  }, []);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let frame = 0;
+    const changed = () => {
+      if (!frame) frame = (typeof requestAnimationFrame === "function" ? requestAnimationFrame : (f: () => void) => setTimeout(f, 16) as unknown as number)(() => { frame = 0; noteReading(); });
+      clearTimeout(timer);
+      timer = setTimeout(saveNow, PLACE_SAVE_MS);
+    };
+    el.addEventListener("scroll", changed, { passive: true });
+    return () => { el.removeEventListener("scroll", changed); clearTimeout(timer); };
+  }, [noteReading, saveNow, baseDoc, needPassword, loadError]);
+  // A zoom change is part of the place too (a fit mode also follows the pane's size).
+  useEffect(() => {
+    if (!placeReady.current || !lastPlace.current || lastPlace.current.zoom === zoom) return;
+    lastPlace.current = { ...lastPlace.current, zoom, at: Date.now() };
+    const timer = setTimeout(saveNow, PLACE_SAVE_MS);
+    return () => clearTimeout(timer);
+  }, [zoom, saveNow]);
+  // On close: the place last noted is kept now.
+  useEffect(() => saveNow, [saveNow]);
 
   // Copy link (PDF-2 Stage A): a wiki link to the page, the selected text or an annotation, as Markdown to paste into a note.
   const copyLink = async (place: PdfPlace, alias: string) => {

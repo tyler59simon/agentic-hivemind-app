@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-fn file_for(dir: &Path, key: &str) -> Result<PathBuf, String> {
+pub(crate) fn file_for(dir: &Path, key: &str) -> Result<PathBuf, String> {
     if key.is_empty() || key.len() > 200 {
         return Err("Invalid draft key".into());
     }

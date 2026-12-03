@@ -1,6 +1,6 @@
 # PDF-2: PDF in the notes
 
-Status: design written 2026-12-02. Stage A is built; the others are not.
+Status: design written 2026-12-02. Stages A and B are built; the others are not.
 
 The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read real annotations. PDF-2 ties the PDF to the Markdown notes: links that open a PDF at an exact place, highlights pulled into a note, a PDF that remembers where it was left, drafts for unsaved PDF edits, and reading comfort. References: Obsidian core (a `[[x.pdf#page=3]]` link and the PDF embed), the Obsidian PDF++ plugin (selection and annotation links, backlinks, highlight extraction), Acrobat and Edge (night and sepia reading, two-page view, last-read position).
 
@@ -168,3 +168,14 @@ Changes after the review of the first Stage A commit (these replace the matching
 - `clickTarget` and `fragmentOf` use `parsePdfPlace`, so `#color=yellow&page=3&selection=...` keeps its place whatever the key order.
 - Annotation list: the copy buttons are not tab stops (`tabIndex -1`); Ctrl or Cmd+C on a focused row copies its link. The list stays one tab stop.
 - Deferred: an anchor applied to a substitute page after an unsaved page deletion, an older annotation lookup finishing after a newer link, and a scroll target that is a detached empty text item.
+
+## Stage B: what was built
+
+- Storage: `%APPDATA%\dev.hivemind.app\pdf-state\<key>.json`, one file per PDF, written atomically (temp file and rename) by `src-tauri/src/pdf_state.rs` through the commands `pdf_state_put` and `pdf_state_get`. The key is `file-<sha256>` of the document key `file:<notebook>:<path>` (`draftKeyOf`, the same hash the Markdown drafts use), so a PDF with a changed or moved path has no place, as designed. Content: `{ page, frac, zoom, at }`; there is no `mode` yet (Stage D). A place over 4 KB is refused; a damaged file reads as no place. At startup `pdf_state::prune` keeps the 500 files written most recently (by modified time) and removes the rest, with any temp file a crash left.
+- `src/lib/pdfState.ts`: `getPlace`, `putPlace` (storage failures are swallowed: a place is a convenience), `parsePlace` (drops a malformed place; clamps `frac` to 0 to 1 and an out-of-range zoom is ignored), `clampPlace` (a page past the end of the file becomes the last page, from its top).
+- `PdfViewer.tsx`: once the pages are laid out the viewer reads the place and, unless a link asked for one (`linkAsked`, set when a `goto` request arrives), sets the zoom and scrolls with `scrollToPos`, which re-places the jump while page sizes are still being measured. Nothing is written before that decision, and arriving does not write the place back. The scroll listener notes the page and fraction at the top of the view (`readAnchor`, once per animation frame) and keeps the place 1 second after the last scroll or zoom change (`PLACE_SAVE_MS`) and when the viewer unmounts. A zoom change alone is kept the same way. `page` is the card position, not the file's page number, so with unsaved page edits it is where the reader was in the edited list.
+- The zoom is also kept by the existing document zoom (`hivemind.docZoom`, keyed by document and following renames); the place's zoom is applied over it on open, so the two agree except after a move, where only the document zoom follows.
+- Not done in Stage B: the reading mode, following a renamed or moved file, and a place for PDFs over 64 MB that open without bytes (they have a place like any other; it is not tested separately).
+- Tests: `src/lib/pdfState.test.ts`, `src/features/pdf/PdfViewer.place.test.tsx` (saved 1 second after scrolling, saved on close, restored, zoom restored, a link wins, a shorter file clamps, a damaged place is ignored) and the Rust tests in `pdf_state.rs` (round trip, damaged and oversized, pruning).
+- What needs the running app: the restore on a real, large PDF whose later pages are measured after the jump, a fit zoom restored at the real pane size, and the place after quitting and restarting.
+
