@@ -1,6 +1,6 @@
 // The annotation sidebar of the PDF tab (PDF-1 Stage D): every annotation of the document by page, with filters and a search box.
 // Acrobat's Comments pane and Obsidian's PDF++ are the references.
-import { Circle, Highlighter, Link2, MessageSquare, PenTool, Slash, Square, StickyNote, Strikethrough, Type, Underline } from "lucide-react";
+import { Circle, Highlighter, Link2, MessageSquare, NotebookPen, PenTool, Slash, Square, StickyNote, Strikethrough, Type, Underline } from "lucide-react";
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { step } from "../../ui/listKeys";
 import { filterEntries, groupByPage, NO_FILTER, type ListEntry, type ListFilter } from "./annotationEntries";
@@ -12,7 +12,7 @@ const ICONS: Record<string, typeof Square> = {
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}...` : t);
 const dateText = (d: Date) => d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
-export function AnnotationList({ entries, loading, selected, onPick, onCopyLink }: {
+export function AnnotationList({ entries, loading, selected, onPick, onCopyLink, onExtract }: {
   entries: readonly ListEntry[];
   /** The text of the pages is still being read. */
   loading: boolean;
@@ -20,6 +20,8 @@ export function AnnotationList({ entries, loading, selected, onPick, onCopyLink 
   onPick: (e: ListEntry) => void;
   /** Copy a wiki link to the annotation; offered for annotations that are in the file. */
   onCopyLink?: (e: ListEntry) => void;
+  /** Write the saved annotations into a note beside the PDF (PDF-2 Stage E). */
+  onExtract?: () => void;
 }) {
   const [filter, setFilter] = useState<ListFilter>(NO_FILTER);
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -67,6 +69,11 @@ export function AnnotationList({ entries, loading, selected, onPick, onCopyLink 
       <div className="small muted" role="status">
         {loading ? "Reading annotations..." : entries.length === 0 ? "This PDF has no annotations." : `${shown.length} of ${entries.length} ${entries.length === 1 ? "annotation" : "annotations"}`}
       </div>
+      {onExtract && (
+        <button type="button" className="pdf-annots-extract" onClick={onExtract} title="Write the highlights, underlines, strikeouts and notes of the saved PDF into a note beside it">
+          <NotebookPen size="0.9em" aria-hidden /> Extract to a note
+        </button>
+      )}
       <div onKeyDown={onKeyDown}>
         {groups.map((g) => (
           <section key={g.pageId} aria-label={`Page ${g.pageIndex + 1}`}>

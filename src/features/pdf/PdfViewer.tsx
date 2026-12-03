@@ -5,7 +5,7 @@ import type { PDFDocumentProxy, PDFPageProxy, PageViewport, RenderTask } from "p
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, ChevronRight, Eraser, FilePlus, Files, Highlighter, ImagePlus,
-  Layers, Link2, MessageSquare, Move, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
+  Layers, Link2, MessageSquare, Move, NotebookPen, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
   Trash2, Type, Underline, Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +26,7 @@ import { extractPdfPageSpecs, type PdfAnnotEdit, type PdfAnnotation, type PdfFor
 import { annotKind, editLabel, markupLabel, markupOpacity, rectsToQuads, selectionInLayer, unsupportedChars } from "./markup";
 import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, noteAnnotations, nonEmptyDivs, noteTitle, pageLinkService, selectableAnnotations, textNotes, type NoteData } from "./pageLayers";
 import { AnnotationList } from "./AnnotationList";
+import { extractToNote } from "./extractActions";
 import { buildPdfLink, linkableName, linkAlias, markSelection, pageAlias, pdfLinkName, selectionFits, selectionOfRange, type PdfPlace, type PdfSelection } from "./pdfAnchor";
 import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex, type FileAnnot, type ListEntry, type PageAnnots } from "./annotationEntries";
 import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
@@ -2052,6 +2053,11 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
     const page = filePageOf(activePage);
     if (page !== null) void copyLink({ page }, "");
   };
+  /** Extract highlights (PDF-2 Stage E): the annotations of the saved file go to `x highlights.md` beside the PDF. */
+  const extractHere = () => {
+    if (!baseDoc) { toast("The PDF is still loading.", "warn"); return; }
+    void extractToNote({ file, doc: baseDoc, linkFiles, pending: markups.length + annotEdits.length });
+  };
   const copyEntryLink = (e: ListEntry) => {
     const idx = pages.findIndex((p) => p.id === e.pageId);
     const page = idx < 0 ? null : filePageOf(idx);
@@ -2343,6 +2349,9 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
         <button type="button" onClick={copyHereLink} title="Copy a link to the selected text, or to this page, to paste into a note">
           <Link2 size="1em" aria-hidden /> Copy link
         </button>
+        <button type="button" onClick={extractHere} title="Write the highlights, underlines, strikeouts and notes of the saved PDF into a note beside it, each with a link back">
+          <NotebookPen size="1em" aria-hidden /> Extract
+        </button>
         <button type="button" className={searchOpen ? "on" : ""} onClick={() => setSearchOpen(!searchOpen)} title="Find in PDF (Ctrl+F)">
           <Search size="1em" aria-hidden /> Find
         </button>
@@ -2427,7 +2436,7 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
         {shownSidebar && (
           <aside className={`pdf-sidebar${shownSidebar === "comments" ? " wide" : ""}`} aria-label={shownSidebar === "outline" ? "Outline" : shownSidebar === "comments" ? "Annotations" : "Pages"}>
             {shownSidebar === "comments" ? (
-              <AnnotationList entries={listEntries} loading={listLoading} selected={editing ? selectedAnn : pickedKey} onPick={(e) => void pickEntry(e)} onCopyLink={copyEntryLink} />
+              <AnnotationList entries={listEntries} loading={listLoading} selected={editing ? selectedAnn : pickedKey} onPick={(e) => void pickEntry(e)} onCopyLink={copyEntryLink} onExtract={extractHere} />
             ) : shownSidebar === "outline" ? (
               <ul className="pdf-outline">
                 {outline.map((item, i) => (

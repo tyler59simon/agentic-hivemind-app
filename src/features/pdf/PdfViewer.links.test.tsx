@@ -749,7 +749,8 @@ describe("links to a place in the PDF", () => {
   it("keeps the list one tab stop and copies the link of the focused row with Ctrl+C", async () => {
     await mount("preview");
     await openSidebar();
-    const stops = [...el.querySelectorAll<HTMLButtonElement>(".pdf-annots button")].filter((b) => b.tabIndex === 0);
+    // The rows of the list are one tab stop; the Extract button above them is a control of its own.
+    const stops = [...el.querySelectorAll<HTMLButtonElement>(".pdf-annots-entry, .pdf-annots-copy")].filter((b) => b.tabIndex === 0);
     expect(stops).toHaveLength(1);
     expect([...el.querySelectorAll<HTMLButtonElement>(".pdf-annots-copy")].every((b) => b.tabIndex === -1)).toBe(true);
     const id = highlightKey();
