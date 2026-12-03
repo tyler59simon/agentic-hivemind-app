@@ -219,7 +219,7 @@ Behaviour.
 - The button shows when the status is `empty`, or when the status is `ok`, some pages have no text and none was recognised yet. It does not show on a platform without an engine, for an encrypted or unreadable file, or for a file outside every notebook. While a job runs the line shows "Recognizing text: N of M pages" and a Cancel button; the button of another file is disabled.
 - The job does the pages that have no text layer (the index's `source = 'text'` rows decide), inside the range when `first` or `last` is given. It refuses a file over 64 MB, a file with nothing to do, and more than 200 pages to do. One job runs in the whole app; a second start is refused with the name of the file that is running.
 - It runs on its own thread, so the window stays responsive. Cancel stops before the next page, and the pages already read are kept and indexed. A page that fails is noted in the end message and the others go on; a job in which no page could be read is an error.
-- A job ends with a toast and a line under the status line, for example "Recognised text on 3 of 3 pages." or "Cancelled after 1 of 3 pages; the 1 read are kept."
+- A job ends with a toast and a line under the status line, for example "Recognised text on 3 of 3 pages.", "Recognised text on 1 of 3 pages; 2 had no text.", "No text was found on 3 pages." or "Cancelled after 1 of 3 pages; the 1 with text are kept." Pages the engine read but found no words on (blank pages, photos) are counted apart from pages that gave text. The index then puts `OCR found no text on N pages` in the file's note (when no page got text), the status line says so, and the button is not offered again for that file; the more menu item still runs it again.
 - Language: the user's Windows profile languages. When none has the OCR feature installed the job stops with: "No text recognition language is installed for your Windows languages. In Windows, open Settings, Time & language, Language & region, choose a language, Language options, and install its "Optical character recognition" feature." A tag that is not installed says so by name. The `lang` argument exists in the command; the tab does not offer a picker.
 - Index: OCR text goes into `pdf_pages` with `source = 'ocr'` and into `pdf_fts` and the file's `fts.body`, only for pages that have no text layer of their own, inside the page count, under the same 64 KiB per page and 2 MiB per file limits. A scan whose status was `empty` becomes `ok`; when the result goes, it is `empty` again. Search finds the file and opens it at the recognised page (`Hit.page`), through the Stage B code.
 - Changed file: the result is keyed by the file's SHA-256. After an edit the new hash has no result and the OCR text leaves the index; the same bytes under another name or in another folder keep it.
@@ -237,6 +237,19 @@ Not done in Stage C:
 - Results are not shown or cleared in Settings; they are pruned to 200 files only.
 - A cancel takes effect between pages; a page that is being read finishes.
 - Not tested on a build without PDFium (the command answers that the PDF engine is missing).
+
+Deferred from the review of `20c4daa` (R9 is fixed: the message and note above):
+
+- R1: the pages to do come from the index; if the file was replaced by a scan and not yet read again, the selection is stale. Rare, and a new read corrects it.
+- R2: a result is applied only to the path that was recognised, not to a renamed path or to other files with the same hash; a Rebuild index or the next read does it.
+- R3: when the cache drops old results (200 kept), their text stays in the index until the file is read again.
+- R4: a window that resumes with `ocr_state` can show a job as running just as the final event arrives.
+- R5: when preparation fails, another window that saw the job as started stays busy until its next event.
+- R6: the 64 MB limit is checked on the file size before the read, not during it.
+- R7: a failure of the index write after the result was saved is not reported to the user.
+- R8: existing text is counted against the file budget in UTF-8 bytes of `length(text)` (characters), not bytes.
+- R10: the stored result keeps the requested language (`auto`), not the tag the engine picked.
+- R11: the OCR page count is not shown when the PDF engine is missing.
 
 ## What needs the running app
 

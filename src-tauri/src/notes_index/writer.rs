@@ -352,11 +352,17 @@ pub fn index_file_with(conn: &Connection, sem: &Semantic, reach: &Reach, noteboo
 /// of their own, inside the document's page count and the file's text budget. The `ocr` rows made before go first, so a result
 /// that changed or was removed is followed. The file's `fts` body is made again from all the page rows, and a scan that had
 /// no text (`empty`) becomes `ok` when OCR gave it some (and the other way when the OCR rows are gone).
+/// The start of the `pdf_docs.note` that says recognition read pages and found no text on them (the tab reads it).
+const OCR_BLANK: &str = "OCR found no text";
+
 fn merge_ocr(conn: &Connection, id: i64, dir: &Path, hash: &str) -> Result<(), String> {
     let sql = |e: rusqlite::Error| e.to_string();
     conn.prepare_cached("DELETE FROM pdf_fts WHERE rowid IN (SELECT rowid FROM pdf_pages WHERE page = ?1 AND source = 'ocr')").map_err(sql)?.execute([id]).map_err(sql)?;
     let removed = conn.prepare_cached("DELETE FROM pdf_pages WHERE page = ?1 AND source = 'ocr'").map_err(sql)?.execute([id]).map_err(sql)?;
     let mut added = 0usize;
+    let mut blank = 0usize;
+    // A note from an earlier run that found nothing is made again below when it still holds.
+    conn.prepare_cached("UPDATE pdf_docs SET note = CASE WHEN status = 'empty' THEN 'no page has text' ELSE '' END WHERE page = ?1 AND note LIKE ?2").map_err(sql)?.execute(params![id, format!("{OCR_BLANK}%")]).map_err(sql)?;
     if let Some(record) = crate::ocr::store::load(dir, hash) {
         let pages: i64 = conn.query_row("SELECT pages FROM pdf_docs WHERE page = ?1", [id], |r| r.get(0)).unwrap_or(0);
         let (have, mut used): (std::collections::HashSet<i64>, usize) = {
@@ -373,6 +379,7 @@ fn merge_ocr(conn: &Connection, id: i64, dir: &Path, hash: &str) -> Result<(), S
             }
             let mut text = page.text();
             if text.is_empty() {
+                blank += 1;
                 continue;
             }
             let room = super::pdftext::MAX_PAGE_TEXT.min(super::pdftext::MAX_TEXT.saturating_sub(used));
@@ -391,6 +398,11 @@ fn merge_ocr(conn: &Connection, id: i64, dir: &Path, hash: &str) -> Result<(), S
             insert_fts.execute(params![conn.last_insert_rowid(), text]).map_err(sql)?;
             added += 1;
         }
+    }
+    // Pages that were recognised and found empty: say so in the note, so the tab does not offer them again and again.
+    if added == 0 && blank > 0 {
+        let note = format!("{OCR_BLANK} on {blank} {}", if blank == 1 { "page" } else { "pages" });
+        conn.prepare_cached("UPDATE pdf_docs SET note = ?1 WHERE page = ?2 AND (note = '' OR note = 'no page has text') AND status IN ('empty', 'ok')").map_err(sql)?.execute(params![note, id]).map_err(sql)?;
     }
     if added == 0 && removed == 0 {
         return Ok(());
@@ -1247,6 +1259,30 @@ mod tests {
         // Rebuild index reads the PDF again and keeps the recognised text (same hash).
         s.index_ocr(Mode::Force, Ok(engine));
         assert_eq!(s.place("zebra").0, Some(2));
+    }
+
+    #[test]
+    fn pages_recognised_with_no_text_are_noted_so_the_tab_does_not_offer_them_again() {
+        let s = setup();
+        let note = |s: &Setup| query::pdf_text_status(&s.conn, "nb", "a.pdf").unwrap().unwrap();
+        s.put(b"\x0c");
+        s.index_ocr(Mode::Scan, Ok(&Fake));
+        assert_eq!(note(&s).note, "no page has text");
+        store::save(&s.ocr_dir(), &s.hash(), &ocr_record(&[(1, ""), (2, "")])).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        let got = note(&s);
+        assert_eq!((got.status.as_str(), got.ocr_pages, got.note.as_str()), ("empty", 0, "OCR found no text on 2 pages"));
+        // Applying again does not pile notes up, and a result with text replaces the note.
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        assert_eq!(note(&s).note, "OCR found no text on 2 pages");
+        store::save(&s.ocr_dir(), &s.hash(), &ocr_record(&[(1, "kiwi"), (2, "")])).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        let got = note(&s);
+        assert_eq!((got.status.as_str(), got.ocr_pages, got.note.as_str()), ("ok", 1, ""));
+        // Without the result the note goes and the plain text applies again.
+        std::fs::remove_file(s.ocr_dir().join(format!("{}.json", s.hash()))).unwrap();
+        apply_ocr(&s.conn, "nb", "a.pdf", &s.ocr_dir()).unwrap();
+        assert_eq!((note(&s).status.as_str(), note(&s).note.as_str()), ("empty", "no page has text"));
     }
 
     #[test]

@@ -28,6 +28,10 @@ describe("pdfTextLine", () => {
     expect(pdfTextLine(status({ pages: 10, indexed: 10, textPages: 10, ocrPages: 4 }))).toBe("Text indexed: 6 of 10 pages, plus 4 from OCR");
   });
 
+  it("says when text recognition found no text on a scan", () => {
+    expect(pdfTextLine(status({ status: "empty", note: "OCR found no text on 3 pages" }))).toBe("No text layer, and text recognition found no text (OCR found no text on 3 pages): search finds this file by name only");
+  });
+
   it("says a scan has no text layer", () => {
     expect(pdfTextLine(status({ status: "empty", note: "no page has text" }))).toBe("No text layer: search finds this file by name only");
   });

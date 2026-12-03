@@ -158,6 +158,9 @@ describe("the helpers", () => {
     expect(ocrOffer(s({ textPages: 2, ocrPages: 1 }))).toBe(false);
     expect(ocrOffer(s({ status: "truncated", textPages: 1 }))).toBe(false);
     expect(ocrOffer(s({ status: "empty", pages: 0 }))).toBe(false);
+    // Pages recognised with no text found are not offered again (the index says so in its note).
+    expect(ocrOffer(s({ status: "empty", note: "OCR found no text on 3 pages" }))).toBe(false);
+    expect(ocrOffer(s({ textPages: 2, note: "OCR found no text on 1 page" }))).toBe(false);
   });
 
   it("words the progress", () => {

@@ -122,25 +122,58 @@ fn work(app: AppHandle, index: crate::notes_index::Index, ticket: Ticket, notebo
 
 /// Keep what a job read and tell the index. The final state, pages done and the message for the user.
 fn keep(index: &crate::notes_index::Index, notebook: &str, path: &str, hash: &str, out: job::Outcome) -> Result<(&'static str, u32, String), String> {
-    let read = out.record.pages.len();
-    if read > 0 {
+    let message = end_message(&out);
+    let (cancelled, done) = (out.cancelled, out.done);
+    if !out.record.pages.is_empty() {
         let dir = store::dir().ok_or("The folder for text recognition results is not set.")?;
         let merged = job::merge(store::load(&dir, hash), out.record);
         store::save(&dir, hash, &merged).map_err(|e| format!("The recognised text could not be kept: {e}"))?;
         index.apply_ocr(notebook, path);
         index.flush();
     }
-    let mut message = if out.cancelled { format!("Cancelled after {} of {} pages; the {read} read are kept.", out.done, out.total) } else { format!("Recognised text on {read} of {} pages.", out.total) };
+    Ok((if cancelled { "cancelled" } else { "done" }, done, message))
+}
+
+/// What the user is told when a job ends. A page the engine read but found no words on (blank, or a photo) is counted apart from
+/// the pages that gave text, so the message matches what search will find.
+pub fn end_message(out: &job::Outcome) -> String {
+    let read = out.record.pages.len();
+    let with_text = out.record.pages.values().filter(|p| !p.text().is_empty()).count();
+    let pages = |n: usize| if n == 1 { "1 page".to_string() } else { format!("{n} pages") };
+    let mut message = if out.cancelled {
+        let kept = if with_text == 0 { "no text was found on the pages read".to_string() } else { format!("the {with_text} with text are kept") };
+        format!("Cancelled after {} of {} pages; {kept}.", out.done, out.total)
+    } else if read > 0 && with_text == 0 {
+        format!("No text was found on {}.", pages(read))
+    } else if with_text < read {
+        format!("Recognised text on {with_text} of {} pages; {} had no text.", out.total, read - with_text)
+    } else {
+        format!("Recognised text on {with_text} of {} pages.", out.total)
+    };
     if let Some(first) = out.failed.first() {
         message.push_str(&format!(" {} could not be read ({first}).", out.failed.len()));
     }
-    Ok((if out.cancelled { "cancelled" } else { "done" }, out.done, message))
+    message
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ocr::tests::FakeOcr;
+
+    fn outcome(pages: &[(u32, &str)], total: u32, cancelled: bool) -> job::Outcome {
+        let pages = pages.iter().map(|(n, t)| (*n, crate::ocr::OcrPage { width: 1, height: 1, lines: if t.is_empty() { vec![] } else { vec![crate::ocr::OcrLine { text: t.to_string(), words: vec![] }] } })).collect();
+        job::Outcome { record: store::Record { lang: "en-US".into(), engine: "fake".into(), pages }, done: total, total, cancelled, failed: vec![] }
+    }
+
+    #[test]
+    fn the_end_message_counts_pages_with_text_apart_from_pages_read() {
+        assert_eq!(end_message(&outcome(&[(1, "a"), (2, "b")], 2, false)), "Recognised text on 2 of 2 pages.");
+        assert_eq!(end_message(&outcome(&[(1, ""), (2, ""), (3, "")], 3, false)), "No text was found on 3 pages.");
+        assert_eq!(end_message(&outcome(&[(1, "")], 1, false)), "No text was found on 1 page.");
+        assert_eq!(end_message(&outcome(&[(1, "a"), (2, ""), (3, "")], 3, false)), "Recognised text on 1 of 3 pages; 2 had no text.");
+        assert!(end_message(&outcome(&[(1, "")], 3, true)).starts_with("Cancelled after 3 of 3 pages; no text was found"));
+    }
 
     #[test]
     fn the_info_says_why_recognition_cannot_run() {

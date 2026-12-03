@@ -31,6 +31,9 @@ export interface PdfTextStatus {
   note: string;
 }
 
+/** The start of the index note that says text recognition read pages and found no text on them (PDF-3 Stage C). */
+export const OCR_BLANK = "OCR found no text";
+
 /** The one line the PDF tab shows for a file's text index. */
 export function pdfTextLine(s: PdfTextStatus | null | undefined): string {
   if (!s) return "Text not indexed yet";
@@ -45,7 +48,7 @@ export function pdfTextLine(s: PdfTextStatus | null | undefined): string {
       return s.note ? `Text indexed: ${of} (${s.note})` : `Text indexed: ${of}`;
     }
     case "truncated": return `Text partly indexed: ${of}, truncated${s.note ? ` (${s.note})` : ""}`;
-    case "empty": return "No text layer: search finds this file by name only";
+    case "empty": return s.note.startsWith(OCR_BLANK) ? `No text layer, and text recognition found no text (${s.note}): search finds this file by name only` : "No text layer: search finds this file by name only";
     case "encrypted": return "Text not indexed: the file needs a password";
     case "no-engine": return `Text not indexed: the PDF engine is missing${s.note ? ` (${s.note})` : ""}`;
     default: return `Text not indexed: ${s.note || "the file could not be read"}`;

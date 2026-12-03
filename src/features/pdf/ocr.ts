@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { FileRef } from "../../documents/keys";
 import { classify } from "../../lib/errors";
-import { INDEX_KEY, type PdfTextStatus } from "../../lib/noteindex";
+import { INDEX_KEY, OCR_BLANK, type PdfTextStatus } from "../../lib/noteindex";
 import { toast } from "../../ui/toast";
 
 /** The `ocr-progress` event, and the answer of `ocr_state`. `message` says what happened once the state is not `running`. */
@@ -38,6 +38,8 @@ export const jobFor = (job: OcrProgress | null, file: Pick<FileRef, "notebook" |
 /** The offer is for a scan (no text layer) or a file with pages that have none, and not again once the user has recognised it. */
 export function ocrOffer(s: PdfTextStatus | null | undefined): boolean {
   if (!s || s.pages === 0) return false;
+  // A run that read pages and found no text on them is noted by the index: not offered again (the menu item still runs it).
+  if (s.note.startsWith(OCR_BLANK)) return false;
   return s.status === "empty" || (s.status === "ok" && s.textPages < s.pages && s.ocrPages === 0);
 }
 
