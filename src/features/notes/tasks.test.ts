@@ -1,7 +1,8 @@
 // NS-7B: task lines and the one line a tick changes.
 import { describe, expect, it } from "vitest";
-import { displayText, dueOf, fieldsOf, parseTask, priorityOf, priorityRank, sameTask, TASK_CHARS, tickLine } from "./tasks";
+import { displayText, dueOf, fieldsOf, marksOf, parseTask, priorityOf, priorityRank, sameTask, STATUSES, statusType, TASK_CHARS, tickAnyLines, tickLine, tickLines, tickTextLine } from "./tasks";
 import cases from "./fixtures/task_lines.json";
+import markCases from "./fixtures/task_marks.json";
 
 /** The cases `fixtures/task_lines.json` shares with Living Memory and the Rust index: `text` follows the box (cut at 500
  *  characters), `task` is the text people read, and the fields are read from `text`. */
@@ -19,7 +20,7 @@ describe("the shared task line cases", () => {
       expect(parsed).toBeNull();
       return;
     }
-    expect(parsed).toEqual({ done: task.done, text: task.text });
+    expect(parsed).toMatchObject({ done: task.done, text: task.text });
     expect(fieldsOf(task.text)).toEqual({ due: task.due, owner: task.owner, priority: task.priority });
     expect(dueOf(task.text)).toBe(task.due);
     expect(priorityOf(task.text)).toBe(task.priority);
@@ -29,10 +30,10 @@ describe("the shared task line cases", () => {
 
 describe("reading a task line", () => {
   it("reads a box and its text from any list marker, as the index does", () => {
-    expect(parseTask("- [ ] call Ana")).toEqual({ done: false, text: "call Ana" });
-    expect(parseTask("  * [x] done thing  ")).toEqual({ done: true, text: "done thing" });
-    expect(parseTask("12) [X] numbered")).toEqual({ done: true, text: "numbered" });
-    for (const not of ["- [ ]", "- [ ] ", "- [-] cancelled", "-[ ] no space", "- [ ]no space", "[ ] no marker", "- [] empty box", "text - [ ] later"]) expect(parseTask(not), not).toBeNull();
+    expect(parseTask("- [ ] call Ana")).toEqual({ done: false, text: "call Ana", status: " ", type: "TODO" });
+    expect(parseTask("  * [x] done thing  ")).toEqual({ done: true, text: "done thing", status: "x", type: "DONE" });
+    expect(parseTask("12) [X] numbered")).toEqual({ done: true, text: "numbered", status: "X", type: "DONE" });
+    for (const not of ["- [ ]", "- [ ] ", "- [?] unknown status", "-[ ] no space", "- [ ]no space", "[ ] no marker", "- [] empty box", "text - [ ] later"]) expect(parseTask(not), not).toBeNull();
     expect([...parseTask(`- [ ] ${"é".repeat(600)}`)!.text]).toHaveLength(TASK_CHARS);
   });
 
@@ -106,5 +107,154 @@ describe("tickTextLine in quotes", () => {
     expect(tickTextLine("> > 1. [x] a\r\nb", 0, false)).toBe("> > 1. [ ] a\r\nb");
     expect(tickTextLine(">> - [ ] a", 0, true)).toBe(">> - [x] a");
     expect(tickTextLine("> plain", 0, true)).toBeNull();
+  });
+});
+
+// ---- OBS-2 Stage C: the Tasks plugin dates, statuses and recurrence ----------------------------------------------------------
+
+type MarkCase = { line: string; status: string | null; type: string | null; done?: boolean; due?: string | null; priority?: string | null; scheduled?: string | null; start?: string | null; created?: string | null; doneDate?: string | null; cancelled?: string | null; recurrence?: string | null };
+
+describe("the shared Tasks plugin cases (the Rust index reads the same file)", () => {
+  it("has cases of both kinds", () => {
+    expect((markCases as MarkCase[]).length).toBeGreaterThanOrEqual(20);
+    expect((markCases as MarkCase[]).some((c) => c.status === null)).toBe(true);
+  });
+
+  it.each(markCases as MarkCase[])("reads $line", (c) => {
+    const parsed = parseTask(c.line);
+    if (c.status === null) {
+      expect(parsed).toBeNull();
+      return;
+    }
+    expect(parsed).toMatchObject({ status: c.status, type: c.type, done: c.done });
+    const text = parsed!.text;
+    expect(fieldsOf(text)).toMatchObject({ due: c.due, priority: c.priority });
+    expect(marksOf(text)).toEqual({ scheduled: c.scheduled, start: c.start, created: c.created, doneDate: c.doneDate, cancelled: c.cancelled, recurrence: c.recurrence });
+  });
+});
+
+describe("the status table", () => {
+  it("maps the default characters to their types and leaves the rest out", () => {
+    expect(STATUSES.map((s) => [s.mark, s.type])).toEqual([[" ", "TODO"], ["x", "DONE"], ["X", "DONE"], ["/", "IN_PROGRESS"], ["-", "CANCELLED"]]);
+    expect([" ", "x", "X", "/", "-", "?", ">", "y", ""].map(statusType)).toEqual(["TODO", "DONE", "DONE", "IN_PROGRESS", "CANCELLED", null, null, null, null]);
+  });
+
+  it("counts only the DONE type as done, so a started or cancelled task is open or dropped, not done", () => {
+    expect(parseTask("- [/] working")).toMatchObject({ done: false, type: "IN_PROGRESS" });
+    expect(parseTask("- [-] dropped")).toMatchObject({ done: false, type: "CANCELLED" });
+    expect(sameTask("- [/] working", { done: false, text: "working" })).toBe(true);
+  });
+});
+
+describe("marks of a task", () => {
+  it("reads every mark in the emoji form and the Dataview form, in any order and combination", () => {
+    expect(marksOf("a 🔁 every week ⏳ 2026-01-02 🛫 2026-01-03 ➕ 2026-01-04 ✅ 2026-01-05 ❌ 2026-01-06")).toEqual({
+      scheduled: "2026-01-02", start: "2026-01-03", created: "2026-01-04", doneDate: "2026-01-05", cancelled: "2026-01-06", recurrence: "every week",
+    });
+    expect(marksOf("a [scheduled:: 2026-02-01] (start:: 2026-02-02) [created:: 2026-02-03] [completion:: 2026-02-04] [cancelled:: 2026-02-05] [repeat:: every 2 weeks]")).toEqual({
+      scheduled: "2026-02-01", start: "2026-02-02", created: "2026-02-03", doneDate: "2026-02-04", cancelled: "2026-02-05", recurrence: "every 2 weeks",
+    });
+    expect(marksOf("a ⏳ 2026-03-01 [start:: 2026-03-02] 📅 2026-03-03").scheduled).toBe("2026-03-01");
+    expect(marksOf("plain")).toEqual({ scheduled: null, start: null, created: null, doneDate: null, cancelled: null, recurrence: null });
+  });
+
+  it("ignores a bad date, a field that is inside a word, and a recurrence that is not one", () => {
+    expect(marksOf("a ⏳ 2026-02-30 ➕ 2026-1-1 🛫 soon").scheduled).toBeNull();
+    expect(marksOf("a unscheduled:: 2026-02-03 prestart:: 2026-02-04")).toMatchObject({ scheduled: null, start: null });
+    expect(marksOf("a 🔁 sometimes").recurrence).toBeNull();
+    expect(marksOf("a 🔁").recurrence).toBeNull();
+  });
+
+  it("takes the words of a recurrence up to the next mark, spaces collapsed", () => {
+    expect(marksOf("a 🔁 every   month  on the 1st when done 📅 2026-12-01").recurrence).toBe("every month on the 1st when done");
+    expect(marksOf("a 📅 2026-12-01 🔁 every day").recurrence).toBe("every day");
+  });
+
+  it("leaves the dates and the recurrence out of the text the lists show", () => {
+    expect(displayText("pay 🔁 every week ⏳ 2026-01-02 🛫 2026-01-03 ➕ 2026-01-04 📅 2026-01-05 ✅ 2026-01-06 ❌ 2026-01-07 ⏫")).toBe("pay");
+    expect(displayText("pay 🔁 every 2 weeks when done")).toBe("pay");
+    expect(displayText("pay 🔁 every day call Ana")).toBe("pay 🔁 every day call Ana");
+  });
+});
+
+describe("ticking a recurring task", () => {
+  const TODAY = "2026-12-02";
+
+  it("puts the next occurrence above the ticked line, which gets the done date", () => {
+    expect(tickLines("- [ ] water 🔁 every week 📅 2026-12-07", true, TODAY)).toEqual([
+      "- [ ] water 🔁 every week 📅 2026-12-14",
+      "- [x] water 🔁 every week 📅 2026-12-07 ✅ 2026-12-02",
+    ]);
+  });
+
+  it("counts from the due date, or from today with `when done`", () => {
+    expect(tickLines("- [ ] a 🔁 every day 📅 2026-11-01", true, TODAY)![0]).toBe("- [ ] a 🔁 every day 📅 2026-11-02");
+    expect(tickLines("- [ ] a 🔁 every day when done 📅 2026-11-01", true, TODAY)![0]).toBe("- [ ] a 🔁 every day when done 📅 2026-12-03");
+    expect(tickLines("- [ ] a 🔁 every month on the 1st when done 📅 2026-11-01", true, TODAY)![0]).toBe("- [ ] a 🔁 every month on the 1st when done 📅 2027-01-01");
+  });
+
+  it("moves scheduled and start by the same distance as the due date, and keeps the order, spacing and other text", () => {
+    expect(tickLines("  - [ ] pay #bills ⏫ 🔁 every 2 weeks 🛫 2026-12-01 ⏳ 2026-12-05 📅 2026-12-08 ➕ 2026-11-20", true, TODAY)).toEqual([
+      "  - [ ] pay #bills ⏫ 🔁 every 2 weeks 🛫 2026-12-15 ⏳ 2026-12-19 📅 2026-12-22 ➕ 2026-11-20",
+      "  - [x] pay #bills ⏫ 🔁 every 2 weeks 🛫 2026-12-01 ⏳ 2026-12-05 📅 2026-12-08 ➕ 2026-11-20 ✅ 2026-12-02",
+    ]);
+  });
+
+  it("counts from the scheduled or the start date when there is no due date", () => {
+    expect(tickLines("- [ ] a 🔁 every week ⏳ 2026-12-01", true, TODAY)![0]).toBe("- [ ] a 🔁 every week ⏳ 2026-12-08");
+    expect(tickLines("- [ ] a 🔁 every week 🛫 2026-12-01", true, TODAY)![0]).toBe("- [ ] a 🔁 every week 🛫 2026-12-08");
+  });
+
+  it("works on month ends and leap years", () => {
+    expect(tickLines("- [ ] a 🔁 every month on the last 📅 2026-01-31", true, TODAY)![0]).toBe("- [ ] a 🔁 every month on the last 📅 2026-02-28");
+    expect(tickLines("- [ ] a 🔁 every year 📅 2024-02-29", true, TODAY)![0]).toBe("- [ ] a 🔁 every year 📅 2028-02-29");
+    expect(tickLines("- [ ] a 🔁 every day 📅 2028-02-28", true, TODAY)![0]).toBe("- [ ] a 🔁 every day 📅 2028-02-29");
+  });
+
+  it("replaces a done date or a cancelled date the line already had, in the new line and the old one", () => {
+    expect(tickLines("- [ ] a 🔁 every day 📅 2026-12-01 ✅ 2026-11-01", true, TODAY)).toEqual([
+      "- [ ] a 🔁 every day 📅 2026-12-02",
+      "- [x] a 🔁 every day 📅 2026-12-01 ✅ 2026-12-02",
+    ]);
+  });
+
+  it("writes the done date in the Dataview form when the line only uses fields, and before a block id", () => {
+    expect(tickLines("- [ ] a [repeat:: every week] [due:: 2026-12-07]", true, TODAY)).toEqual([
+      "- [ ] a [repeat:: every week] [due:: 2026-12-14]",
+      "- [x] a [repeat:: every week] [due:: 2026-12-07] [completion:: 2026-12-02]",
+    ]);
+    expect(tickLines("- [ ] a 🔁 every week 📅 2026-12-07 ^abc-1", true, TODAY)![1]).toBe("- [x] a 🔁 every week 📅 2026-12-07 ✅ 2026-12-02 ^abc-1");
+  });
+
+  it("ticks a started task, and the next occurrence is open", () => {
+    expect(tickLines("- [/] a 🔁 every day 📅 2026-12-01", true, TODAY)).toEqual(["- [ ] a 🔁 every day 📅 2026-12-02", "- [x] a 🔁 every day 📅 2026-12-01 ✅ 2026-12-02"]);
+  });
+
+  it("ticks like any task when there is nothing to count from or the rule is not one, and when clearing or already done", () => {
+    expect(tickLines("- [ ] a 🔁 every week", true, TODAY)).toEqual(["- [x] a 🔁 every week"]);
+    expect(tickLines("- [ ] a 🔁 sometimes 📅 2026-12-01", true, TODAY)).toEqual(["- [x] a 🔁 sometimes 📅 2026-12-01"]);
+    expect(tickLines("- [ ] a 🔁 every week (due: 2026-12-01)", true, TODAY)).toEqual(["- [x] a 🔁 every week (due: 2026-12-01)"]);
+    expect(tickLines("- [x] a 🔁 every day 📅 2026-12-01 ✅ 2026-12-01", false, TODAY)).toEqual(["- [ ] a 🔁 every day 📅 2026-12-01"]);
+    expect(tickLines("- [x] a 🔁 every day 📅 2026-12-01", true, TODAY)).toEqual(["- [x] a 🔁 every day 📅 2026-12-01"]);
+    expect(tickLines("- [ ] plain 📅 2026-12-01", true, TODAY)).toEqual(["- [x] plain 📅 2026-12-01"]);
+    expect(tickLines("text", true, TODAY)).toBeNull();
+  });
+
+  it("keeps the quote and the line ending on both lines", () => {
+    expect(tickAnyLines("> - [ ] a 🔁 every day 📅 2026-12-01\r", true, TODAY)).toEqual(["> - [ ] a 🔁 every day 📅 2026-12-02\r", "> - [x] a 🔁 every day 📅 2026-12-01 ✅ 2026-12-02\r"]);
+  });
+
+  it("makes one edit of the page: the next line above, nothing else moved", () => {
+    const page = "# P\n- [ ] before\n- [ ] a 🔁 every day 📅 2026-12-01\n- [ ] after";
+    expect(tickTextLine(page, 2, true, TODAY)).toBe("# P\n- [ ] before\n- [ ] a 🔁 every day 📅 2026-12-02\n- [x] a 🔁 every day 📅 2026-12-01 ✅ 2026-12-02\n- [ ] after");
+    expect(tickTextLine(page, 1, true, TODAY)).toBe("# P\n- [x] before\n- [ ] a 🔁 every day 📅 2026-12-01\n- [ ] after");
+  });
+});
+
+describe("ticking a task with a custom status", () => {
+  it("ticks and clears the box of a started or cancelled task", () => {
+    expect(tickLine("- [/] a", true)).toBe("- [x] a");
+    expect(tickLine("- [-] a", true)).toBe("- [x] a");
+    expect(tickLine("- [x] a", false)).toBe("- [ ] a");
   });
 });

@@ -1807,7 +1807,7 @@ button.owner-chip { cursor: pointer; }
 .task-group h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: var(--sp-18) 0 var(--sp-5); }
 .task-list { list-style: none; margin: 0; padding: 0; }
 .task-list li { display: flex; align-items: center; gap: var(--sp-10); padding: var(--sp-6) var(--sp-4); border-bottom: 1px solid var(--border-soft); }
-.task-list li.done .task-text { text-decoration: line-through; color: var(--muted); }
+.task-list li.done .task-text, .task-list li.cancelled .task-text { text-decoration: line-through; color: var(--muted); }
 .task-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .task-page { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-notebook { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -32,7 +32,7 @@ export function useTaskItems(done: DoneFilter) {
     const names = new Map((folders.data ?? []).map((n) => [n.id, n.title]));
     const out: TaskItem[] = (folder.data ?? []).map((t) => itemOf({
       id: `${t.notebook}:${t.path}:${t.line}`, kind: "line", notebook: t.notebook, notebookTitle: names.get(t.notebook) ?? t.notebook, path: t.path, title: t.title,
-      line: t.line, done: t.done, text: t.text, sha256: t.sha256,
+      line: t.line, done: t.done, text: t.text, sha256: t.sha256, status: t.status,
     }, t.due));
     for (const a of actions.data?.items ?? []) {
       if (a.kind === "page" || !a.ref) continue;

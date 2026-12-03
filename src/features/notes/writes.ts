@@ -2,14 +2,15 @@
 // clearing one.
 import { fromText, readProps, removeProp, setProp, type PropValue } from "./frontmatter";
 import { changePage, type Written } from "./pageWrite";
-import { sameTask, tickLine } from "./tasks";
+import { isoDate, sameTask, tickAnyLines } from "./tasks";
 
 /** A task as a list holds it: where it is and what it was when it was read. */
 export interface TaskTarget { notebook: string; path: string; line: number; done: boolean; text: string; sha256?: string }
 
-/** Tick (or clear) one task. Only its line changes, and only when the line is still the task that was listed: the same box
- *  and the same text at the same line number. Anything else is refused. */
-export function setTaskDone(task: TaskTarget, done: boolean): Promise<Written> {
+/** Tick (or clear) one task. Only its line changes (a recurring task also gets its next occurrence on the line above, in the same
+ *  edit), and only when the line is still the task that was listed: the same box and the same text at the same line number. Anything
+ *  else is refused. */
+export function setTaskDone(task: TaskTarget, done: boolean, today: string = isoDate(new Date())): Promise<Written> {
   return changePage({
     ref: { notebook: task.notebook, path: task.path },
     expected: task.sha256,
@@ -17,7 +18,7 @@ export function setTaskDone(task: TaskTarget, done: boolean): Promise<Written> {
       const lines = text.split("\n");
       const line = lines[task.line - 1];
       if (!sameTask(line, task)) return null;
-      lines[task.line - 1] = tickLine(line, done)!;
+      lines.splice(task.line - 1, 1, ...tickAnyLines(line, done, today)!);
       return lines.join("\n");
     },
   });

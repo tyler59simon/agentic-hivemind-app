@@ -1787,6 +1787,38 @@ aliases: [Only one]
     }
 
     #[test]
+    fn tasks_keep_their_status_dates_and_recurrence() {
+        let dir = scratch();
+        let nb = root(&dir, "nb-1");
+        let page = "- [ ] water 🔁 every week on Monday ⏳ 2026-12-01 🛫 2026-11-30 📅 2026-12-07 ➕ 2026-11-01\n- [x] paid ✅ 2026-12-02\n- [/] writing\n- [-] dropped ❌ 2026-12-03\n- [?] not a task\n";
+        write(&nb.path, "Tasks.md", page);
+        let index = started(&dir);
+        index.sync(vec![nb.clone()]);
+        index.flush();
+        let rows = index.read(|c| structured::tasks(c, &structured::TaskFilters::default())).unwrap();
+        let got: Vec<_> = rows.iter().map(|t| (t.line, t.status.as_str(), t.status_type.as_str(), t.done)).collect();
+        assert_eq!(got, [(1, " ", "TODO", false), (3, "/", "IN_PROGRESS", false), (4, "-", "CANCELLED", false), (2, "x", "DONE", true)]);
+        let water = rows.iter().find(|t| t.line == 1).unwrap();
+        assert_eq!(
+            (water.due.as_deref(), water.scheduled.as_deref(), water.start.as_deref(), water.created.as_deref(), water.recurrence.as_deref()),
+            (Some("2026-12-07"), Some("2026-12-01"), Some("2026-11-30"), Some("2026-11-01"), Some("every week on Monday"))
+        );
+        assert_eq!(rows.iter().find(|t| t.line == 2).unwrap().done_date.as_deref(), Some("2026-12-02"));
+        assert_eq!(rows.iter().find(|t| t.line == 4).unwrap().cancelled.as_deref(), Some("2026-12-03"));
+        // Open tasks are to do and in progress; a cancelled one is neither open nor done.
+        let open = index.read(|c| structured::tasks(c, &structured::TaskFilters { done: Some(false), ..Default::default() })).unwrap();
+        assert_eq!(open.iter().map(|t| t.line).collect::<Vec<_>>(), [1, 3]);
+        let done = index.read(|c| structured::tasks(c, &structured::TaskFilters { done: Some(true), ..Default::default() })).unwrap();
+        assert_eq!(done.iter().map(|t| t.line).collect::<Vec<_>>(), [2]);
+        // The Dataview answer carries the same fields.
+        let all = dql_of(&index, serde_json::json!({ "tasks": true }));
+        let t = &all.pages[0].tasks;
+        assert_eq!((t.len(), t[0].status.as_str(), t[0].recurrence.as_deref(), t[3].status_type.as_str()), (4, " ", Some("every week on Monday"), "CANCELLED"));
+        assert_eq!(t[1].done_date.as_deref(), Some("2026-12-02"));
+        finish(index, &dir);
+    }
+
+    #[test]
     fn a_dataview_source_keeps_a_page_named_like_a_folder_and_the_tags_under_a_tag() {
         let dir = scratch();
         let nb = root(&dir, "nb-1");

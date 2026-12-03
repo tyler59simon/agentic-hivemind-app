@@ -64,6 +64,19 @@ describe("ticking a task on a page that is not open", () => {
     expect(files.get("A.md")).toBe("# A\r\n- [ ] one\r\n- [ ] two 📅 2026-12-01\r\n- [ ] three\r\n");
   });
 
+  it("ticks a recurring task in one save: the next occurrence above, the done date on the ticked line", async () => {
+    files.set("R.md", "# R\r\n- [ ] water 🔁 every month on the last 📅 2026-01-31 ⏳ 2026-01-29\r\n- [ ] after\r\n");
+    expect(await setTaskDone(task("R.md", 2, "water 🔁 every month on the last 📅 2026-01-31 ⏳ 2026-01-29"), true, "2026-02-03")).toBe("saved");
+    expect(saves).toHaveLength(1);
+    expect(files.get("R.md")).toBe("# R\r\n- [ ] water 🔁 every month on the last 📅 2026-02-28 ⏳ 2026-02-26\r\n- [x] water 🔁 every month on the last 📅 2026-01-31 ⏳ 2026-01-29 ✅ 2026-02-03\r\n- [ ] after\r\n");
+  });
+
+  it("ticks a started task that the list described by its status", async () => {
+    files.set("S.md", "# S\n- [/] working\n");
+    expect(await setTaskDone(task("S.md", 2, "working"), true)).toBe("saved");
+    expect(files.get("S.md")).toBe("# S\n- [x] working\n");
+  });
+
   it("refuses a page whose hash is not the one the list was read from, and writes nothing", async () => {
     files.set("A.md", "# A\n- [ ] one\n");
     const listed = task("A.md", 2, "one");

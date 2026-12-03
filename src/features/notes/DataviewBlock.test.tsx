@@ -229,3 +229,50 @@ describe("in a page's Reading view", () => {
     expect([...document.querySelectorAll(".dv-field")].map((f) => f.textContent)).toEqual(["keyvalue"]);
   });
 });
+
+describe("a TASK block with Tasks plugin marks (OBS-2 Stage C)", () => {
+  const TEXT = "# Plan\n- [/] write 🛫 2026-12-01 ⏳ 2026-12-02\n- [-] drop ❌ 2026-12-03\n- [ ] water 🔁 every week 📅 2026-12-07 [scheduled:: 2026-12-05]\n- [x] paid ✅ 2026-12-02\n";
+  const task = (line: number, done: boolean, status: string, text: string, extra: Record<string, unknown> = {}) => ({ line, done, text, due: null, owner: null, priority: null, status, ...extra });
+  beforeEach(() => {
+    pages = [make("Plan.md", TEXT, {
+      fields: [{ line: 4, item: true, key: "scheduled", value: "2026-12-05" }],
+      tasks: [
+        task(2, false, "/", "write 🛫 2026-12-01 ⏳ 2026-12-02", { statusType: "IN_PROGRESS", start: "2026-12-01", scheduled: "2026-12-02" }),
+        task(3, false, "-", "drop ❌ 2026-12-03", { statusType: "CANCELLED", cancelled: "2026-12-03" }),
+        task(4, false, " ", "water 🔁 every week 📅 2026-12-07 [scheduled:: 2026-12-05]", { due: "2026-12-07", statusType: "TODO", recurrence: "every week", scheduled: "2026-12-05" }),
+        task(5, true, "x", "paid ✅ 2026-12-02", { statusType: "DONE", doneDate: "2026-12-02" }),
+      ],
+    })];
+  });
+  const items = () => [...document.querySelectorAll(".task-list li")];
+  const show = async (source: string) => { await act(async () => root?.unmount()); document.body.innerHTML = ""; await render(<DataviewBlock source={source} />); };
+  const chips = (li: Element) => [...li.querySelectorAll(".chip")].map((c) => c.textContent);
+
+  it("shows the status and the dates as chips, and a field the line spells in Dataview form only once", async () => {
+    await render(<DataviewBlock source={"TASK"} />);
+    expect(items().map((li) => li.querySelector(".task-text")!.textContent)).toEqual(["write", "drop", "water", "paid"]);
+    expect(chips(items()[0])).toEqual(["in progress", "starts 2026-12-01", "scheduled 2026-12-02"]);
+    expect(chips(items()[1])).toEqual(["cancelled", "cancelled 2026-12-03"]);
+    expect(chips(items()[2])).toEqual(["every week"]);
+    expect(items()[2].querySelector(".dv-field")!.textContent).toContain("2026-12-05");
+    expect(chips(items()[3])).toEqual(["done 2026-12-02"]);
+  });
+
+  it("reads the status and the dates as task fields in WHERE", async () => {
+    await show('TASK WHERE status = "/"'); expect(items().map((li) => li.querySelector(".task-text")!.textContent)).toEqual(["write"]);
+    await show('TASK WHERE status = "-" OR scheduled = date(2026-12-05)'); expect(items().map((li) => li.querySelector(".task-text")!.textContent)).toEqual(["drop", "water"]);
+    await show("TASK WHERE start && start < date(2026-12-02)"); expect(items().map((li) => li.querySelector(".task-text")!.textContent)).toEqual(["write"]);
+    await show("TASK WHERE repeat"); expect(items().map((li) => li.querySelector(".task-text")!.textContent)).toEqual(["water"]);
+    await show("TASK WHERE checked AND !completed"); expect(items().map((li) => li.querySelector(".task-text")!.textContent)).toEqual(["write", "drop"]);
+  });
+
+  it("ticking a recurring task writes the next occurrence and the done date in one save", async () => {
+    await render(<DataviewBlock source={"TASK WHERE repeat"} />);
+    await act(async () => document.querySelector<HTMLInputElement>(".dataview input[type=checkbox]")!.click());
+    await settle();
+    const today = new Date();
+    const stamp = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    expect(calls.filter((c) => c.cmd === "file_save")).toHaveLength(1);
+    expect(files.get("Plan.md")).toBe(`# Plan\n- [/] write 🛫 2026-12-01 ⏳ 2026-12-02\n- [-] drop ❌ 2026-12-03\n- [ ] water 🔁 every week 📅 2026-12-14 [scheduled:: 2026-12-12]\n- [x] water 🔁 every week 📅 2026-12-07 [scheduled:: 2026-12-05] ✅ ${stamp}\n- [x] paid ✅ 2026-12-02\n`);
+  });
+});

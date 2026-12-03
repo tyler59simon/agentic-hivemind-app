@@ -25,6 +25,23 @@ describe("the rows", () => {
     expect(task("plain")).toMatchObject({ due: null, priority: null });
   });
 
+  it("take the status, the dates and the recurrence from the row and its text", () => {
+    expect(task("write 🛫 2026-12-01 ⏳ 2026-12-02 🔁 every week", { status: "/" })).toMatchObject({ status: "/", statusType: "IN_PROGRESS", start: "2026-12-01", scheduled: "2026-12-02", recurrence: "every week" });
+    expect(task("plain")).toMatchObject({ status: " ", statusType: "TODO", start: null, recurrence: null });
+    expect(task("paid", { done: true })).toMatchObject({ status: "x", statusType: "DONE" });
+    expect(task("action", { kind: "action" }).statusType).toBeUndefined();
+  });
+
+  it("count a cancelled task as neither open nor done, and list it only under all", () => {
+    const items = [task("todo"), task("started", { status: "/" }), task("dropped", { status: "-" }, "2026-12-01"), task("paid", { done: true, status: "x" })];
+    const f = (done: "open" | "done" | "all", due: "any" | "overdue" = "any") => filterTasks(items, { notebook: "", due, done, text: "" }, today).map((t) => t.text);
+    expect(f("open")).toEqual(["todo", "started"]);
+    expect(f("done")).toEqual(["paid"]);
+    expect(f("all")).toEqual(["todo", "started", "dropped", "paid"]);
+    expect(f("all", "overdue")).toEqual([]);
+    expect(sortTasks(items).map((t) => t.text)).toEqual(["todo", "started", "dropped", "paid"]);
+  });
+
   it("filter by notebook, action items, due bucket, done and the words of the text or the page title", () => {
     const items = [
       task("overdue one", {}, "2026-12-01"), task("due today", {}, today), task("this week", {}, "2026-12-08"), task("no date"),

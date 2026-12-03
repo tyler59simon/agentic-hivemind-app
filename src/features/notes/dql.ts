@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { addDur, addDurs, bound, DAY, durIn, formatDate, formatDur, parseDur, scaleDur, totalMs, type Dur } from "./dqlDates";
 import { fieldName, lineFields } from "./inlineFields";
-import { displayText } from "./tasks";
+import { displayText, marksOf, statusType, type StatusType, type TaskMarks } from "./tasks";
 
 // ---- values ----------------------------------------------------------------------------------------------------------
 
@@ -490,13 +490,16 @@ export interface DqlPage {
   ctimeMs?: number; size?: number;
   props: Record<string, string | string[]>;
   fields: { line: number; item: boolean; key: string; value: string }[];
-  tasks: { line: number; done: boolean; text: string; due: string | null; owner: string | null; priority: string | null }[];
+  /** `status` and the marks are what the index read from the line (Stage C); an older answer has none, and they are read from `text`. */
+  tasks: ({ line: number; done: boolean; text: string; due: string | null; owner: string | null; priority: string | null; status?: string; statusType?: string } & Partial<TaskMarks>)[];
 }
 export interface DqlData { pages: DqlPage[]; truncated: boolean }
 
 export interface PageRef { notebook: string; path: string; title: string }
 export interface TaskOut {
   page: PageRef; line: number; done: boolean;
+  /** The character in the box and its type (Stage C), and the Tasks plugin dates and recurrence of the line. */
+  status: string; statusType: StatusType; marks: TaskMarks;
   /** The text the index holds (a tick checks it). */
   raw: string;
   /** The text with its tail, markers and bracketed fields left out. */
@@ -865,6 +868,17 @@ function shownTaskText(raw: string): string {
   return text.replace(/\s{2,}/g, " ").trim() || shown;
 }
 
+/** The status and marks of a task row: what the index read, else what its text says. */
+function markOf(task: DqlPage["tasks"][number]): { status: string; statusType: StatusType; marks: TaskMarks } {
+  const status = task.status ?? (task.done ? "x" : " ");
+  const read = marksOf(task.text);
+  const pick = <K extends keyof TaskMarks>(key: K): TaskMarks[K] => (task[key] !== undefined ? task[key] : read[key]) as TaskMarks[K];
+  return {
+    status, statusType: statusType(status) ?? (task.done ? "DONE" : "TODO"),
+    marks: { scheduled: pick("scheduled"), start: pick("start"), created: pick("created"), doneDate: pick("doneDate"), cancelled: pick("cancelled"), recurrence: pick("recurrence") },
+  };
+}
+
 /** The most rows a query holds between its clauses (the task cap of the index). */
 const MAX_ROWS = 20_000;
 
@@ -973,12 +987,17 @@ export function evaluate(q: DqlQuery, data: DqlData, now: Date = new Date()): Dq
           names.set(fieldName(f.key), [...(names.get(fieldName(f.key)) ?? []), parseValue(f.value)]);
         }
         const base = new Map<string, Val>([
-          ["text", shownTaskText(task.text)], ["completed", task.done], ["checked", task.done], ["status", task.done ? "x" : " "], ["line", task.line],
+          ["text", shownTaskText(task.text)], ["completed", task.done], ["checked", markOf(task).status !== " "], ["status", markOf(task).status], ["line", task.line],
           ["path", page.path], ["link", { t: "link", path: page.path, display: null, notebook: page.notebook }],
         ]);
         if (task.due) base.set("due", parseValue(task.due));
         if (task.owner) base.set("owner", task.owner);
         if (task.priority) base.set("priority", task.priority);
+        const marks = markOf(task).marks;
+        for (const [name, value] of [["scheduled", marks.scheduled], ["start", marks.start], ["created", marks.created], ["completion", marks.doneDate], ["cancelled", marks.cancelled]] as const) {
+          if (value) base.set(name, parseValue(value));
+        }
+        if (marks.recurrence) base.set("repeat", marks.recurrence);
         for (const [k, v] of names) base.set(k, v.length === 1 ? v[0] : v);
         rows.push({ scope: scopeOf(base, inherited), page, task, own: fields });
       }
@@ -1002,7 +1021,7 @@ export function evaluate(q: DqlQuery, data: DqlData, now: Date = new Date()): Dq
       rows: rows.map((r) => ({ ...out(r), cells: q.columns.map((c) => evalExpr(c.expr, r.scope, now)) })),
     };
   }
-  const taskOf = (r: Row): TaskOut => ({ page: refOf(r.page!), line: r.task!.line, done: r.task!.done, raw: r.task!.text, text: shownTaskText(r.task!.text), fields: r.own ?? [], sha256: r.page!.sha256 });
+  const taskOf = (r: Row): TaskOut => ({ page: refOf(r.page!), line: r.task!.line, done: r.task!.done, ...markOf(r.task!), raw: r.task!.text, text: shownTaskText(r.task!.text), fields: r.own ?? [], sha256: r.page!.sha256 });
   const groups: { page: PageRef | null; key: Val | undefined; tasks: TaskOut[] }[] = [];
   let count = 0;
   if (rows.some((r) => r.members)) {

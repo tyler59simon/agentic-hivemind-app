@@ -11,6 +11,8 @@ const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 const files = new Map<string, string>();
 /** The revision `open` lists the action item's note at, and whether `check` answers that the note changed since. */
 const lm = { revision: "rev1", stale: false };
+/** Rows a test adds to the index answer (Stage C: statuses, dates, recurrence). */
+const extraRows: Record<string, unknown>[] = [];
 const pad = (n: number) => String(n).padStart(2, "0");
 const day = (offset: number) => { const d = new Date(); d.setDate(d.getDate() + offset); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const sha = (raw: string) => `sha-${raw}`;
@@ -28,7 +30,7 @@ vi.mock("@tauri-apps/api/core", () => ({
           { notebook: "nb-1", path: "Plan.md", title: "Plan", line: 4, done: false, text: "no date at all", due: null, sha256: sha(files.get("Plan.md")!) },
           { notebook: "nb-1", path: "Plan.md", title: "Plan", line: 5, done: true, text: "already finished", due: null, sha256: sha(files.get("Plan.md")!) },
         ];
-        return rows.filter((r) => done === undefined || r.done === done);
+        return [...rows, ...extraRows].filter((r) => done === undefined || (r as { done: boolean }).done === done);
       }
       case "file_read": {
         const raw = files.get(args.path as string);
@@ -84,6 +86,7 @@ async function mount() {
 
 beforeEach(() => {
   calls.length = 0;
+  extraRows.length = 0;
   files.clear();
   Object.assign(lm, { revision: "rev1", stale: false });
   files.set("Plan.md", "# Plan\n- [ ] pay the bill ⏫ 📅 " + day(-2) + "\n- [ ] call Ana 📅 " + day(0) + "\n- [ ] no date at all\n- [x] already finished\n");
@@ -193,5 +196,45 @@ describe("the Tasks view", () => {
     await act(async () => tickBox("write the notes").click());
     await settle();
     expect(checks()[1]).toEqual(["check", "demo:abc", "--index", "1", "--domain", "demo", "--expected-revision", "rev2"]);
+  });
+});
+
+describe("the Tasks plugin marks in the Tasks view (OBS-2 Stage C)", () => {
+  const TODAY = day(0);
+  const row = (line: number, done: boolean, status: string, text: string, extra: Record<string, unknown> = {}) =>
+    ({ notebook: "nb-1", path: "Plan.md", title: "Plan", line, done, text, due: null, status, sha256: sha(files.get("Plan.md")!), ...extra });
+
+  it("shows the status, the recurrence and the dates as chips and keeps them out of the task text", async () => {
+    files.set("Plan.md", "# Plan\n- [/] write 🛫 2026-12-01 ⏳ 2026-12-02 ➕ 2026-11-01\n- [-] drop ❌ 2026-12-03\n- [x] paid ✅ 2026-12-02\n- [ ] water 🔁 every week 📅 2026-12-07\n");
+    extraRows.push(
+      row(2, false, "/", "write 🛫 2026-12-01 ⏳ 2026-12-02 ➕ 2026-11-01"),
+      row(3, false, "-", "drop ❌ 2026-12-03"),
+      row(4, true, "x", "paid ✅ 2026-12-02"),
+      row(5, false, " ", "water 🔁 every week 📅 2026-12-07", { due: "2026-12-07" }),
+    );
+    await mount();
+    const find = (t: string) => rows().find((r) => r.querySelector(".task-text")?.textContent === t)!;
+    const chips = (t: string) => [...find(t).querySelectorAll(".chip")].map((c) => c.textContent);
+    // Open tasks are to do and in progress: neither the cancelled nor the done one is listed.
+    expect(texts()).toContain("write");
+    expect(texts()).toContain("water");
+    expect(texts()).not.toContain("drop");
+    expect(texts()).not.toContain("paid");
+    expect(chips("write")).toEqual(["in progress", "starts 2026-12-01", "scheduled 2026-12-02", "created 2026-11-01"]);
+    expect(chips("water")).toEqual(["2026-12-07", "every week"]);
+    await select("Done", "all");
+    expect(chips("drop")).toEqual(["cancelled", "cancelled 2026-12-03"]);
+    expect(find("drop").className).toBe("cancelled");
+    expect(chips("paid")).toEqual(["done 2026-12-02"]);
+  });
+
+  it("ticks a recurring task with one save: the next occurrence above, the done date on the ticked line", async () => {
+    files.set("Plan.md", "# Plan\n- [ ] water 🔁 every week 📅 2026-12-07\n- [ ] after\n");
+    extraRows.push(row(2, false, " ", "water 🔁 every week 📅 2026-12-07", { due: "2026-12-07" }));
+    await mount();
+    await act(async () => tickBox("water").click());
+    await settle();
+    expect(calls.filter((c) => c.cmd === "file_save")).toHaveLength(1);
+    expect(files.get("Plan.md")).toBe(`# Plan\n- [ ] water 🔁 every week 📅 2026-12-14\n- [x] water 🔁 every week 📅 2026-12-07 ✅ ${TODAY}\n- [ ] after\n`);
   });
 });

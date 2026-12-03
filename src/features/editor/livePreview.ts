@@ -5,6 +5,7 @@ import type { EditorState, Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { clickTarget, previewTarget, wikilinks } from "../../lib/note";
 import { lineFields } from "../notes/inlineFields";
+import { isoDate, tickAnyLines } from "../notes/tasks";
 import { modKey } from "../../lib/platform";
 import { openTag } from "../tags/openTag";
 import { tagSpans } from "../tags/tagRule";
@@ -12,6 +13,15 @@ import { richContext } from "./rich/context";
 import { isPicture } from "./rich/parse";
 
 const hide = Decoration.replace({});
+
+/** The one change that turns `before` (a line starting at `from`) into `after`: what lies between their common start and end. */
+function lineEdit(before: string, after: string, from: number): { from: number; to: number; insert: string }[] {
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  return head === before.length && head === after.length ? [] : [{ from: from + head, to: from + before.length - tail, insert: after.slice(head, after.length - tail) }];
+}
 
 class CheckboxWidget extends WidgetType {
   constructor(readonly checked: boolean, readonly pos: number) { super(); }
@@ -23,7 +33,17 @@ class CheckboxWidget extends WidgetType {
     box.className = "cm-task";
     box.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      view.dispatch({ changes: { from: this.pos, to: this.pos + 3, insert: this.checked ? "[ ]" : "[x]" } });
+      const line = view.state.doc.lineAt(this.pos);
+      const next = tickAnyLines(line.text, !this.checked, isoDate(new Date()));
+      if (next === null) {
+        view.dispatch({ changes: { from: this.pos, to: this.pos + 3, insert: this.checked ? "[ ]" : "[x]" } });
+        return;
+      }
+      // A recurring task becomes two lines (the next one above): insert that one and change the ticked line where it differs.
+      const changes = [];
+      if (next.length === 2) changes.push({ from: line.from, insert: next[0] + String.fromCharCode(10) });
+      changes.push(...lineEdit(line.text, next[next.length - 1], line.from));
+      view.dispatch({ changes });
     });
     return box;
   }

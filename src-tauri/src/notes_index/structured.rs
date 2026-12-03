@@ -45,6 +45,15 @@ pub struct TaskRow {
     pub due: Option<String>,
     pub owner: Option<String>,
     pub priority: Option<String>,
+    /// The character in the box and its type: `TODO`, `DONE`, `IN_PROGRESS` or `CANCELLED`.
+    pub status: String,
+    pub status_type: String,
+    pub scheduled: Option<String>,
+    pub start: Option<String>,
+    pub created: Option<String>,
+    pub done_date: Option<String>,
+    pub cancelled: Option<String>,
+    pub recurrence: Option<String>,
     /// The hash of the page when it was indexed: a write checks it against the file.
     pub sha256: String,
 }
@@ -52,14 +61,14 @@ pub struct TaskRow {
 /// The tasks of the indexed pages, open before done, then by due date (those with none last), notebook, page and line: the
 /// order `doc tasks` had before CON-18 removed it.
 pub fn tasks(conn: &Connection, filters: &TaskFilters) -> rusqlite::Result<Vec<TaskRow>> {
-    let mut sql = String::from("SELECT p.notebook, p.path, p.title, t.line, t.done, t.text, t.due, t.owner, t.priority, p.sha256 FROM tasks t JOIN pages p ON p.id = t.page WHERE 1 = 1");
+    let mut sql = String::from("SELECT p.notebook, p.path, p.title, t.line, t.done, t.text, t.due, t.owner, t.priority, p.sha256, t.status, t.status_type, t.scheduled, t.start_date, t.created, t.done_date, t.cancelled, t.recurrence FROM tasks t JOIN pages p ON p.id = t.page WHERE 1 = 1");
     let mut args: Vec<Sql> = Vec::new();
     if let Some(v) = &filters.notebook {
         args.push(Sql::Text(v.clone()));
         sql.push_str(&format!(" AND p.notebook = ?{}", args.len()));
     }
     if let Some(done) = filters.done {
-        sql.push_str(if done { " AND t.done = 1" } else { " AND t.done = 0" });
+        sql.push_str(if done { " AND t.done = 1" } else { " AND t.done = 0 AND t.status_type != 'CANCELLED'" });
     }
     if let Some(text) = filters.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         args.push(Sql::Text(format!("%{}%", like_escape(text))));
@@ -68,7 +77,7 @@ pub fn tasks(conn: &Connection, filters: &TaskFilters) -> rusqlite::Result<Vec<T
     sql.push_str(&format!(" ORDER BY t.done, t.due IS NULL, t.due, p.notebook, p.path, t.line LIMIT {}", filters.limit.unwrap_or(MAX_TASKS).clamp(1, MAX_TASKS)));
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(args), |r| {
-        Ok(TaskRow { notebook: r.get(0)?, path: r.get(1)?, title: r.get(2)?, line: r.get(3)?, done: r.get(4)?, text: r.get(5)?, due: r.get(6)?, owner: r.get(7)?, priority: r.get(8)?, sha256: r.get(9)? })
+        Ok(TaskRow { notebook: r.get(0)?, path: r.get(1)?, title: r.get(2)?, line: r.get(3)?, done: r.get(4)?, text: r.get(5)?, due: r.get(6)?, owner: r.get(7)?, priority: r.get(8)?, sha256: r.get(9)?, status: r.get(10)?, status_type: r.get(11)?, scheduled: r.get(12)?, start: r.get(13)?, created: r.get(14)?, done_date: r.get(15)?, cancelled: r.get(16)?, recurrence: r.get(17)? })
     })?;
     rows.collect()
 }
@@ -389,6 +398,14 @@ pub struct DqlTask {
     pub due: Option<String>,
     pub owner: Option<String>,
     pub priority: Option<String>,
+    pub status: String,
+    pub status_type: String,
+    pub scheduled: Option<String>,
+    pub start: Option<String>,
+    pub created: Option<String>,
+    pub done_date: Option<String>,
+    pub cancelled: Option<String>,
+    pub recurrence: Option<String>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -488,10 +505,10 @@ pub fn dql_capped(conn: &Connection, q: &DqlQuery, max_pages: usize, max_tasks: 
         }
     }
     if q.tasks {
-        let mut stmt = conn.prepare(&format!("SELECT page, line, done, text, due, owner, priority FROM tasks WHERE page IN ({chosen}) ORDER BY page, line"))?;
+        let mut stmt = conn.prepare(&format!("SELECT page, line, done, text, due, owner, priority, status, status_type, scheduled, start_date, created, done_date, cancelled, recurrence FROM tasks WHERE page IN ({chosen}) ORDER BY page, line"))?;
         let mut count = 0;
         for row in stmt.query_map(params_from_iter(args.iter()), |r| {
-            Ok((r.get::<_, i64>(0)?, DqlTask { line: r.get(1)?, done: r.get::<_, i64>(2)? != 0, text: r.get(3)?, due: r.get(4)?, owner: r.get(5)?, priority: r.get(6)? }))
+            Ok((r.get::<_, i64>(0)?, DqlTask { line: r.get(1)?, done: r.get::<_, i64>(2)? != 0, text: r.get(3)?, due: r.get(4)?, owner: r.get(5)?, priority: r.get(6)?, status: r.get(7)?, status_type: r.get(8)?, scheduled: r.get(9)?, start: r.get(10)?, created: r.get(11)?, done_date: r.get(12)?, cancelled: r.get(13)?, recurrence: r.get(14)? }))
         })? {
             let (page, task) = row?;
             count += 1;

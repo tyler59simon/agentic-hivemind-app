@@ -27,6 +27,27 @@ pub struct Task {
     pub owner: Option<String>,
     /// `highest`, `high`, `medium`, `low` or `lowest`: the tail's `priority:`, else the first Tasks priority emoji.
     pub priority: Option<String>,
+    /// The character in the box (`' '`, `x`, `X`, `/`, `-`) and its type (`TODO`, `DONE`, `IN_PROGRESS`, `CANCELLED`); `done` is the `DONE` type.
+    pub status: char,
+    pub status_type: &'static str,
+    /// The other Tasks plugin dates (`YYYY-MM-DD`) and the recurrence text (`every week on Monday when done`), see `marks_of`.
+    pub scheduled: Option<String>,
+    pub start: Option<String>,
+    pub created: Option<String>,
+    pub done_date: Option<String>,
+    pub cancelled: Option<String>,
+    pub recurrence: Option<String>,
+}
+
+/// The type of a status character: the Tasks plugin's defaults. A character outside this table is not a task box.
+pub fn status_type(mark: char) -> Option<&'static str> {
+    match mark {
+        ' ' => Some("TODO"),
+        'x' | 'X' => Some("DONE"),
+        '/' => Some("IN_PROGRESS"),
+        '-' => Some("CANCELLED"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,14 +93,16 @@ fn valid_date(value: &str) -> bool {
     }
 }
 
-/// The first `📅 date` or `due:: date` of `text` (`due` starts a word); `None` when that date is not a real one.
-fn due_form(text: &str) -> Option<String> {
+/// The first date of `text` marked by `emoji` (a variation selector may follow it) or by the Dataview field `key::` (`key` starts a
+/// word); `None` when there is none or that date is not a real one.
+fn date_mark(text: &str, emoji: char, key: &str) -> Option<String> {
     let c: Vec<char> = text.chars().collect();
+    let field: Vec<char> = format!("{key}::").chars().collect();
     for i in 0..c.len() {
-        let after = if c[i] == '\u{1F4C5}' {
-            i + 1
-        } else if c[i..].starts_with(&['d', 'u', 'e', ':', ':']) && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_')) {
-            i + 5
+        let after = if c[i] == emoji {
+            i + 1 + usize::from(c.get(i + 1) == Some(&'\u{FE0F}'))
+        } else if c[i..].starts_with(&field) && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_')) {
+            i + field.len()
         } else {
             continue;
         };
@@ -88,6 +111,56 @@ fn due_form(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The first `📅 date` or `due:: date` of `text` (`due` starts a word); `None` when that date is not a real one.
+fn due_form(text: &str) -> Option<String> {
+    date_mark(text, '\u{1F4C5}', "due")
+}
+
+/// The recurrence of a task's text: the words after the first `🔁` or `repeat::`, from the characters the Tasks plugin allows
+/// (letters, digits, commas, spaces and `!`), spaces collapsed. It must start with `every`; anything else is no recurrence.
+fn recurrence_mark(text: &str) -> Option<String> {
+    let c: Vec<char> = text.chars().collect();
+    let field: Vec<char> = "repeat::".chars().collect();
+    for i in 0..c.len() {
+        let after = if c[i] == '\u{1F501}' {
+            i + 1 + usize::from(c.get(i + 1) == Some(&'\u{FE0F}'))
+        } else if c[i..].starts_with(&field) && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_')) {
+            i + field.len()
+        } else {
+            continue;
+        };
+        let words: String = c[after..].iter().take_while(|ch| ch.is_ascii_alphanumeric() || matches!(**ch, ',' | ' ' | '!')).collect();
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let every = words.len() > 6 && words[..6].eq_ignore_ascii_case("every ");
+        return every.then_some(words);
+    }
+    None
+}
+
+/// The Tasks plugin markers besides the due date and priority: scheduled, start, created, done and cancelled dates (each as an
+/// emoji, or as the Dataview field `scheduled::`, `start::`, `created::`, `completion::`, `cancelled::`) and the recurrence. The first
+/// of each wins. `src/features/notes/tasks.ts` (`marksOf`) is the twin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub scheduled: Option<String>,
+    pub start: Option<String>,
+    pub created: Option<String>,
+    pub done_date: Option<String>,
+    pub cancelled: Option<String>,
+    pub recurrence: Option<String>,
+}
+
+pub fn marks_of(text: &str) -> Marks {
+    Marks {
+        scheduled: date_mark(text, '\u{23F3}', "scheduled"),
+        start: date_mark(text, '\u{1F6EB}', "start"),
+        created: date_mark(text, '\u{2795}', "created"),
+        done_date: date_mark(text, '\u{2705}', "completion"),
+        cancelled: date_mark(text, '\u{274C}', "cancelled"),
+        recurrence: recurrence_mark(text),
+    }
 }
 
 const PAIR: &str = r"(?:due|owner|priority)\s*:\s*[^,()]+";
@@ -135,9 +208,9 @@ pub fn due_of(text: &str) -> Option<String> {
     fields_of(text).0
 }
 
-/// A task line: its box and its text. A list marker (`-`, `*`, `+`, or a number with `.` or `)`), a box with a space, `x` or
-/// `X`, and some text.
-pub fn task_line(line: &str) -> Option<(bool, String)> {
+/// A task line: the character in its box and its text. A list marker (`-`, `*`, `+`, or a number with `.` or `)`), a box holding a
+/// character of the status table (space, `x`, `X`, `/`, `-`), and some text.
+pub fn task_line(line: &str) -> Option<(char, String)> {
     let s = line.trim_start();
     let digits = s.chars().take_while(|c| c.is_ascii_digit()).count();
     let rest = if let Some(rest) = ["-", "*", "+"].iter().find_map(|m| s.strip_prefix(m)) {
@@ -153,7 +226,7 @@ pub fn task_line(line: &str) -> Option<(bool, String)> {
     }
     let mut chars = after.chars();
     let (open, mark, close) = (chars.next()?, chars.next()?, chars.next()?);
-    if open != '[' || close != ']' || !matches!(mark, ' ' | 'x' | 'X') {
+    if open != '[' || close != ']' || status_type(mark).is_none() {
         return None;
     }
     let tail = chars.as_str();
@@ -162,7 +235,7 @@ pub fn task_line(line: &str) -> Option<(bool, String)> {
         return None;
     }
     let text = text.trim_end();
-    (!text.is_empty()).then(|| (mark != ' ', text.chars().take(TASK_CHARS).collect()))
+    (!text.is_empty()).then(|| (mark, text.chars().take(TASK_CHARS).collect()))
 }
 
 /// A fence line: up to three spaces, then three backticks or tildes. Returns the three characters.
@@ -188,9 +261,11 @@ pub fn tasks(lines: &[&str], skip: usize) -> Vec<Task> {
         if fence.is_some() {
             continue;
         }
-        if let Some((done, text)) = task_line(line) {
+        if let Some((status, text)) = task_line(line) {
             let (due, owner, priority) = fields_of(&text);
-            out.push(Task { line: (at + 1) as u32, done, text, due, owner, priority });
+            let Marks { scheduled, start, created, done_date, cancelled, recurrence } = marks_of(&text);
+            let status_type = status_type(status).unwrap_or("TODO");
+            out.push(Task { line: (at + 1) as u32, done: status_type == "DONE", text, due, owner, priority, status, status_type, scheduled, start, created, done_date, cancelled, recurrence });
             if out.len() >= MAX_TASKS {
                 break;
             }
@@ -448,11 +523,13 @@ mod tests {
 
     #[test]
     fn a_task_is_a_list_line_with_a_box_and_text() {
-        assert_eq!(task_line("- [ ] call Ana"), Some((false, "call Ana".into())));
-        assert_eq!(task_line("  * [x] done thing  "), Some((true, "done thing".into())));
-        assert_eq!(task_line("12) [X] numbered"), Some((true, "numbered".into())));
-        assert_eq!(task_line("+ [ ]\ttab after the box"), Some((false, "tab after the box".into())));
-        for not in ["- [ ]", "- [ ] ", "- [-] cancelled", "-[ ] no space", "- [ ]no space", "[ ] no marker", "- [] empty box", "text - [ ] later", "1.[ ] no space"] {
+        assert_eq!(task_line("- [ ] call Ana"), Some((' ', "call Ana".into())));
+        assert_eq!(task_line("  * [x] done thing  "), Some(('x', "done thing".into())));
+        assert_eq!(task_line("12) [X] numbered"), Some(('X', "numbered".into())));
+        assert_eq!(task_line("+ [ ]\ttab after the box"), Some((' ', "tab after the box".into())));
+        assert_eq!(task_line("- [/] started"), Some(('/', "started".into())));
+        assert_eq!(task_line("- [-] cancelled"), Some(('-', "cancelled".into())));
+        for not in ["- [ ]", "- [ ] ", "- [?] unknown status", "-[ ] no space", "- [ ]no space", "[ ] no marker", "- [] empty box", "text - [ ] later", "1.[ ] no space"] {
             assert_eq!(task_line(not), None, "{not}");
         }
         assert_eq!(task_line(&format!("- [ ] {}", "é".repeat(600))).unwrap().1.chars().count(), TASK_CHARS);
@@ -493,14 +570,14 @@ mod tests {
         for case in &cases {
             let line = case["line"].as_str().unwrap();
             let want = &case["task"];
-            let Some((done, text)) = task_line(line) else {
+            let Some((status, text)) = task_line(line) else {
                 assert!(want.is_null(), "{line}");
                 assert!(tasks(&[line], 0).is_empty(), "{line}");
                 continue;
             };
             assert!(!want.is_null(), "{line}");
             let (due, owner, priority) = fields_of(&text);
-            assert_eq!(done, want["done"].as_bool().unwrap(), "{line}");
+            assert_eq!(status_type(status) == Some("DONE"), want["done"].as_bool().unwrap(), "{line}");
             assert_eq!(text, want["text"].as_str().unwrap(), "{line}");
             assert_eq!(due.as_deref(), want["due"].as_str(), "{line}");
             assert_eq!(owner.as_deref(), want["owner"].as_str(), "{line}");
@@ -509,6 +586,55 @@ mod tests {
             assert_eq!(found.len(), 1, "{line}");
             assert_eq!((found[0].due.clone(), found[0].owner.clone(), found[0].priority.clone()), (due, owner, priority), "{line}");
         }
+    }
+
+    /// The Tasks plugin cases of `src/features/notes/fixtures/task_marks.json`, shared with `tasks.ts` (Living Memory does not read them).
+    const MARK_CASES: &str = include_str!("../../../src/features/notes/fixtures/task_marks.json");
+
+    #[test]
+    fn every_shared_tasks_plugin_case_reads_the_same() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(MARK_CASES).unwrap();
+        assert!(cases.len() >= 20);
+        for case in &cases {
+            let line = case["line"].as_str().unwrap();
+            let found = tasks(&[line], 0);
+            if case["status"].is_null() {
+                assert!(found.is_empty(), "{line}");
+                continue;
+            }
+            assert_eq!(found.len(), 1, "{line}");
+            let t = &found[0];
+            let want = |key: &str| case[key].as_str().map(str::to_string);
+            assert_eq!(t.status.to_string(), want("status").unwrap(), "{line}");
+            assert_eq!(t.status_type, want("type").unwrap(), "{line}");
+            assert_eq!(t.done, case["done"].as_bool().unwrap(), "{line}");
+            assert_eq!(t.due, want("due"), "{line}");
+            assert_eq!(t.priority, want("priority"), "{line}");
+            assert_eq!(t.scheduled, want("scheduled"), "{line}");
+            assert_eq!(t.start, want("start"), "{line}");
+            assert_eq!(t.created, want("created"), "{line}");
+            assert_eq!(t.done_date, want("doneDate"), "{line}");
+            assert_eq!(t.cancelled, want("cancelled"), "{line}");
+            assert_eq!(t.recurrence, want("recurrence"), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_status_table_maps_the_default_characters_and_nothing_else() {
+        assert_eq!(
+            [' ', 'x', 'X', '/', '-', '?', '>', 'y'].map(status_type),
+            [Some("TODO"), Some("DONE"), Some("DONE"), Some("IN_PROGRESS"), Some("CANCELLED"), None, None, None]
+        );
+    }
+
+    #[test]
+    fn marks_are_read_from_the_emoji_and_the_dataview_field() {
+        let m = marks_of("x ⏳ 2026-01-02 🛫 2026-01-03 ➕ 2026-01-04 ✅ 2026-01-05 ❌ 2026-01-06 🔁 every 2 weeks when done");
+        assert_eq!((m.scheduled.as_deref(), m.start.as_deref(), m.created.as_deref()), (Some("2026-01-02"), Some("2026-01-03"), Some("2026-01-04")));
+        assert_eq!((m.done_date.as_deref(), m.cancelled.as_deref(), m.recurrence.as_deref()), (Some("2026-01-05"), Some("2026-01-06"), Some("every 2 weeks when done")));
+        let d = marks_of("x [scheduled:: 2026-02-01] (start:: 2026-02-02) [repeat:: every month on the last]");
+        assert_eq!((d.scheduled.as_deref(), d.start.as_deref(), d.recurrence.as_deref()), (Some("2026-02-01"), Some("2026-02-02"), Some("every month on the last")));
+        assert_eq!(marks_of("x"), Marks::default());
     }
 
     /// The cases `src/features/notes/fixtures/inline_fields.json` shares with `inlineFields.ts`.

@@ -2,7 +2,7 @@
 
 Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md), [obs-1-obsidian-daily-use.md](obs-1-obsidian-daily-use.md), [phase-4a-index-search.md](phase-4a-index-search.md), [phase-7b-tasks-queries.md](phase-7b-tasks-queries.md) and [docos-1h-obsidian-parity.md](docos-1h-obsidian-parity.md) first. On 2026-12-02 the user set the priority to Obsidian parity, with Markdown as the only page format. OBS-1 closed the first-day gaps (previews, aliases, search, tags). OBS-2 closes the gaps of an Obsidian user who runs a vault on plugins: Dataview, Tasks, Periodic Notes, Calendar, core Templates, Properties and Bases.
 
-Status: Stages A and B are built (see "Stage A: what was built" and "Stage B: what was built"). Stages C to I are not started.
+Status: Stages A, B and C are built (see "Stage A: what was built", "Stage B: what was built" and "Stage C: what was built"). Stages D to I are not started.
 
 ## Scope
 
@@ -239,3 +239,54 @@ The first index of an existing vault after the version 10 bump (a re-index with 
 - **Years:** a duration keeps `years` apart from months: 365 days when compared or measured (`dur(1 year).years` is 1), 12 calendar months when added to a date.
 - **`econtains`:** a case-sensitive piece of a text; a whole item of a list.
 - **Smaller:** the rows of a flattened LIST have their own React keys; `containsword` on a list answers each item; `all`, `any` and `none` take scalar arguments (no predicates); `slice(list)` starts at 0.
+
+## Stage C: what was built
+
+The Tasks plugin fields, read and written, with the index change they needed. `tasks` query blocks are Stage D and read the columns added here.
+
+### Index
+
+- **`tasks` columns:** `status` (the character in the box), `status_type`, `scheduled`, `start_date`, `created`, `done_date`, `cancelled`, `recurrence`, next to `due`, `owner` and `priority`. `VERSION` is 11 (a version 10 index is dropped and read again).
+- **Status table (`props::status_type`, `STATUSES` in `tasks.ts`):** space is `TODO`, `x` and `X` are `DONE`, `/` is `IN_PROGRESS`, `-` is `CANCELLED`. A line is a task only when its box holds one of these, as before for space, `x` and `X`; any other character (`- [?]`, `- [>]`) is not a task. `done` is the `DONE` type, so an in-progress or cancelled task has `done` false.
+- **Marks (`props::marks_of`, `marksOf`):** `⏳` scheduled, `🛫` start, `➕` created, `✅` done, `❌` cancelled and `📅` due, each as the emoji (a variation selector and spaces may follow it) or as the Dataview field in brackets, parentheses or bare: `scheduled::`, `start::`, `created::`, `completion::`, `cancelled::`, `due::`. The field name must start a word (`unscheduled::` is not `scheduled::`). The first mark of each kind wins, and a date that is not a real date (`2026-02-30`) gives no date. Marks may come in any order. The recurrence is the words after `🔁` or `repeat::` (letters, digits, commas, spaces and `!`, spaces collapsed); it counts only when it starts with `every`. The index keeps the text; whether it is a rule the app can run is `parseRecurrence`'s to say. The `(due: ..., owner: ..., priority: ...)` tail still wins for the due date and stays read-only.
+- **`index_tasks`:** each row carries `status`, `statusType`, `scheduled`, `start`, `created`, `doneDate`, `cancelled`, `recurrence`. `done: false` now means open: `done = 0` and not `CANCELLED`, so a cancelled task is in neither the open nor the done list.
+- **`index_dql`:** the task rows carry the same fields.
+- **Twins:** `fixtures/task_marks.json` (27 cases: every status, every mark in both forms, orders, bad dates, first wins, recurrence forms) is read by `props.rs` and `tasks.test.ts`. `fixtures/task_lines.json` is unchanged and still shared with Living Memory, which does not read the new statuses or marks.
+
+### Recurrence (`src/features/notes/recurrence.ts`)
+
+- **Rules read:** `every day`, `every N days`, `every week`, `every N weeks`, `every week on Monday` (a list of weekdays, full or three-letter names, joined by commas or `and`), `every Monday`, `every weekday`, `every weekend`, `every month`, `every N months`, `every month on the 15th`, `every month on the last`, `every month on the 2nd Friday` (first to fifth, or `last`), `every year`, `every N years`, each with an optional `when done` suffix, in any case. Anything else is not a rule, and ticking such a task is a plain tick.
+- **Next date:** as rrule (the Tasks plugin's library) counts it, from the reference date and strictly after it. A month with no such day has no occurrence: `every month` from 31 January gives 31 March, and `every year` from 29 February gives the next 29 February (2028, then 2104). `every month on the last` gives the last day of each month, 29 February included. Weeks start on Monday, so `every 2 weeks on Monday` from a Sunday skips the next day's Monday. With `when done` the count starts from the day of the tick, not from the task's own date.
+- **Reference date:** the first of the due, scheduled and start dates written as a mark. A due date that only the `(due: ...)` tail gives is not one; a recurring task with no reference date ticks as a plain task.
+
+### Ticking
+
+- **`tickLines(line, done, today)`, `tickAnyLines`:** a plain task is the one line of `tickLine` (clearing a box still takes the `✅` date away, and ticking a plain task still adds no done date). A recurring task that is not already `DONE` becomes two lines when ticked: its next occurrence, open (`[ ]`), above, and the line itself ticked with `✅ today` at its end (before a `^block-id`). The next occurrence moves its due, scheduled and start dates by the same days from the reference date, so their distances stay; it keeps everything else on the line, drops a done or cancelled date, and keeps created. A line that uses Dataview fields only gets `[completion:: today]` in place of `✅`. A quote prefix (`> `) and a line ending are kept on both lines. The next line appears above because the design said so; the Tasks plugin offers above or below as a setting, and no setting is read here.
+- **One edit, one write path:** `setTaskDone` (`writes.ts`) splices both lines in through `changePage` with the hash precondition, so the Tasks view, the Dataview TASK block and Home's list tick through it; `tickTextLine` does the same on the text of an open page (Reading, via `FileTab`). Live (`CheckboxWidget` in `livePreview.ts`) dispatches one transaction: the new line inserted above and the ticked line changed only where it differs. Clearing a box in Live now also takes the `✅` date away, as the other paths already did.
+- **Started and cancelled tasks:** ticking one gives `x`; clearing a box gives a space.
+
+### Views
+
+- **Tasks view:** `TaskChips` shows `in progress` or `cancelled` for those statuses, the recurrence, and the start, scheduled, created, done and cancelled dates (`starts`, `scheduled`, `created`, `done`, `cancelled` and the date) after the due date. `displayText` leaves the dates, the recurrence (when it is a rule) and the priority out of the task text. A cancelled task is struck through and listed only under "Open and done". An overdue chip needs an open task.
+- **Dataview TASK block:** the same chips (a mark written as an inline field is shown once, as a field). Task rows in `WHERE`, `SORT` and `GROUP BY` have `status` (the character), `checked` (any character but a space), `scheduled`, `start`, `created`, `completion`, `cancelled` as dates, and `repeat` as text, besides `due`, `completed` and the rest.
+
+### Tests
+
+- Rust: `every_shared_tasks_plugin_case_reads_the_same`, `the_status_table_maps_the_default_characters_and_nothing_else`, `marks_are_read_from_the_emoji_and_the_dataview_field`, `tasks_keep_their_status_dates_and_recurrence` (the index stores and returns the fields, the open and done filters, the Dataview answer); the task line test now reads `/` and `-` and refuses `?`.
+- `recurrence.test.ts` (10): every rule form and the refusals; next dates for days, weeks, named weekdays, weekdays, months (month ends, the 31st, `last`), leap years, nth weekdays, week starts.
+- `tasks.test.ts`: the shared `task_marks.json` cases, the status table, marks in both forms, display text, ticking a recurring task (the exact two lines for due only, `when done`, scheduled and start, month ends, leap years, Dataview form, block id, quotes and CRLF, started task, no reference date, a bad rule, clearing, one edit of a page).
+- `writes.test.ts`: a recurring tick is one save on a CRLF page; a started task ticks. `taskList.test.ts`: status, marks and the cancelled rule. `TasksView.test.tsx`: chips, hidden cancelled and done, one save for a recurring tick. `DataviewBlock.test.tsx`: chips, `status`, `scheduled`, `start`, `repeat` and `checked` in `WHERE`, one save for a recurring tick. `livePreview.tasks.test.ts`: Live ticks a plain and a recurring task in one transaction, in a quote too.
+
+### Not done
+
+- The per-notebook list of custom statuses and the Tasks plugin's own status settings: the table is the four defaults. A character outside it is not a task, so `- [>]` and `- [?]` tasks are not indexed.
+- Reading and Live draw a box only for space, `x` and `X` (the Markdown parsers do); a task with `[/]` or `[-]` shows its brackets as text there, and is ticked from the Tasks view or a Dataview block.
+- The setting for the next occurrence below the ticked line, a done date on every tick of a plain task, the created date on a new line, and `🏁` on-completion.
+- Recurrence by `every January`, `every year on ...`, `every N months on the last Friday` beyond the forms above, and rules with an end (`until`, `for N times`).
+- The Dataview `[repeat:: ...]` form is read and kept, but the done date written for it is `[completion:: ...]` only when no emoji mark is on the line.
+- The Tasks view has no filter for the new dates or statuses beyond the existing Open, Done and text filters; Stage D's `tasks` blocks use the columns.
+- Living Memory's `docs_index.tasks` and its copy of `task_lines.json` do not read `/`, `-` or the new marks.
+
+### Needs the running app
+
+The first index of an existing vault after the version 11 bump, ticking a recurring task in Live with the cursor on and off its line, in Reading, in the Tasks view and in a Dataview block of a real vault (the next line above and the single undo step in Live), a vault of real Tasks plugin pages (their emoji order and `🔁` forms), and the chips in light and dark themes and in a narrow pane.
