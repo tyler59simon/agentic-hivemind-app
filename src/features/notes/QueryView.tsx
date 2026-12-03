@@ -49,7 +49,11 @@ const shown = (row: QueryRow, key: string) => {
 
 /** How a Base draws a column: its header, and the text of a cell it fixes itself (a file property or a formula), or null for a
  *  property of the page that the table edits. */
-export interface Shape { label?: (column: string) => string; read?: (row: QueryRow, column: string) => string | null }
+export interface Shape {
+  label?: (column: string) => string; read?: (row: QueryRow, column: string) => string | null;
+  /** The summary text under a column (a Base's `summaries`); a table draws a footer row when it has any. */
+  foot?: Record<string, string>;
+}
 
 function Cell({ row, column, write, read }: { row: QueryRow; column: string; write: (row: QueryRow, key: string, value: CellInput) => Promise<boolean>; read?: Shape["read"] }) {
   const [editing, setEditing] = useState(false);
@@ -71,7 +75,7 @@ function Cell({ row, column, write, read }: { row: QueryRow; column: string; wri
   );
 }
 
-export function Table({ spec, rows, names, write, label, read }: { spec: QuerySpec; rows: QueryRow[]; names: (r: QueryRow) => string; write: (row: QueryRow, key: string, value: CellInput) => Promise<boolean> } & Shape) {
+export function Table({ spec, rows, names, write, label, read, foot }: { spec: QuerySpec; rows: QueryRow[]; names: (r: QueryRow) => string; write: (row: QueryRow, key: string, value: CellInput) => Promise<boolean> } & Shape) {
   const columns = columnsOf(spec);
   return (
     <div className="query-scroll">
@@ -86,8 +90,26 @@ export function Table({ spec, rows, names, write, label, read }: { spec: QuerySp
             </tr>
           ))}
         </tbody>
+        {foot && Object.keys(foot).length > 0 && (
+          <tfoot><tr><th>Summary</th>{columns.map((c) => <td key={c}>{foot[c] ?? ""}</td>)}<td /></tr></tfoot>
+        )}
       </table>
     </div>
+  );
+}
+
+/** One bullet for each page: a link to it, then the columns as a label and a value. */
+export function PageList({ spec, rows, label, read }: { spec: QuerySpec; rows: QueryRow[] } & Shape) {
+  const columns = columnsOf(spec).filter((c) => c !== "title");
+  return (
+    <ul className="query-list">
+      {rows.map((r) => (
+        <li key={keyOfRow(r)}>
+          <button type="button" className="link" onClick={() => openPage({ notebook: r.notebook, path: r.path })}>{r.title || pageTitle(r.path)}</button>
+          {columns.map((c) => { const v = read?.(r, c) ?? shown(r, c); return v && <span key={c} className="small"> <span className="muted">{label ? label(c) : c}</span> {v}</span>; })}
+        </li>
+      ))}
+    </ul>
   );
 }
 

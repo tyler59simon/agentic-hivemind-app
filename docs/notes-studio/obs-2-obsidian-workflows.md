@@ -98,7 +98,7 @@ Each stage is one commit plus a review and its own "what was built" section belo
 - **E. Periodic notes and the calendar.** Weekly and monthly settings, paths, commands and palette entries; the calendar gets week numbers, a month and week click, and marks for pages and open tasks of a day. Built.
 - **F. Templates.** Insert into the current page (command and palette), offsets, prompts and the fixed `tp.` calls, folder templates. Built.
 - **G. Property types.** The vault-wide type map, the All properties list, typed editing in the Properties panel, the type applied when a value is written. Built.
-- **H. Bases formulas and summaries.** The formula evaluator, typed comparisons, summaries, the `list` view.
+- **H. Bases formulas and summaries.** The formula evaluator, typed comparisons, summaries, the `list` view. Built.
 - **I. Embedding a base.** `![[x.base]]` in Live and Reading.
 
 ## Reuse, so nothing is rebuilt
@@ -496,3 +496,59 @@ The palette entry and `Ctrl+Alt+T` in Live and in source mode (picker, focus ret
 ### Needs the running app
 
 The look of the type select, chips and warning note in the dark theme and at a narrow width, the native date and `datetime-local` pickers, a real vault's `.obsidian/types.json` showing in the panel and in queries, Notebook settings with a notebook of many keys, and queries, bases and Dataview blocks refreshing after a type change (the `property-types` and index queries are invalidated).
+
+## Stage H: what was built
+
+Bases formulas, typed filter expressions, summaries and the `list` view. Embedding a base in a page is Stage I.
+
+### The expression language (`src/features/notes/basesExpr.ts`)
+
+- **Grammar:** numbers, strings in single or double quotes, `true`, `false`, `null`, lists `[a, b]`, properties, `+ - * / %`, `== != > < >= <=`, `&& || !`, unary `-`, parentheses, `x.method(args)`, `x.field` and `x[index]`. `&&` and `||` return an operand, as in JavaScript. A source is at most 2,000 characters and nests at most 64 levels. It is a fixed grammar and a fixed function list: nothing is evaluated as JavaScript, and `constructor` or `__proto__` read as missing properties.
+- **Properties:** a bare name and `note.name` or `note["a b"]` are the page's front matter or inline field (typed by Stage G: a `number` property is a number, `checkbox` a boolean, `date` and `datetime` a date, `multitext`, `tags` and `aliases` a list, `text` stays text so `"001"` does not equal `1`; with no type a value is a number or a boolean when it looks like one, otherwise text). `file.name`, `file.basename`, `file.path`, `file.folder`, `file.ext`, `file.mtime`, `file.ctime` and `file.size` come from the index row. `formula.name` and `formula["name"]` read another formula, with a cycle named as an error. `file` alone is a link to the page.
+- **Functions as built:** global `if` (lazy), `now`, `today`, `date`, `duration`, `number`, `list`, `link`, `min`, `max`. Methods on any value: `isTruthy`, `isType`, `toString`, `isEmpty`. Text: `contains`, `containsAll`, `containsAny`, `startsWith`, `endsWith`, `lower`, `upper`, `title`, `trim`, `replace` (plain text, every occurrence), `repeat`, `reverse`, `slice`, `split` and `length`. Numbers: `abs`, `ceil`, `floor`, `round(digits)`, `toFixed`. Dates: `date()`, `time()`, `format(moment tokens)` (the `formatDate` of `daily.ts`), `relative()` and the fields `year`, `month`, `day`, `hour`, `minute`, `second`, `millisecond`. Lists: `contains`, `containsAll`, `containsAny`, `join`, `reverse`, `slice`, `sort`, `unique`, `flat`, `sum`, `mean`, `min`, `max`, `length`, and `filter`, `map` and `reduce` with `value`, `index` and (reduce) `acc` in scope. Durations: the fields `years` to `milliseconds` as the whole duration in that unit (`(now() - file.ctime).days`). File: `file.inFolder`, `file.hasProperty`, `file.asLink`.
+- **Dates and durations:** a date is local time. `date + "1M"`, `date - "2w"`, `date + duration("1 year and 2 months")` move it by the calendar (`dqlDates.addDur`; `M` is a month and `m` a minute, parsed by `parseDuration`, which wraps `parseDur`). `date - date` is a duration (shown as `1 week, 2 days`). A date and a text that reads as a date compare as dates, so an untyped `due < today()` works.
+- **Comparison rule:** numbers by value, text without regard to case (the index's rule), booleans, dates and durations by value, lists by items. Values of different kinds are unequal and not ordered, so `1 == "1"` is false and `1 < "a"` is false. A missing property is null and `null == null`.
+- **Errors:** an error is an `ExprError` with a short message: a cell shows `Error: Division by zero` (at most about 70 characters), never throws into React. A formula that does not parse is shown the same way and named in the "not supported" note. In a filter an error makes that page not match. `Unavailable` (a subclass) is for what a Base does not have: `file.tags`, `file.links`, `file.hasTag()`, `file.hasLink()`, `this`, and a function or method outside the lists above. A filter that needs one decides nothing for any page (it keeps all, as the other unsupported filters do), the view names it and says the results can be wider (`staticProblems`).
+
+### Filters, sorts and columns (`bases.ts`)
+
+- **Two forms of a filter:** a comparison of one property with a literal, `file.hasTag(...)` and `file.inFolder(...)` keep their Stage E forms (`parseSimple`: the index answers them, with the property type). Any other filter string that parses becomes an expression leaf (`Expr` kind `x`, `parseExpr`) that is run over the rows with the formulas and the property types (`evalFilter(node, row, types, formulas)`). A filter that cannot be read at all is still kept in the file and named, with the parser's message.
+- **Formulas as columns:** `compileView` carries the base's `formulas`; a `formula.x` column is drawn from `cellText(row, id, formulas)`. A column that names no formula and a formula that does not parse are named in the note. A formula's display name comes from `properties:`.
+- **Sort and group by a formula:** `sortBase(rows, sort, types, formulas)` sorts by the computed value (`compareVal`), a row with no value or an error last; `groupRows(rows, by, formulas)` groups by its text. Both run over the rows (the index does not sort by a formula). A formula that the base does not define is still "not applied".
+- **File properties:** `file.ctime`, `file.size` and `file.basename` are columns, sorts and expression values. The index row (`index_query`, `structured::QueryRow`) gained `ctimeMs` and `size` (no schema change, both already stored). `file.tags` and `file.hasLink` stay unavailable.
+
+### Summaries (`basesSummary.ts`, `summaryRow` in `bases.ts`)
+
+- **Where:** `summaries:` in a view maps a property to a summary name (`price: Sum`, `formula.ppu: Average`). `Table` draws a footer row (`tfoot`, "Summary" under the page column) when any column has one, over the rows shown, so a filter, a limit or a group changes it (a grouped view has a footer for each group). Cards and the list view show none.
+- **Built in (any case):** `Count` (rows), `Sum`, `Average`, `Min`, `Max`, `Median`, `Range`, `Stddev` (population), `Empty`, `Filled`, `Unique` (distinct non-empty values, text without regard to case), `Earliest`, `Latest`, `Checked`, `Unchecked`. Number summaries read the number values only; with none they are empty text (`Sum` is 0). `Range` of dates is a duration. `Earliest`, `Latest` and `Range` also read text that is a day.
+- **Custom:** a top-level `summaries:` map of a name to a formula that reads the column as `values` (`values.sum() * 2`, `values.filter(value > 1).length`), used by name in a view. An unknown name or a custom formula that fails is named in the note, and a failing one shows a short error in the footer.
+
+### The list view
+
+`type: list` is drawn as a bulleted list: a link to the page, then each property of `order` (not `file.name`) as a muted label and its value. The view's filters, sort, limit and grouping apply as for a table (`PageList` in `QueryView.tsx`).
+
+### Editing and round trip
+
+The controls (Edit view) have a Summaries field (`property: Name, ...`), a list of the base's formulas with Remove, and a Save formula row. `setFormula`, `removeFormula` and `setSummaries` in `bases.ts` use the same text surgery as the other edits: only the bytes of the changed node are written, unknown keys, comments, key order and line endings stay, and an edit that would not read back as meant, or would lose a comment or touch an anchor, is refused with a reason and the text is left alone. A formula must parse and its name must be a plain key.
+
+### Tests
+
+- `basesExpr.test.ts` (25): grammar and precedence, syntax errors with their place, no JavaScript, properties by type, file properties, every function group, `if` laziness, `filter`, `map`, `reduce`, dates and durations (calendar months, units, relative, format), comparison rules, errors per formula, cycles.
+- `basesSummary.test.ts` (7): every summary kind with empty, mixed and date values, case of names, custom summaries and their errors.
+- `bases.formulas.test.ts` (25): formula columns with an error cell, formula filters, sorts and groups, typed filter comparisons (numbers, text `001`, dates, booleans, lists), file properties, unavailable data, summary rows, the list view, and the edits with a round trip of a file holding unknown keys, comments and CRLF.
+- `bases.test.ts` and `FileTab.base.test.tsx` updated for the supported subset; new tab tests draw a formula column with a footer and a sort, the list view, and add a formula from the controls (and refuse a bad one).
+- Rust: `a_saved_query_reads_inline_fields_as_properties_and_front_matter_wins` checks that a row carries `ctimeMs` and `size`.
+
+### Not done
+
+- `file.tags`, `file.links`, `file.hasTag()` inside an expression, `file.hasLink()`, `this`, and the `map` view stay unsupported. A plain `file.hasTag("x")` filter still works through the index.
+- No regular expressions, `html`, `image`, `icon` or `escapeHTML`, objects, or `file(path)`.
+- Formula and summary controls add and replace; there is no control for custom (top-level) summaries, which are edited in Source. The Columns field is still where a new formula is shown as a column.
+- A sort or group by a formula runs over the 1,000 rows the index returns, so a notebook of more pages says the results may be incomplete.
+- A custom summary has no `values` of other columns, and a summary is not computed for Cards.
+- A `.base` formula that Obsidian reads as a different type (for example text compared case-sensitively with `==`) can differ: here text compares without regard to case, as the index does.
+- Embedding (`![[x.base]]`) is Stage I.
+
+### Needs the running app
+
+The look of the footer row, the list view and the formula controls in both themes and at a narrow width; a real vault's `.base` files with formulas written in Obsidian (their date and duration forms); a notebook large enough to hit the 1,000 row note with a formula sort; and a `.base` edited in Hivemind and then opened in Obsidian.

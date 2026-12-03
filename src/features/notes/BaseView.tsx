@@ -7,8 +7,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { classify } from "../../lib/errors";
 import { notebooksQuery } from "../../lib/notebooks";
 import { INDEX_KEY } from "../../lib/noteindex";
-import { PSEUDO_KEYS, addFilterRow, addView, cellText, columnKey, compileView, filterRows, groupRows, idOf, parseBase, removeFilterRow, renameView, runBase, setOrder, setSort, type Base, type Cmp, type SortBy } from "./bases";
-import { Cards, Table, useWriteProp, type Shape } from "./QueryView";
+import { PSEUDO_KEYS, addFilterRow, addView, cellText, columnKey, compileView, filterRows, groupRows, idOf, parseBase, removeFilterRow, removeFormula, renameView, runBase, setFormula, setOrder, setSort, setSummaries, summaryRow, type Base, type Cmp, type SortBy } from "./bases";
+import { makeFormulas } from "./basesExpr";
+import { Cards, PageList, Table, useWriteProp, type Shape } from "./QueryView";
 import type { QueryRow } from "./queries";
 
 const OPS: Cmp[] = ["==", "!=", ">", "<", ">=", "<="];
@@ -51,6 +52,30 @@ function Field({ docKey, label, value, onCommit, wide }: { docKey: string; label
   );
 }
 
+const summariesText = (m: Record<string, string>) => Object.entries(m).map(([k, v]) => `${k}: ${v}`).join(", ");
+function parseSummaries(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of raw.split(",")) {
+    const at = part.lastIndexOf(":");
+    if (at < 0) continue;
+    const [prop, name] = [part.slice(0, at).trim(), part.slice(at + 1).trim()];
+    if (prop && name) out[idOf(prop)] = name;
+  }
+  return out;
+}
+
+function AddFormula({ onAdd }: { onAdd: (name: string, expression: string) => boolean }) {
+  const [name, setName] = useState("");
+  const [expression, setExpression] = useState("");
+  return (
+    <div className="row">
+      <input aria-label="Formula name" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
+      <input aria-label="Formula expression" placeholder="expression, for example price * 2" value={expression} onChange={(e) => setExpression(e.target.value)} style={{ minWidth: "14rem" }} />
+      <button type="button" disabled={!name.trim() || !expression.trim()} onClick={() => { if (onAdd(name, expression)) { setName(""); setExpression(""); } }}>Save formula</button>
+    </div>
+  );
+}
+
 function AddFilter({ onAdd }: { onAdd: (row: { prop: string; op: Cmp; value: string }) => boolean }) {
   const [prop, setProp] = useState("");
   const [op, setOp] = useState<Cmp>("==");
@@ -80,10 +105,12 @@ function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource }
     return (r: QueryRow) => map.get(r.notebook) ?? r.notebook;
   }, [folders.data]);
   const result = useQuery({
-    queryKey: [INDEX_KEY, "base", JSON.stringify(compiled && [compiled.spec, compiled.clientFilter, compiled.sort, compiled.limit])],
+    queryKey: [INDEX_KEY, "base", JSON.stringify(compiled && [compiled.spec, compiled.clientFilter, compiled.sort, compiled.limit, compiled.formulas])],
     queryFn: () => runBase(compiled!),
     enabled: !!compiled?.display,
   });
+  // The formulas are read with the property types the view ran with.
+  const fx = useMemo(() => makeFormulas(compiled?.formulas ?? {}, result.data?.types), [compiled?.formulas, result.data?.types]);
   /** Make an edit of the text; a refusal leaves the text as it was, says why, and offers Source. */
   const edit = (change: (text: string) => string): boolean => {
     try {
@@ -110,12 +137,15 @@ function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource }
   const shape: Shape = {
     label: (c) => byKey.get(c)?.label ?? c,
     // A file property, a formula, or a frontmatter key the saved-query index reads as the page's own is drawn from the row.
-    read: (row, c) => { const col = byKey.get(c); return col && (col.ref.k !== "note" || PSEUDO_KEYS.includes(col.ref.key)) ? cellText(row, col.id) : null; },
+    read: (row, c) => { const col = byKey.get(c); return col && (col.ref.k !== "note" || PSEUDO_KEYS.includes(col.ref.key)) ? cellText(row, col.id, fx) : null; },
   };
   const rows = result.data?.rows ?? [];
+  const listSpec = { ...compiled.spec, columns: compiled.spec.columns.filter((c) => c !== "file.name") };
   const show = (list: QueryRow[]): ReactNode => compiled.display === "cards"
     ? <Cards spec={compiled.spec} rows={list} {...shape} />
-    : <Table spec={compiled.spec} rows={list} names={names} write={write} {...shape} />;
+    : compiled.display === "list"
+      ? <PageList spec={listSpec} rows={list} {...shape} />
+      : <Table spec={compiled.spec} rows={list} names={names} write={write} {...shape} foot={summaryRow(compiled, list, fx)} />;
   return (
     <div className="base-view">
       <div className="base-bar">
@@ -132,6 +162,14 @@ function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource }
           <Field docKey={docKey} label="Name" value={view.name} onCommit={(v) => !v.trim() || edit((t) => renameView(t, index, v.trim()))} />
           <Field docKey={docKey} label="Columns" wide value={view.order.join(", ")} onCommit={(v) => edit((t) => setOrder(t, index, v.split(",").map(idOf).filter((s) => s !== 'note[""]')))} />
           <Field docKey={docKey} label="Sort" wide value={sortText(view.sort)} onCommit={(v) => edit((t) => setSort(t, index, parseSort(v)))} />
+          <Field docKey={docKey} label="Summaries" wide value={summariesText(view.summaries)} onCommit={(v) => edit((t) => setSummaries(t, index, parseSummaries(v)))} />
+          <div>
+            {Object.entries(base.formulas).map(([name, expression]) => (
+              <div key={name} className="row"><code>formula.{name} = {expression}</code>
+                <button type="button" aria-label={`Remove formula ${name}`} onClick={() => edit((t) => removeFormula(t, name))}>Remove</button></div>
+            ))}
+            <AddFormula onAdd={(name, expression) => edit((t) => setFormula(t, name, expression))} />
+          </div>
           <div>
             {filterRows(view).map((f) => (
               <div key={f.index} className="row"><code>{f.source}</code>
@@ -156,7 +194,7 @@ function BaseBody({ docKey, text, base, notebook, readOnly, onChange, onSource }
           {result.data?.incomplete && <p className="muted small pad" role="note">Only the first 1,000 pages of the notebook were checked against the filters and sort, so the results may be incomplete.</p>}
           {result.data && !rows.length && <p className="muted pad">No page matches this view.</p>}
           {!!rows.length && (compiled.groupBy
-            ? groupRows(rows, compiled.groupBy).map((g) => (
+            ? groupRows(rows, compiled.groupBy, fx).map((g) => (
               <section key={g.key} className="base-group" aria-label={g.name || "No value"}>
                 <h3>{g.name || `No ${compiled.groupBy!.property}`} <span className="muted small">{g.rows.length}</span></h3>
                 {show(g.rows)}

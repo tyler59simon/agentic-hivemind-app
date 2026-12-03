@@ -214,6 +214,9 @@ pub struct QueryRow {
     /// The hash of the page when it was indexed: a write checks it against the file.
     pub sha256: String,
     pub mtime_ms: i64,
+    /// The file's creation time and size in bytes (a Base reads `file.ctime` and `file.size` from them).
+    pub ctime_ms: i64,
+    pub size: i64,
     /// The page's own properties: the value of a key with one value, the list of a key with several. Inline fields of the page
     /// (`key:: value` on a line that is not a list item) are among them under their Dataview name, unless the front matter has
     /// the key (OBS-2 stage B).
@@ -438,10 +441,10 @@ fn type_of<'a>(q: &'a Query, prop: &str) -> Option<&'a str> {
 pub fn run(conn: &Connection, q: &Query) -> rusqlite::Result<Vec<QueryRow>> {
     let (filter, args) = source_filter(&q.from, false);
     let pages: Vec<(i64, QueryRow)> = {
-        let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms{filter} ORDER BY p.notebook, p.path"))?;
+        let mut stmt = conn.prepare(&format!("SELECT p.id, p.notebook, p.path, p.title, p.sha256, p.mtime_ms, p.ctime_ms, p.size{filter} ORDER BY p.notebook, p.path"))?;
         let rows = stmt
             .query_map(params_from_iter(args.iter()), |r| {
-                Ok((r.get::<_, i64>(0)?, QueryRow { notebook: r.get(1)?, path: r.get(2)?, title: r.get(3)?, sha256: r.get(4)?, mtime_ms: r.get(5)?, props: Default::default(), inline: Vec::new() }))
+                Ok((r.get::<_, i64>(0)?, QueryRow { notebook: r.get(1)?, path: r.get(2)?, title: r.get(3)?, sha256: r.get(4)?, mtime_ms: r.get(5)?, ctime_ms: r.get(6)?, size: r.get(7)?, props: Default::default(), inline: Vec::new() }))
             })
             ?;
         rows.collect::<Result<_, _>>()?

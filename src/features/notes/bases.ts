@@ -5,6 +5,8 @@
 // than Obsidian's, and the view says that it can be wider.
 import { Document, isAlias, isMap, isScalar, isSeq, parseDocument, type Pair, type YAMLMap, type YAMLSeq } from "yaml";
 import { folderOf } from "../../lib/notebooks";
+import { ExprError, compareVal, evalTruth, formulaValue, makeFormulas, parseBasesExpr, propertyValue, shortError, show, staticProblems, type Ast, type Formulas, type Val } from "./basesExpr";
+import { builtinName, parseCustom, summaryText } from "./basesSummary";
 import { typeOf, typedNumber, typesFor, type PropType, type TypeMap } from "./propertyTypes";
 import { MAX_LIMIT, MAX_SORT, MAX_WHERE, compareValues, newSpec, runQuery, type Cond, type Op, type QueryResult, type QueryRow, type QuerySpec } from "./queries";
 
@@ -17,17 +19,23 @@ export type Cmp = "==" | "!=" | ">" | "<" | ">=" | "<=";
 export type Expr =
   | { k: "tag"; tags: string[] }
   | { k: "folder"; folder: string }
-  | { k: "cmp"; prop: string; op: Cmp; lit: Lit };
+  | { k: "cmp"; prop: string; op: Cmp; lit: Lit }
+  /** Any other expression, run by `basesExpr`: `problems` names what it needs that a Base does not have. */
+  | { k: "x"; ast: Ast; problems: string[] };
 export type FilterNode =
   | { kind: "leaf"; source: string; expr: Expr | null; reason?: string }
   | { kind: "and" | "or" | "not"; items: FilterNode[] };
 export interface SortBy { property: string; dir: "asc" | "desc" }
 export interface BaseView {
   type: string; name: string; limit: number | null; filters: FilterNode | null; order: string[]; sort: SortBy[]; groupBy: SortBy | null;
+  /** Property id to the name of a summary (built in, or one of the base's `summaries`). */
+  summaries: Record<string, string>;
 }
 export interface Base {
   filters: FilterNode | null;
   formulas: Record<string, string>;
+  /** Custom summaries: a name and the formula that reads a column's values as `values`. */
+  summaries: Record<string, string>;
   /** Property id to display name. */
   names: Record<string, string>;
   views: BaseView[];
@@ -36,9 +44,11 @@ export type BaseRead = { ok: true; base: Base } | { ok: false; error: string };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-const FILE_PROPS = ["name", "path", "folder", "ext", "mtime", "ctime", "size", "tags"];
-/** The file properties the index can answer; ctime, size and tags it cannot (inline tags are not in a row). */
-const FILE_KNOWN = ["name", "path", "folder", "ext", "mtime"];
+const FILE_PROPS = ["name", "basename", "path", "folder", "ext", "mtime", "ctime", "size", "tags"];
+/** The file properties a simple comparison sends to the index or compares as text; the rest go through the expression language. */
+const FILE_FAST = ["name", "path", "folder", "ext", "mtime"];
+/** The file properties a row holds (for columns, sorts and groups); tags are not in a row (inline tags are not indexed). */
+const FILE_KNOWN = ["name", "basename", "path", "folder", "ext", "mtime", "ctime", "size"];
 
 export type PropRef = { k: "note"; key: string } | { k: "file"; name: string } | { k: "formula"; name: string };
 /** The keys the saved-query index treats as the page's own (title, path, notebook). In a base they are plain frontmatter keys
@@ -94,8 +104,21 @@ function parseStrings(inner: string): string[] | null {
 const CMP = /^((?:note|file|formula)\[(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\]|[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)?)\s*(==|!=|>=|<=|>|<)\s*([\s\S]+)$/;
 const WHY = "outside the supported subset";
 
-/** The expression a filter string says, or why it is not one the subset computes. */
+/** The expression a filter string says, or why it is not one the subset computes. A comparison of a property with a literal, and
+ *  `file.hasTag` and `file.inFolder`, keep their fast forms (the index answers them); any other expression of the language is
+ *  an `x` expression, run over the rows. */
 export function parseExpr(source: string): { expr: Expr } | { reason: string } {
+  const simple = parseSimple(source);
+  if ("expr" in simple) return simple;
+  try {
+    const ast = parseBasesExpr(source);
+    return { expr: { k: "x", ast, problems: staticProblems(ast) } };
+  } catch (e) {
+    return { reason: e instanceof ExprError ? e.message : WHY };
+  }
+}
+
+function parseSimple(source: string): { expr: Expr } | { reason: string } {
   const s = source.trim();
   const tag = /^file\.hasTag\(([\s\S]*)\)$/.exec(s);
   if (tag) {
@@ -107,7 +130,6 @@ export function parseExpr(source: string): { expr: Expr } | { reason: string } {
     const args = parseStrings(folder[1]);
     return args?.length === 1 ? { expr: { k: "folder", folder: args[0].replace(/^\/+|\/+$/g, "") } } : { reason: WHY };
   }
-  if (/^file\.hasLink\(/.test(s)) return { reason: "links are not read from the index" };
   const m = CMP.exec(s);
   if (!m) return { reason: WHY };
   const [, prop, op, rest] = m;
@@ -118,7 +140,7 @@ export function parseExpr(source: string): { expr: Expr } | { reason: string } {
   if (ref.k === "formula") return { reason: "formulas are not computed" };
   if (ref.k === "file") {
     if (!FILE_PROPS.includes(ref.name)) return { reason: `${prop} is not a file property` };
-    if (!FILE_KNOWN.includes(ref.name)) return { reason: `${prop} is not in the index` };
+    if (!FILE_FAST.includes(ref.name)) return { reason: `${prop} is not in the index` };
     if (ref.name === "mtime" && lit.t !== "date") return { reason: "file.mtime is compared with date(\"YYYY-MM-DD\")" };
   }
   return { expr: { k: "cmp", prop, op: op as Cmp, lit } };
@@ -152,6 +174,13 @@ export function parseFilter(raw: unknown, depth = 0): FilterNode {
 const text = (v: unknown) => (typeof v === "string" ? v : undefined);
 const dir = (v: unknown): "asc" | "desc" => (typeof v === "string" && v.toLowerCase() === "desc" ? "desc" : "asc");
 
+/** The `name: text` pairs of a map whose values are text; anything else is left out. */
+function textMap(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (isObject(raw)) for (const [k, v] of Object.entries(raw)) if (typeof v === "string") out[k] = v;
+  return out;
+}
+
 function parseView(raw: unknown, n: number): BaseView {
   const v = isObject(raw) ? raw : {};
   const sortRaw = Array.isArray(v.sort) ? v.sort : [];
@@ -164,6 +193,7 @@ function parseView(raw: unknown, n: number): BaseView {
     order: Array.isArray(v.order) ? v.order.filter((o): o is string => typeof o === "string") : [],
     sort: sortRaw.filter(isObject).filter((s) => typeof s.property === "string").map((s) => ({ property: s.property as string, dir: dir(s.direction) })),
     groupBy: typeof group === "string" ? { property: group, dir: "asc" } : isObject(group) && typeof group.property === "string" ? { property: group.property, dir: dir(group.direction) } : null,
+    summaries: textMap(v.summaries),
   };
 }
 
@@ -179,7 +209,7 @@ export function parseBase(source: string): BaseRead {
 }
 
 function readBase(raw: unknown): BaseRead {
-  if (raw === null || raw === undefined) return { ok: true, base: { filters: null, formulas: {}, names: {}, views: [] } };
+  if (raw === null || raw === undefined) return { ok: true, base: { filters: null, formulas: {}, summaries: {}, names: {}, views: [] } };
   if (!isObject(raw)) return { ok: false, error: "A base is a map with filters, formulas, properties and views" };
   if (raw.views !== undefined && !Array.isArray(raw.views)) return { ok: false, error: "\"views\" is a list" };
   const formulas: Record<string, string> = {};
@@ -190,7 +220,7 @@ function readBase(raw: unknown): BaseRead {
     ok: true,
     base: {
       filters: raw.filters === undefined || raw.filters === null ? null : parseFilter(raw.filters),
-      formulas, names,
+      formulas, names, summaries: textMap(raw.summaries),
       views: ((raw.views as unknown[] | undefined) ?? []).map(parseView),
     },
   };
@@ -222,6 +252,9 @@ export function fileValue(row: QueryRow, name: string): string | undefined {
     case "folder": return folderOf(row.path);
     case "ext": return base.includes(".") ? base.slice(base.lastIndexOf(".") + 1).toLowerCase() : "";
     case "mtime": return row.mtimeMs === undefined ? undefined : String(row.mtimeMs);
+    case "ctime": return row.ctimeMs === undefined || row.ctimeMs <= 0 ? undefined : String(row.ctimeMs);
+    case "size": return row.size === undefined ? undefined : String(row.size);
+    case "basename": return base.includes(".") ? base.slice(0, base.lastIndexOf(".")) : base;
     default: return undefined;
   }
 }
@@ -247,7 +280,11 @@ type Tri = boolean | null;
 /** The index matches a folder with SQLite LIKE, which ignores the case of ASCII letters only. */
 const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
-function evalExpr(e: Expr, row: QueryRow, types?: TypeMap): Tri {
+const NO_FORMULAS: Formulas = { defs: {} };
+const withTypes = (fx: Formulas | undefined, types: TypeMap | undefined): Formulas => (fx ? (fx.types === types ? fx : { ...fx, types }) : types ? { defs: {}, types } : NO_FORMULAS);
+
+function evalExpr(e: Expr, row: QueryRow, types?: TypeMap, fx?: Formulas): Tri {
+  if (e.k === "x") return e.problems.length ? null : evalTruth(e.ast, row, withTypes(fx, types));
   if (e.k === "folder") return !e.folder || asciiLower(row.path).startsWith(`${asciiLower(e.folder)}/`);
   // A tag test reaches this point only when it could not go to the index; it is not guessed.
   if (e.k === "tag") return null;
@@ -262,9 +299,9 @@ function evalExpr(e: Expr, row: QueryRow, types?: TypeMap): Tri {
 }
 
 /** True, false, or null when an unsupported expression decides it. */
-export function evalFilter(n: FilterNode, row: QueryRow, types?: TypeMap): Tri {
-  if (n.kind === "leaf") return n.expr ? evalExpr(n.expr, row, types) : null;
-  const rs = n.items.map((i) => evalFilter(i, row, types));
+export function evalFilter(n: FilterNode, row: QueryRow, types?: TypeMap, fx?: Formulas): Tri {
+  if (n.kind === "leaf") return n.expr ? evalExpr(n.expr, row, types, fx) : null;
+  const rs = n.items.map((i) => evalFilter(i, row, types, fx));
   if (!rs.length) return true;
   if (n.kind === "and") return rs.includes(false) ? false : rs.includes(null) ? null : true;
   const any = rs.includes(true) ? true : rs.includes(null) ? null : false;
@@ -273,11 +310,14 @@ export function evalFilter(n: FilterNode, row: QueryRow, types?: TypeMap): Tri {
 }
 
 /** A page stays in unless the filter is certainly false: an unsupported expression widens, never narrows. */
-export const keeps = (n: FilterNode | null, row: QueryRow, types?: TypeMap) => n === null || evalFilter(n, row, types) !== false;
+export const keeps = (n: FilterNode | null, row: QueryRow, types?: TypeMap, fx?: Formulas) => n === null || evalFilter(n, row, types, fx) !== false;
 
 function unsupportedLeaves(n: FilterNode | null, out: string[] = []): string[] {
   if (!n) return out;
-  if (n.kind === "leaf") { if (!n.expr) out.push(`${n.source} (${n.reason ?? WHY})`); } else n.items.forEach((i) => unsupportedLeaves(i, out));
+  if (n.kind === "leaf") {
+    if (!n.expr) out.push(`${n.source} (${n.reason ?? WHY})`);
+    else if (n.expr.k === "x" && n.expr.problems.length) out.push(`${n.source} (${n.expr.problems.join(", ")})`);
+  } else n.items.forEach((i) => unsupportedLeaves(i, out));
   return out;
 }
 
@@ -306,12 +346,17 @@ export interface Compiled {
   wider: boolean;
   type: string;
   name: string;
-  /** `table` or `cards`; false for a view type the app does not draw. */
-  display: "table" | "cards" | false;
+  /** `table`, `cards` or `list`; false for a view type the app does not draw. */
+  display: "table" | "cards" | "list" | false;
   columns: BaseColumn[];
   sort: SortBy[];
   groupBy: SortBy | null;
   limit: number;
+  /** The base's formulas as written, read by `makeFormulas` once the property types are known. */
+  formulas: Record<string, string>;
+  /** The view's summaries (property id to summary name) and the base's custom summary formulas. */
+  summaries: Record<string, string>;
+  customSummaries: Record<string, string>;
 }
 
 const conjuncts = (n: FilterNode | null): FilterNode[] => (!n ? [] : n.kind === "and" ? n.items.flatMap(conjuncts) : [n]);
@@ -323,7 +368,7 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
   spec.from.notebooks = [notebook];
   const unsupported: string[] = [];
   let wider = false;
-  const display = view.type === "table" ? "table" : view.type === "cards" ? "cards" : false;
+  const display = view.type === "table" ? "table" : view.type === "cards" ? "cards" : view.type === "list" ? "list" : false;
   if (!display) unsupported.push(`View "${view.name}" is of type ${view.type}, which is not supported`);
 
   // Filters: the top-level tests the index can answer go to it; the rest is evaluated over the rows it returns. A property
@@ -348,7 +393,7 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
   const clientFilter: FilterNode | null = needed.length ? { kind: "and", items: needed } : null;
 
   // Sort and grouping: a key that is a formula or a file property the index lacks is not applied.
-  const sortable = (p: string) => { const r = propRef(p); return r.k === "note" || (r.k === "file" && FILE_KNOWN.includes(r.name)); };
+  const sortable = (p: string) => { const r = propRef(p); return r.k === "note" || (r.k === "file" && FILE_KNOWN.includes(r.name)) || (r.k === "formula" && Object.prototype.hasOwnProperty.call(base.formulas, r.name)); };
   const sort = view.sort.filter((s) => { if (sortable(s.property)) return true; unsupported.push(`Sort by ${s.property} is not applied`); return false; });
   let groupBy = view.groupBy;
   if (groupBy && !sortable(groupBy.property)) { unsupported.push(`Grouping by ${groupBy.property} is not applied`); groupBy = null; }
@@ -362,8 +407,15 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
     return { id, ref, label: base.names[id] ?? base.names[norm] ?? norm };
   });
   for (const c of columns) {
-    if (c.ref.k === "formula") unsupported.push(`Column ${c.id} is a formula${base.formulas[c.ref.name] ? ` (${base.formulas[c.ref.name]})` : ""}, which is not computed`);
+    if (c.ref.k === "formula" && !Object.prototype.hasOwnProperty.call(base.formulas, c.ref.name)) unsupported.push(`Column ${c.id} names a formula that the base does not define`);
     else if (c.ref.k === "file" && !FILE_KNOWN.includes(c.ref.name)) unsupported.push(`Column ${c.id} is empty: the index does not have it`);
+  }
+  // A formula that cannot be read is shown as an error in its cells; it is also named here with its reason.
+  for (const [name, def] of Object.entries(makeFormulas(base.formulas).defs)) if ("error" in def) unsupported.push(`Formula ${name} has an error (${def.error})`);
+  const customs = parseCustom(base.summaries);
+  for (const [prop, name] of Object.entries(view.summaries)) {
+    if (!builtinName(name) && !Object.prototype.hasOwnProperty.call(customs, name)) unsupported.push(`Summary ${name} of ${prop} is not known`);
+    else if (typeof customs[name] === "string") unsupported.push(`Summary ${name} has an error (${customs[name]})`);
   }
 
   const index = sort.every((s) => { const r = propRef(s.property); return r.k === "note" && !PSEUDO_KEYS.includes(r.key); }) && sort.length <= MAX_SORT;
@@ -373,18 +425,19 @@ export function compileView(base: Base, viewIndex: number, notebook: string): Co
   if (limit > MAX_LIMIT) { unsupported.push(`The limit of ${limit} rows is capped at ${MAX_LIMIT}`); limit = MAX_LIMIT; }
   spec.limit = limit;
   spec.columns = columns.map(columnKey);
-  return { spec, clientFilter, unsupported, wider, type: view.type, name: view.name, display, columns, sort, groupBy, limit };
+  return { spec, clientFilter, unsupported, wider, type: view.type, name: view.name, display, columns, sort, groupBy, limit, formulas: base.formulas, summaries: view.summaries, customSummaries: base.summaries };
 }
 
 /** Whether a test can be false for some page (it can be true for some page): a test that is unknown can be neither. */
+const decides = (n: FilterNode & { kind: "leaf" }) => n.expr !== null && !(n.expr.k === "x" && n.expr.problems.length > 0);
 function canBeFalse(n: FilterNode): boolean {
-  if (n.kind === "leaf") return n.expr !== null;
+  if (n.kind === "leaf") return decides(n);
   if (n.kind === "and") return n.items.some(canBeFalse);
   if (n.kind === "or") return n.items.length > 0 && n.items.every(canBeFalse);
   return n.items.some(canBeTrue);
 }
 function canBeTrue(n: FilterNode): boolean {
-  if (n.kind === "leaf") return n.expr !== null;
+  if (n.kind === "leaf") return decides(n);
   if (n.kind === "and") return n.items.every(canBeTrue);
   if (n.kind === "or") return n.items.some(canBeTrue);
   return n.items.every(canBeFalse);
@@ -406,12 +459,24 @@ export function sortValue(row: QueryRow, id: string): string | undefined {
   return r.k === "file" ? fileValue(row, r.name) : undefined;
 }
 
-/** What a cell shows for a property of a row; the modified time is a date and time. */
-export function cellText(row: QueryRow, id: string): string {
+/** The value of formula `name` of a row, or null when it has none or fails; `fx` holds the formulas. */
+function formulaOrNull(row: QueryRow, name: string, fx?: Formulas): Val {
+  if (!fx) return null;
+  try { return formulaValue(row, name, fx); } catch (e) { if (e instanceof ExprError) return null; throw e; }
+}
+
+/** What a cell shows for a property of a row; the modified and created times are a date and time. A formula that fails shows a
+ *  short error. */
+export function cellText(row: QueryRow, id: string, fx?: Formulas): string {
   const r = propRef(id);
-  if (r.k === "file" && r.name === "mtime") {
-    if (row.mtimeMs === undefined) return "";
-    const d = new Date(row.mtimeMs);
+  if (r.k === "formula") {
+    if (!fx) return "";
+    try { return show(formulaValue(row, r.name, fx)); } catch (e) { if (e instanceof ExprError) return shortError(e); throw e; }
+  }
+  if (r.k === "file" && (r.name === "mtime" || r.name === "ctime")) {
+    const ms = r.name === "mtime" ? row.mtimeMs : row.ctimeMs;
+    if (ms === undefined || ms <= 0) return "";
+    const d = new Date(ms);
     const p = (n: number) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   }
@@ -423,9 +488,17 @@ export function cellText(row: QueryRow, id: string): string {
 const sortType = (id: string, types?: TypeMap) => { const r = propRef(id); return r.k === "note" ? typeOf(types, r.key) : undefined; };
 
 /** `rows` sorted by the keys, last key first and each pass stable, a row without the value last. A property's type decides how its values compare. */
-export function sortBase(rows: QueryRow[], sort: SortBy[], types?: TypeMap): QueryRow[] {
+export function sortBase(rows: QueryRow[], sort: SortBy[], types?: TypeMap, fx?: Formulas): QueryRow[] {
   let out = rows;
   for (const s of [...sort].reverse()) {
+    const ref = propRef(s.property);
+    if (ref.k === "formula") {
+      // A formula sorts by what it computes (a number as a number, a date as a date); a row with no value or an error is last.
+      const vals = out.map((r) => ({ r, v: formulaOrNull(r, ref.name, fx) }));
+      const have = vals.filter((x) => x.v !== null).sort((a, b) => (s.dir === "desc" ? -1 : 1) * compareVal(a.v, b.v));
+      out = [...have, ...vals.filter((x) => x.v === null)].map((x) => x.r);
+      continue;
+    }
     const have = out.filter((r) => sortValue(r, s.property) !== undefined);
     const none = out.filter((r) => sortValue(r, s.property) === undefined);
     have.sort((a, b) => (s.dir === "desc" ? -1 : 1) * compareValues(sortValue(a, s.property)!, sortValue(b, s.property)!, sortType(s.property, types)));
@@ -444,34 +517,62 @@ export interface BaseResult extends QueryResult {
 export async function runBase(c: Compiled): Promise<BaseResult> {
   const clientWork = c.clientFilter !== null || (c.sort.length > 0 && c.spec.sort.length === 0);
   const types = await typesFor(c.spec.from.notebooks);
-  if (!clientWork) return { ...(await runQuery(c.spec, types)), incomplete: false };
+  if (!clientWork) return { ...(await runQuery(c.spec, types)), types, incomplete: false };
+  const fx = makeFormulas(c.formulas, types);
   const got = await runQuery({ ...c.spec, sort: [], limit: MAX_LIMIT }, types);
-  const rows = sortBase(got.rows.filter((r) => keeps(c.clientFilter, r, types)), c.sort, types).slice(0, c.limit);
-  return { rows, problems: got.problems, incomplete: got.rows.length >= MAX_LIMIT };
+  const rows = sortBase(got.rows.filter((r) => keeps(c.clientFilter, r, types, fx)), c.sort, types, fx).slice(0, c.limit);
+  return { rows, problems: got.problems, types, incomplete: got.rows.length >= MAX_LIMIT };
 }
 
 /** The values a property of a row holds, as the group key: a list by its items (so it differs from one text with commas), a
  *  modified time by its exact value; none when the row has no value. */
-function groupKey(row: QueryRow, id: string): string[] | undefined {
+function groupKey(row: QueryRow, id: string, fx?: Formulas): string[] | undefined {
   const r = propRef(id);
+  if (r.k === "formula") { const f = formulaOrNull(row, r.name, fx); return f === null ? undefined : Array.isArray(f) ? (f.length ? f.map(show) : undefined) : [show(f)]; }
   const v = r.k === "note" ? row.props[r.key] : r.k === "file" ? fileValue(row, r.name) : undefined;
   const list = Array.isArray(v) ? v : v === undefined ? [] : [v];
   return list.length ? list : undefined;
 }
 
 /** `rows` in groups by a property, the groups ordered by its value, those without a value last; rows keep their order. */
-export function groupRows(rows: QueryRow[], by: SortBy): { name: string; key: string; rows: QueryRow[] }[] {
+export function groupRows(rows: QueryRow[], by: SortBy, fx?: Formulas): { name: string; key: string; rows: QueryRow[] }[] {
   const groups = new Map<string, { name: string; first: string | undefined; rows: QueryRow[] }>();
   for (const r of rows) {
-    const values = groupKey(r, by.property);
+    const values = groupKey(r, by.property, fx);
     const key = values ? JSON.stringify(values) : "";
-    const g = groups.get(key) ?? { name: values ? cellText(r, by.property) : "", first: values?.[0], rows: [] };
+    const g = groups.get(key) ?? { name: values ? cellText(r, by.property, fx) : "", first: values?.[0], rows: [] };
     g.rows.push(r);
     groups.set(key, g);
   }
   const keys = [...groups.keys()].filter((k) => k !== "").sort((a, b) => (by.dir === "desc" ? -1 : 1) * (compareValues(groups.get(a)!.first!, groups.get(b)!.first!) || (a < b ? -1 : a > b ? 1 : 0)));
   if (groups.has("")) keys.push("");
   return keys.map((key) => ({ name: groups.get(key)!.name, key, rows: groups.get(key)!.rows }));
+}
+
+// ---- summaries -------------------------------------------------------------------------------------------------------
+
+const refName = (r: PropRef) => `${r.k}:${r.k === "note" ? r.key : r.name}`;
+
+/** The typed value of a column for a row (null when it has none or a formula fails). */
+function columnValue(row: QueryRow, col: BaseColumn, fx: Formulas): Val {
+  const r = col.ref;
+  return r.k === "formula" ? formulaOrNull(row, r.name, fx) : propertyValue(row, r.k, r.k === "note" ? r.key : r.name, fx);
+}
+
+/** The footer of a table: for each column the view gives a summary, its text over `rows`, by the column's key (`columnKey`). A
+ *  summary of a property that is not a column is not drawn. */
+export function summaryRow(c: Compiled, rows: QueryRow[], fx: Formulas): Record<string, string> {
+  const out: Record<string, string> = {};
+  const wanted = new Map(Object.entries(c.summaries).map(([id, name]) => [refName(propRef(id)), name]));
+  if (!wanted.size) return out;
+  const customs = parseCustom(c.customSummaries);
+  for (const col of c.columns) {
+    const name = wanted.get(refName(col.ref));
+    if (name === undefined) continue;
+    const text = summaryText(name, rows.map((r) => columnValue(r, col, fx)), customs, fx);
+    if (text !== null) out[columnKey(col)] = text;
+  }
+  return out;
 }
 
 // ---- edits -----------------------------------------------------------------------------------------------------------
@@ -639,7 +740,7 @@ function viewAt(source: string, i: number): YAMLMap {
 
 /** `next` when it reads back as the edit meant: it parses and converts, `check` finds what was changed, and the rest of the base
  *  (every other view, the filters, formulas and names) is as it was. `check` returns a reason when the edit did not take. */
-function verified(before: string, next: string, edited: number | null, check: (b: Base) => string | null): string {
+function verified(before: string, next: string, edited: number | null, check: (b: Base) => string | null, ignore: "formulas" | null = null): string {
   const after = parseBase(next);
   if (!after.ok) throw new Error(`The edit would make the file invalid (${after.error}), so nothing was changed`);
   const why = check(after.base);
@@ -647,7 +748,7 @@ function verified(before: string, next: string, edited: number | null, check: (b
   const was = parseBase(before);
   if (was.ok) {
     const n = was.base.views.length;
-    const rest = (x: Base) => JSON.stringify([x.filters, x.formulas, x.names, edited === null ? x.views.slice(0, n) : x.views.filter((_, j) => j !== edited)]);
+    const rest = (x: Base) => JSON.stringify([x.filters, ignore === "formulas" ? null : x.formulas, x.summaries, x.names, edited === null ? x.views.slice(0, n) : x.views.filter((_, j) => j !== edited)]);
     if (rest(after.base) !== rest(was.base)) throw new Error("The edit would change more than it was meant to, so nothing was changed");
   }
   return next;
@@ -697,6 +798,46 @@ export function setSort(source: string, i: number, sort: SortBy[]): string {
   const next = !sort.length ? removeKey(source, view, "sort")
     : putKey(source, view, "sort", { lines: sort.flatMap((k) => [`- property: ${scalarText(k.property)}`, `  direction: ${k.dir === "desc" ? "DESC" : "ASC"}`]) });
   return verified(source, next, i, (b) => (JSON.stringify(b.views[i]?.sort) === JSON.stringify(sort) ? null : "the sort is different"));
+}
+
+const WORDS = /^(true|false|null|yes|no|on|off|y|n)$/i;
+
+/** Formula `name` set to `expression` in the base's `formulas`, added when it is not there. Nothing else in the file changes. */
+export function setFormula(source: string, name: string, expression: string): string {
+  const key = name.trim();
+  const text = expression.trim();
+  if (!/^[A-Za-z_][\w-]*$/.test(key) || WORDS.test(key)) throw new Error(`"${key}" cannot be a formula name: use letters, digits, _ and -`);
+  try { parseBasesExpr(text); } catch (e) { throw new Error(`The formula is not valid (${e instanceof Error ? e.message : String(e)})`); }
+  const { top } = openDoc(source);
+  const check = (b: Base) => (b.formulas[key] === text ? null : "the formula is different");
+  if (!top) return verified(source, insertLines(source, source.length, ["formulas:", `  ${key}: ${quoted(text)}`]), null, check, "formulas");
+  const old: unknown = top.get("formulas", true);
+  if (isMap(old) && old.items.length) return verified(source, putKey(source, old, key, { inline: quoted(text) }), null, check, "formulas");
+  if (old === undefined || old === null || isMap(old) || (isScalar(old) && old.value === null)) {
+    return verified(source, putKey(source, top, "formulas", { lines: [`${key}: ${quoted(text)}`] }, true), null, check, "formulas");
+  }
+  throw refuse("The formulas are not a map");
+}
+
+/** Formula `name` removed from the base's `formulas` (the key goes with its last formula). */
+export function removeFormula(source: string, name: string): string {
+  const { top } = openDoc(source);
+  const old: unknown = top?.get("formulas", true);
+  if (!top || !isMap(old) || !pairOf(old, name)) return source;
+  const next = old.items.length === 1 ? removeKey(source, top, "formulas") : removeKey(source, old, name);
+  return verified(source, next, null, (b) => (name in b.formulas ? "the formula is still there" : null), "formulas");
+}
+
+/** The view's `summaries` set to `summaries` (property id to summary name); the key goes when the map is empty. */
+export function setSummaries(source: string, i: number, summaries: Record<string, string>): string {
+  const view = viewAt(source, i);
+  const old = pairOf(view, "summaries")?.value;
+  if (old !== undefined && old !== null && !(isScalar(old) && old.value === null) && !(isMap(old) && old.items.every((p) => isScalar(p.key) && isScalar(p.value)))) {
+    throw refuse("This view's summaries are not a plain list of properties and names");
+  }
+  const entries = Object.entries(summaries);
+  const next = !entries.length ? removeKey(source, view, "summaries") : putKey(source, view, "summaries", { lines: entries.map(([k, v]) => `${scalarText(k)}: ${scalarText(v)}`) });
+  return verified(source, next, i, (b) => (JSON.stringify(b.views[i]?.summaries) === JSON.stringify(summaries) ? null : "the summaries are different"));
 }
 
 /** The id a person's text names: a plain word, a `note.`, `file.` or `formula.` property, or `note["..."]`; any other text is the

@@ -1994,6 +1994,8 @@ Page_Count:: 474
         assert!(run(r#"{"where":[{"prop":"not","op":"exists"}]}"#).is_empty());
         // The row carries them, with the front matter value when both name the key, and a repeated key as a list.
         let dune = run(r#"{"where":[{"prop":"title","op":"eq","value":"Dune"}]}"#).remove(0);
+        // The row also carries the file's creation time and size, which a Base reads as `file.ctime` and `file.size`.
+        assert!(dune.ctime_ms > 0 && dune.size > 0);
         assert_eq!(dune.props["status"], "read");
         assert_eq!(dune.props["author"], "Herbert");
         assert_eq!(dune.props["page-count"], "412");

@@ -138,12 +138,14 @@ export interface QueryRow {
   notebook: string; path: string; title: string; hash: string; props: Record<string, string | string[]>;
   /** When the page was last indexed as changed, in milliseconds; a Base reads `file.mtime` from it. */
   mtimeMs?: number;
+  /** The file's creation time (milliseconds) and size (bytes), read as `file.ctime` and `file.size`. */
+  ctimeMs?: number; size?: number;
   /** The keys of `props` that are inline fields of the page (`key:: value`, read by their Dataview name); front matter wins over
    *  an inline field of the same name. They are read-only in a table: the page's text holds them, not its properties. */
   inline?: string[];
 }
 
-interface RustRow { notebook: string; path: string; title: string; sha256: string; mtimeMs: number; props: Record<string, string | string[]>; inline?: string[] }
+interface RustRow { notebook: string; path: string; title: string; sha256: string; mtimeMs: number; ctimeMs?: number; size?: number; props: Record<string, string | string[]>; inline?: string[] }
 
 const isLmId = (id: string) => id.startsWith("lm:");
 
@@ -157,7 +159,7 @@ export function forIndex(spec: QuerySpec, types: TypeMap = {}) {
   };
 }
 
-const folderRow = (r: RustRow): QueryRow => ({ notebook: r.notebook, path: r.path, title: r.title, hash: r.sha256, props: r.props, mtimeMs: r.mtimeMs, inline: r.inline });
+const folderRow = (r: RustRow): QueryRow => ({ notebook: r.notebook, path: r.path, title: r.title, hash: r.sha256, props: r.props, mtimeMs: r.mtimeMs, ctimeMs: r.ctimeMs, size: r.size, inline: r.inline });
 
 /** The order the index and Living Memory sort by: numbers by value, then text by lower case. With a property type, that type
  *  decides what a number is (a date, a checkbox value, or nothing for text; `compareTyped`). */

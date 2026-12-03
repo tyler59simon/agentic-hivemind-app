@@ -135,8 +135,8 @@ describe("a base in its tab", () => {
     expect([...el.querySelectorAll("tbody tr")].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent))).toEqual([
       ["Dune", "Dune.md", "reading", "", "Notebook"], ["Emma", "Emma.md", "later", "", "Notebook"],
     ]);
-    expect(el.querySelector('[role="note"]')!.textContent).toContain("Column formula.ppu is a formula (price / age), which is not computed");
-    expect(el.querySelector('[role="note"]')!.textContent).not.toContain("wider");
+    // The formula is computed (age is missing, so its cells are empty) and nothing is left unsupported.
+    expect(el.querySelector('[role="note"]')).toBeNull();
     // The status filter went to the index; the notebook is the file's own.
     const q = calls.find((c) => c.cmd === "index_query")!.args.query as { from: { notebooks: string[] }; where: unknown[] };
     expect(q.from.notebooks).toEqual(["nb-1"]);
@@ -209,10 +209,10 @@ describe("a base in its tab", () => {
   });
 
   it("names an unsupported filter and says the rows can be wider; applies the rest", async () => {
-    files.set("W.base", "views:\n  - type: table\n    name: V\n    filters:\n      and:\n        - 'price * 2 > 4'\n        - file.inFolder(\"Books\")\n");
+    files.set("W.base", "views:\n  - type: table\n    name: V\n    filters:\n      and:\n        - file.hasLink(\"Home\")\n        - file.inFolder(\"Books\")\n");
     const el = await open("W.base");
     await until(() => el.querySelector('[role="note"]'), "the note");
-    expect(el.querySelector('[role="note"]')!.textContent).toContain("Filter not applied: price * 2 > 4 (outside the supported subset)");
+    expect(el.querySelector('[role="note"]')!.textContent).toContain("Filter not applied: file.hasLink(\"Home\") (file.hasLink() is not read from the index)");
     expect(el.querySelector('[role="note"]')!.textContent).toContain("wider than in Obsidian");
     // The folder went to the index; the unsupported test was left out of the query, so the rows are not cut by it.
     await until(() => el.querySelector("tbody tr"), "the rows");
@@ -293,5 +293,71 @@ describe("review fixes in the tab (E07, E12, E14)", () => {
     expect(el.querySelector('[role="alert"]')!.textContent).toContain("fields the controls do not keep");
     await click(button(el.querySelector('[role="alert"]')!, "Open Source"));
     expect(ws().panes[0].tabs[0].mode).toBe("source");
+  });
+});
+
+describe("formulas, summaries and the list view (OBS-2 Stage H)", () => {
+  // A controlled input needs the native setter and an input event before React sees the value.
+  const typeInto = (input: HTMLInputElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const rowsOf = (el: ParentNode) => [...el.querySelectorAll("tbody tr")].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent));
+  const FORMULAS = [
+    "formulas:", "  double: \"price * 2\"", "  oops: \"1 / 0\"", "views:", "  - type: table", "    name: V",
+    "    order: [file.name, price, formula.double, formula.oops]", "    summaries:", "      price: Sum", "      formula.double: Average",
+    "    sort:", "      - property: formula.double", "        direction: DESC", "",
+  ].join("\n");
+
+  it("draws a formula as a column (an error in a cell, not a crash), sorts by it, and shows the summaries in a footer", async () => {
+    files.set("F.base", FORMULAS);
+    const el = await open("F.base");
+    await until(() => el.querySelector("tbody tr"), "the rows");
+    expect(headers(el)).toEqual(["Page", "file.name", "price", "formula.double", "formula.oops", "Notebook"]);
+    const rows = rowsOf(el);
+    expect(rows[0]).toEqual(["Dune", "Dune.md", "10", "20", "Error: Division by zero", "Notebook"]);
+    // A page with no price has an empty formula cell and is last in the sort.
+    expect(rows[1][0]).toBe("Emma");
+    expect(rows[1][3]).toBe("");
+    const foot = [...el.querySelectorAll("tfoot td")].map((c) => c.textContent);
+    expect(foot).toEqual(["", "10", "20", "", ""]);
+    expect(el.querySelector("tfoot th")!.textContent).toBe("Summary");
+    expect(el.querySelector('[role="note"]')).toBeNull();
+    // The sort by a formula ran over the rows here, not in the index.
+    expect(calls.find((c) => c.cmd === "index_query")!.args.query).toMatchObject({ sort: [], limit: 1000 });
+  });
+
+  it("draws the list view as a bulleted list of page links with the chosen properties", async () => {
+    files.set("L.base", "views:\n  - type: list\n    name: L\n    order: [file.name, status]\n    sort:\n      - property: file.name\n        direction: DESC\n");
+    const el = await open("L.base");
+    await until(() => el.querySelector(".query-list li"), "the list");
+    const items = [...el.querySelectorAll(".query-list li")].map((li) => li.textContent);
+    expect(items).toEqual(["Emma status later", "Dune status reading"]);
+    expect(el.querySelector("table")).toBeNull();
+    await click(el.querySelector(".query-list li button.link"));
+    expect(useWorkspace.getState().panes[0].tabs.some((t) => t.kind === "file" && t.file?.path === "Emma.md")).toBe(true);
+  });
+
+  it("adds a formula and a summary from the controls, keeping the rest of the file, and writes only on Save", async () => {
+    const text = "# mine\nunknown: { keep: me }\nviews:\n  - type: table\n    name: V\n    order: [file.name, price]\n";
+    files.set("E.base", text);
+    const el = await open("E.base");
+    await until(() => el.querySelector("tbody tr"), "the rows");
+    await typeInto(el.querySelector<HTMLInputElement>('input[aria-label="Formula name"]')!, "triple");
+    await typeInto(el.querySelector<HTMLInputElement>('input[aria-label="Formula expression"]')!, "price * 3");
+    await click(button(el, "Save formula"));
+    expect(saves()).toHaveLength(0);
+    expect(docs.useDocuments.getState().docs[key("E.base")].text).toBe(`${text}formulas:\n  triple: 'price * 3'\n`);
+  });
+
+  it("refuses a formula that does not parse, says why, and leaves the text as it was", async () => {
+    const text = "views:\n  - type: table\n    name: V\n";
+    files.set("B.base", text);
+    const el = await open("B.base");
+    await typeInto(el.querySelector<HTMLInputElement>('input[aria-label="Formula name"]')!, "x");
+    await typeInto(el.querySelector<HTMLInputElement>('input[aria-label="Formula expression"]')!, "price *");
+    await click(button(el, "Save formula"));
+    expect(el.querySelector('[role="alert"]')!.textContent).toContain("The formula is not valid");
+    expect(docs.useDocuments.getState().docs[key("B.base")].text).toBe(text);
   });
 });

@@ -56,9 +56,18 @@ describe("reading a base", () => {
   });
 
   it("reports what is outside the subset instead of guessing", () => {
-    const outside = ["price * 2 > 10", "this.status == 1", 'name.contains("x")', 'file.name.startsWith("a")', 'status == "a" + "b"', 'file.hasLink("Page")',
-      "formula.ppu > 3", "file.size > 10", 'file.tags == "a"', 'file.mtime > "x"', "status ==", 'status =~ "x"'];
-    for (const s of outside) expect(parseExpr(s), s).toHaveProperty("reason");
+    // What cannot be read at all is a reason; what can be read but not run here (tags, links, this, unknown functions) is an
+    // expression that names its problems, and a filter on it decides nothing.
+    for (const s of ["status ==", 'status =~ "x"', "price *", "(a", "a b"]) expect(parseExpr(s), s).toHaveProperty("reason");
+    for (const s of ['file.hasLink("Page")', 'file.tags == "a"', "this.status == 1", "file.name.nope()", 'file.hasTag(x)']) {
+      const r = parseExpr(s);
+      expect(r, s).toMatchObject({ expr: { k: "x" } });
+      expect((r as { expr: { problems: string[] } }).expr.problems.length, s).toBeGreaterThan(0);
+    }
+    // Everything else of the language is run over the rows.
+    for (const s of ["price * 2 > 10", 'name.contains("x")', 'file.name.startsWith("a")', 'status == "a" + "b"', "formula.ppu > 3", "file.size > 10", 'file.mtime > "x"']) {
+      expect(parseExpr(s), s).toMatchObject({ expr: { k: "x", problems: [] } });
+    }
   });
 });
 
@@ -75,7 +84,7 @@ describe("compiling a view", () => {
     expect(c.groupBy).toEqual({ property: "status", dir: "asc" });
     expect(c.display).toBe("table");
     expect(c.columns.map((x) => x.label)).toEqual(["file.name", "Status", "formula.ppu"]);
-    expect(c.unsupported).toEqual(["Column formula.ppu is a formula (price / age), which is not computed"]);
+    expect(c.unsupported).toEqual([]);
     expect(c.wider).toBe(false);
   });
 
@@ -85,12 +94,12 @@ describe("compiling a view", () => {
   });
 
   it("does not apply an unsupported filter, names it, and says the result can be wider", () => {
-    const b = base(`filters:\n  and:\n    - file.hasLink("Home")\n    - 'status == "a"'\nviews:\n  - type: table\n    name: V\n    filters:\n      or:\n        - price * 2 > 4\n        - 'status == "b"'\n`);
+    const b = base(`filters:\n  and:\n    - file.hasLink("Home")\n    - 'status == "a"'\nviews:\n  - type: table\n    name: V\n    filters:\n      or:\n        - file.tags.contains("x")\n        - 'status == "b"'\n`);
     const c = compileView(b, 0, "nb");
     expect(c.spec.where).toEqual([{ prop: "status", op: "eq", value: "a" }]);
     expect(c.unsupported).toEqual([
-      'Filter not applied: file.hasLink("Home") (links are not read from the index)',
-      "Filter not applied: price * 2 > 4 (outside the supported subset)",
+      'Filter not applied: file.hasLink("Home") (file.hasLink() is not read from the index)',
+      'Filter not applied: file.tags.contains("x") (file.tags is not read from the index)',
     ]);
     expect(c.wider).toBe(true);
     // One side of the or is unknown, so no page is ruled out by guesswork.
@@ -131,7 +140,10 @@ describe("compiling a view", () => {
     const c = compileView(base("views:\n  - type: cards\n    name: C\n    limit: 5000\n    order: [file.size]\n    sort:\n      - property: formula.x\n    groupBy: formula.y\n"), 0, "nb");
     expect(c.display).toBe("cards");
     expect(c.limit).toBe(1000);
-    expect(c.unsupported).toEqual(["Sort by formula.x is not applied", "Grouping by formula.y is not applied", "Column file.size is empty: the index does not have it", "The limit of 5000 rows is capped at 1000"]);
+    // file.size is a column now; a sort or grouping by a formula the base does not define is still not applied.
+    expect(c.unsupported).toEqual(["Sort by formula.x is not applied", "Grouping by formula.y is not applied", "The limit of 5000 rows is capped at 1000"]);
+    expect(compileView(base("views:\n  - type: table\n    name: T\n    order: [file.tags, formula.zz]\n"), 0, "nb").unsupported).toEqual([
+      "Column file.tags is empty: the index does not have it", "Column formula.zz names a formula that the base does not define"]);
   });
 
   it("sorts and groups rows", () => {
@@ -313,7 +325,7 @@ describe("property names (E06, E09)", () => {
 
 describe("compiling details (E08, E11, E16, E18)", () => {
   it("does not make a client filter of a test that can never be false, so the native sort and limit stay", () => {
-    const b = base(view("    filters:\n      or:\n        - price * 2 > 4\n        - 'status == \"b\"'\n    sort:\n      - property: status\n"));
+    const b = base(view("    filters:\n      or:\n        - file.tags.contains(\"x\")\n        - 'status == \"b\"'\n    sort:\n      - property: status\n"));
     const c = compileView(b, 0, "nb");
     expect(c.clientFilter).toBeNull();
     expect(c.spec.sort).toEqual([{ prop: "status", dir: "asc" }]);
@@ -336,9 +348,12 @@ describe("compiling details (E08, E11, E16, E18)", () => {
   });
 
   it("rejects a day that is not on the calendar and reads years below 100 as written", () => {
-    expect(parseExpr('file.mtime > date("2024-02-30")')).toHaveProperty("reason");
-    expect(parseExpr('file.mtime > date("2024-02-29")')).toHaveProperty("expr");
-    expect(parseExpr('file.mtime > date("2023-02-29")')).toHaveProperty("reason");
+    // A day that is not on the calendar is an error in the expression, so no page passes it (the fast form is only for real days).
+    const bad = (parseExpr('file.mtime > date("2024-02-30")') as { expr: { k: string } }).expr;
+    expect(bad.k).toBe("x");
+    expect(evalFilter({ kind: "leaf", source: "", expr: bad as never }, row("a.md", {}, 1))).toBe(false);
+    expect(parseExpr('file.mtime > date("2024-02-29")')).toMatchObject({ expr: { k: "cmp" } });
+    expect(parseExpr('file.mtime > date("2023-02-29")')).toMatchObject({ expr: { k: "x" } });
     const f = compileView(base(view("    filters: 'file.mtime >= date(\"0050-06-01\")'\n")), 0, "nb").clientFilter!;
     const old = new Date(2000, 0, 1); old.setFullYear(50, 5, 2);
     const older = new Date(2000, 0, 1); older.setFullYear(50, 4, 30);
