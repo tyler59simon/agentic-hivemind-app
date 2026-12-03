@@ -22,6 +22,8 @@ import { fileName, folderOf, isBase, isCanvas, isDocx, isDrawio, isMarkdown, isM
 import { isLoose, saveAs, saveBytesAs } from "../../lib/opens";
 import { useRecentPages } from "../../lib/recentPages";
 import { refuseWhenOpenElsewhere } from "../../lib/windows";
+import { placeCursor } from "./placeCursor";
+import { folderStart } from "./templateActions";
 import { untitledText } from "./untitled";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
@@ -72,11 +74,23 @@ export async function createUnique(notebook: string, folder: string, base: strin
   throw new Error(`Too many pages named ${base} in this folder`);
 }
 
-export async function newPage(client: QueryClient, notebook: string, folder = "", title = "Untitled") {
-  const path = await createUnique(notebook, folder, title, "");
+/** Make a Markdown page under a free name in `folder` and open it. A folder with a template (Notebook settings, or the Templater
+ *  plugin's folder templates) starts the page from it, asking the template's questions first. Null when the user cancelled one:
+ *  no page is made. */
+async function createInFolder(client: QueryClient, notebook: string, folder: string, title: string, opts: { split?: boolean } = {}): Promise<string | null> {
+  const start = await folderStart(notebook, folder);
+  if (start === "cancel") return null;
+  let made: { text: string; cursor: number | null } = { text: "", cursor: null };
+  const path = await createUnique(notebook, folder, title, start ? (name) => (made = start.make(name)).text : "");
   client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
-  openPage({ notebook, path });
+  const ref = { notebook, path };
+  openPage(ref, opts);
+  if (made.cursor !== null) placeCursor(ref, made.text, made.cursor);
   return path;
+}
+
+export async function newPage(client: QueryClient, notebook: string, folder = "", title = "Untitled") {
+  return createInFolder(client, notebook, folder, title);
 }
 
 /** A new canvas board (NS-7C): `Untitled.canvas` with no cards, under a free name. */
@@ -335,9 +349,7 @@ export async function createNamedPage(client: QueryClient, typed: string, opts: 
   const { notebook, folder } = currentNotebook(await firstNotebook(client));
   if (!notebook) { toast("Add a notebook first: the Notes page lists them.", "warn"); return; }
   try {
-    const path = await createUnique(notebook, named.folder ?? folder, named.name, "");
-    client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });
-    openPage({ notebook, path }, opts);
+    await createInFolder(client, notebook, named.folder ?? folder, named.name, opts);
   } catch (e) {
     toast(classify(e).message, "error");
   }

@@ -1,8 +1,9 @@
 // Weekly and monthly pages that need a notebook (OBS-2 Stage E): the settings a notebook resolves to, and making a period's page
 // from its template. No workspace or tab code here; `periodicActions.ts` opens the pages.
 import { createDoc, readDoc } from "../../documents/io";
-import { listNotebooks, notebookMeta, obsidianSetting, pageTitle } from "../../lib/notebooks";
-import { expandTemplate } from "./daily";
+import { folderOf, listNotebooks, notebookMeta, obsidianSetting, pageTitle } from "../../lib/notebooks";
+import { loadNotebookInfo } from "./dailyPages";
+import { expandTemplate, frontmatterOf } from "./templates";
 import { periodPath, periodStart, periodTemplatePath, resolvePeriodic, type Period, type PeriodicSettings } from "./periodic";
 
 /** A notebook's name and what its weekly and monthly notes are set to. */
@@ -50,8 +51,11 @@ export async function ensurePeriodic(notebook: string, period: Period, date: Dat
   let missingTemplate: string | null = null;
   if (templatePage) {
     try {
-      const template = await readDoc({ notebook, path: templatePage });
-      ({ text, cursor } = expandTemplate(template.text, { title: pageTitle(path), date: start, notebook: title, weekStart: settings.weekStart }));
+      const [template, { templating }] = await Promise.all([readDoc({ notebook, path: templatePage }), loadNotebookInfo(notebook)]);
+      ({ text, cursor } = expandTemplate(template.text, {
+        title: pageTitle(path), date: start, notebook: title, weekStart: settings.weekStart, dateFormat: templating.dateFormat, timeFormat: templating.timeFormat,
+        folder: folderOf(path), created: new Date(), frontmatter: frontmatterOf(template.text),
+      }));
     } catch {
       missingTemplate = settings[period].template;
     }

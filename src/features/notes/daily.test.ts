@@ -1,6 +1,7 @@
 // NS-7A: date tokens, the daily path and the date it names, the settings a notebook resolves to, and template expansion.
 import { describe, expect, it } from "vitest";
-import { addDays, dailyDateOf, dailyPatch, dailyPath, dailyPathLegacy, DEFAULT_DAILY, expandTemplate, formatDate, lineAndColumn, resolveDaily, templatePath, templatesIn, type DailySettings } from "./daily";
+import { addDays, dailyDateOf, dailyPatch, dailyPath, dailyPathLegacy, DEFAULT_DAILY, formatDate, lineAndColumn, resolveDaily, templatePath, templatesIn, type DailySettings } from "./daily";
+import { expandTemplate } from "./templates";
 
 // Local time on purpose: the functions use the local zone, so the tests build local dates.
 const at = (y: number, m: number, d: number, h = 0, min = 0, s = 0) => new Date(y, m - 1, d, h, min, s);

@@ -24,6 +24,9 @@ export function setShownEditor(tabId: string, view: EditorView | null) {
   listeners.forEach((fn) => fn(tabId));
 }
 
+/** The tab's editor in any mode (source or Live), or undefined when it shows none. */
+export const shownEditorOf = (tabId: string | undefined) => (tabId ? shown.get(tabId) : undefined);
+
 /** The text selected in the tab's editor, or "" when nothing is. */
 export function selectedText(tabId: string | undefined): string {
   const v = tabId ? shown.get(tabId) : undefined;

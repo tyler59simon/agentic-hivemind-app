@@ -7,6 +7,8 @@ import { domains, type Visibility } from "../../lib/lm";
 import { dailyPatch, type StoredDaily } from "./daily";
 import { PERIOD_NAME, periodicPatch, type Period, type StoredPeriod, type StoredPeriodic } from "./periodic";
 import { periodicQuery } from "./periodicPages";
+import { dailyQuery } from "./dailyPages";
+import { templatingPatch, type StoredTemplating } from "./templates";
 import { metaQuery, removeNotebook, renameNotebook, setNotebookMeta, vaultQuery, type Notebook, type NotebookMeta, type VaultInfo } from "../../lib/notebooks";
 import { indexRebuild, statusQuery } from "../../lib/noteindex";
 import { useApp } from "../../store";
@@ -122,6 +124,35 @@ export function PeriodicFields({ value, onChange, notebook }: { value: StoredPer
   );
 }
 
+/** Template settings (OBS-2 Stage F): the date and time formats `{{date}}` and `{{time}}` use, and the template a new page starts from
+ *  in a folder (the deepest folder that holds the page wins). A blank format falls back to the vault's core Templates setting; the
+ *  Templater plugin's folder templates in a vault are used for folders not listed here. */
+export function TemplatingFields({ value, onChange, notebook }: { value: StoredTemplating; onChange: (v: StoredTemplating) => void; notebook: string }) {
+  const info = useQuery(dailyQuery(notebook));
+  const now = info.data?.templating;
+  const rows = value.folders ?? [];
+  const setRow = (i: number, change: Partial<{ folder: string; template: string }>) => onChange({ ...value, folders: rows.map((r, j) => (j === i ? { ...r, ...change } : r)) });
+  return (
+    <fieldset className="field templating-fields">
+      <legend>Templates</legend>
+      <label className="field"><span>Date format</span><input value={value.dateFormat ?? ""} placeholder={now?.dateFormat ?? "YYYY-MM-DD"} onChange={(e) => onChange({ ...value, dateFormat: e.target.value })} /></label>
+      <label className="field"><span>Time format</span><input value={value.timeFormat ?? ""} placeholder={now?.timeFormat ?? "HH:mm"} onChange={(e) => onChange({ ...value, timeFormat: e.target.value })} /></label>
+      {rows.map((row, i) => (
+        <div key={i} className="periodic-block">
+          <label className="field"><span>Folder {i + 1}</span><input value={row.folder ?? ""} placeholder="Projects" onChange={(e) => setRow(i, { folder: e.target.value })} /></label>
+          <label className="field"><span>Template for folder {i + 1}</span><input value={row.template ?? ""} placeholder="Templates/Project" onChange={(e) => setRow(i, { template: e.target.value })} /></label>
+          <div className="actions"><button type="button" onClick={() => onChange({ ...value, folders: rows.filter((_, j) => j !== i) })}>Remove folder {i + 1}</button></div>
+        </div>
+      ))}
+      <div className="actions"><button type="button" onClick={() => onChange({ ...value, folders: [...rows, { folder: "", template: "" }] })}>Add a folder template</button></div>
+      <p className="muted small">
+        A new page made in a folder starts from its template; a blank folder means the whole notebook. {"{{date}}"} and {"{{time}}"} use the formats above.
+        {now && now.folders.length > 0 ? ` In use now: ${now.folders.map((f) => `${f.folder || "(notebook)"} → ${f.template}`).join("; ")}.` : ""}
+      </p>
+    </fieldset>
+  );
+}
+
 const ATTACHMENT_PLACES: Record<string, string> = { "/": "the notebook's root folder", ".": "the page's own folder", "./": "the page's own folder" };
 
 /** What Hivemind read from an Obsidian vault's `.obsidian` folder (NS-9A). Read-only: Hivemind never changes those files, and an
@@ -169,6 +200,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
   const [form, setForm] = useState<NotebookMeta | null>(null);
   const [dailyForm, setDailyForm] = useState<StoredDaily | null>(null);
   const [periodicForm, setPeriodicForm] = useState<StoredPeriodic | null>(null);
+  const [templatingForm, setTemplatingForm] = useState<StoredTemplating | null>(null);
   const [edits, setEdits] = useState<Partial<Reach>>({});
   const [domain, setDomain] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -180,6 +212,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
   const memoryDomains = known.data?.domains ?? [];
   const chosenDomain = domain ?? notebook.domain ?? domainForFolder(notebook.path, memoryDomains, fallback) ?? "";
   const storedDaily = (meta.data?.daily && typeof meta.data.daily === "object" ? meta.data.daily : {}) as StoredDaily;
+  const storedTemplating = (meta.data?.templating && typeof meta.data.templating === "object" ? meta.data.templating : {}) as StoredTemplating;
   const storedPeriodic = (meta.data?.periodic && typeof meta.data.periodic === "object" ? meta.data.periodic : {}) as StoredPeriodic;
   const field = (key: "attachments" | "templates" | "inbox", label: string, hint: string) => (
     <label className="field">
@@ -212,6 +245,10 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
       if (periodicForm) {
         const next = periodicPatch(meta.data?.periodic, periodicForm);
         await setNotebookMeta(notebook.id, { periodic: Object.keys(next).length ? next : null });
+      }
+      if (templatingForm) {
+        const next = templatingPatch(meta.data?.templating, templatingForm);
+        await setNotebookMeta(notebook.id, { templating: Object.keys(next).length ? next : null });
       }
       // Only what the user changed goes to Living Memory, so a privacy decision made elsewhere while this dialog was open
       // stays (Codex review of 32fee20, P3). A folder never registered keeps what Living Memory holds for it, or becomes
@@ -267,6 +304,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
         {field("inbox", "Inbox page", "Inbox.md")}
         <DailyFields value={dailyForm ?? storedDaily} onChange={setDailyForm} />
         <PeriodicFields value={periodicForm ?? storedPeriodic} onChange={setPeriodicForm} notebook={notebook.id} />
+        <TemplatingFields value={templatingForm ?? storedTemplating} onChange={setTemplatingForm} notebook={notebook.id} />
         <p className="muted small">These are kept in <code>.hivemind/notebook.json</code> inside the notebook, so they travel with the folder.</p>
         {vault.data?.vault && <VaultFields info={vault.data} />}
         <IndexFields notebook={notebook} />

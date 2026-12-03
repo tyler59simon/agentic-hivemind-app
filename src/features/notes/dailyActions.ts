@@ -2,28 +2,16 @@
 // from a template. The pages themselves are made by `dailyPages.ts`.
 import type { QueryClient } from "@tanstack/react-query";
 import { readDoc, treeQuery } from "../../documents/io";
-import { keyOf, useDocuments } from "../../documents/store";
-import type { FileRef } from "../../documents/keys";
 import { toast } from "../../ui/toast";
-import { useWorkspace } from "../../workspace/store";
 import { createUnique, openPage } from "./actions";
-import { expandTemplate, lineAndColumn, templatesIn } from "./daily";
+import { templatesIn } from "./daily";
+import { reportUnsupported } from "./templateActions";
+import { askAll } from "./templatePrompts";
+import { expandTemplate, frontmatterOf, promptsOf } from "./templates";
 import { ensureDaily, loadNotebookInfo } from "./dailyPages";
+import { placeCursor } from "./placeCursor";
 
-/** Put the cursor at `cursor` (an offset in the page's text) once the page has loaded in its tab. The editor takes the line
- *  and column from the tab's reveal request. `tabId` names the tab to reveal in, when the page is open in more than one. */
-export function placeCursor(ref: FileRef, text: string, cursor: number, tabId?: string) {
-  const key = keyOf(ref);
-  const { line, col } = lineAndColumn(text, cursor);
-  const ready = () => { const s = useDocuments.getState().docs[key]?.status; return !!s && s !== "loading"; };
-  const go = () => {
-    const tab = useWorkspace.getState().panes.flatMap((p) => p.tabs).find((t) => (tabId ? t.id === tabId : t.kind === "file" && t.file && keyOf(t.file) === key));
-    if (tab) useWorkspace.getState().revealLine(tab.id, line, col);
-  };
-  if (ready()) { go(); return; }
-  const stop = useDocuments.subscribe(() => { if (ready()) { stop(); go(); } });
-  setTimeout(stop, 5000);
-}
+export { placeCursor };
 
 /** Open the daily page of `date`, making it from the daily template when it does not exist. */
 export async function openDay(client: QueryClient, notebook: string, date: Date) {
@@ -45,14 +33,24 @@ export async function listTemplates(client: QueryClient, notebook: string): Prom
 }
 
 /** Make a page from `template` (a page of the notebook) under a free name in `folder` and open it. `{{title}}` is the page's
- *  name, `{{project}}` the picked project's name. */
+ *  name, `{{project}}` the picked project's name. A template that asks questions asks them first; null when the user cancelled one
+ *  (no page is made). */
 export async function newPageFromTemplate(client: QueryClient, opts: { notebook: string; folder: string; template: string; title: string; project?: string }) {
   const { notebook, folder, template, project } = opts;
   const [source, info] = await Promise.all([readDoc({ notebook, path: template }), loadNotebookInfo(notebook)]);
+  const answers = await askAll(promptsOf(source.text));
+  if (!answers) return null;
   const now = new Date();
+  const front = frontmatterOf(source.text);
   let made: { text: string; cursor: number | null } = { text: "", cursor: null };
+  let reported = false;
   const path = await createUnique(notebook, folder, opts.title.trim() || "Untitled", (name) => {
-    made = expandTemplate(source.text, { title: name, date: now, notebook: info.title, project });
+    const { templating } = info;
+    const expanded = expandTemplate(source.text, {
+      title: name, date: now, notebook: info.title, project, folder, created: now, frontmatter: front, dateFormat: templating.dateFormat, timeFormat: templating.timeFormat,
+    }, answers);
+    made = expanded;
+    if (!reported) { reported = true; reportUnsupported(expanded.unsupported); }
     return made.text;
   });
   client.invalidateQueries({ queryKey: ["notebook-tree", notebook] });

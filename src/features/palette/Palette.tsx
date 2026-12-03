@@ -51,7 +51,8 @@ import { useNotesSearch } from "../search/store";
 import { LINE_TOOLS } from "../power/lineTools";
 import { playMacro, toggleRecording, useRecorder, type Target } from "../power/macros";
 import { toolRunner } from "../power/PowerBar";
-import { editorOf } from "../power/registry";
+import { editorOf, shownEditorOf } from "../power/registry";
+import { useInsertIntent } from "../notes/insertTemplate";
 import { useProjectIntent } from "../projects/intent";
 import { projectsQuery } from "../projects/useProject";
 import { systemsQuery, useSystemIntent } from "../systems/useSystem";
@@ -244,6 +245,8 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
         { key: "period-previous", label: "Previous weekly or monthly note", detail: "from the open weekly or monthly note", section: "notes" as Page, run: () => { close(); const f = onTab.file!; void stepPeriodic(client, f.notebook, f.path, -1).catch((e) => toast(classify(e).message, "error")); } },
         { key: "period-next", label: "Next weekly or monthly note", detail: "from the open weekly or monthly note", section: "notes" as Page, run: () => { close(); const f = onTab.file!; void stepPeriodic(client, f.notebook, f.path, 1).catch((e) => toast(classify(e).message, "error")); } },
       ] : []),
+      ...(tab?.kind === "file" && tab.file && !isLoose(tab.file) && isMarkdown(tab.file.path) && shownEditorOf(tab.id) && !shownEditorOf(tab.id)!.state.readOnly
+        ? [{ key: "insert-template", label: "Insert template…", detail: `at the cursor, ${format("editor.insert-template")}`, section: "notes" as Page, run: () => { close(); useInsertIntent.getState().open(tab.id); } }] : []),
       { key: "new-from-template", label: "New page from template…", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useTemplateIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
       { key: "import-onenote", label: "Import from OneNote…", detail: "OneNote section exports (.mht or .docx) as Markdown pages", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useImportIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
       { key: "add-notebook", label: "Add a notebook…", section: "notes" as Page, run: () => { close(); void addNotebook(); } },

@@ -4,6 +4,7 @@ import { selectNextOccurrence, selectSelectionMatches } from "@codemirror/search
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
+import { useInsertIntent } from "../notes/insertTemplate";
 import { playMacro, type Target } from "../power/macros";
 import { editorExtensions, type CodeEditorProps, type PowerProps, type Switches } from "./CodeEditor";
 
@@ -120,5 +121,28 @@ describe("macro replay", () => {
     view.dispatch({ changes: { from: 0, insert: "b" }, userEvent: "input.type" });
     expect(reported).toHaveLength(3);
     view.destroy();
+  });
+});
+
+describe("the Insert template key (OBS-2 Stage F)", () => {
+  const press = (p: CodeEditorProps) => {
+    const v = new EditorView({ parent: document.body, state: stateOf(p) });
+    const handled = runScopeHandlers(v, new KeyboardEvent("keydown", { key: "t", ctrlKey: true, altKey: true }), "editor");
+    v.destroy();
+    return handled;
+  };
+
+  it("asks for a template for the tab's page, in a Markdown file tab that can be edited", () => {
+    useInsertIntent.getState().close();
+    expect(press(props({ power: power({ id: "tab-7" }) }))).toBe(true);
+    expect(useInsertIntent.getState().tabId).toBe("tab-7");
+  });
+
+  it("does nothing in a note, a read-only page or a text file", () => {
+    useInsertIntent.getState().close();
+    expect(press(props())).toBe(false);
+    expect(press(props({ power: power(), readOnly: true }))).toBe(false);
+    expect(press(props({ language: "text", power: power() }))).toBe(false);
+    expect(useInsertIntent.getState().tabId).toBeNull();
   });
 });

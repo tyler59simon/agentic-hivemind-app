@@ -62,6 +62,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   editor("editor.comment", "Toggle comment", "Mod+/"),
   editor("editor.select-next", "Select the next occurrence", "Mod+D"),
   editor("editor.select-matches", "Select every occurrence", "Mod+Shift+L"),
+  editor("editor.insert-template", "Insert template", "Mod+Alt+T"),
   editor("editor.macro-record", "Macro: record or stop", "Mod+Shift+R"),
   editor("editor.macro-play", "Macro: play the last one", "Mod+Shift+P"),
   editor("editor.column-up", "Rectangular selection up", "Alt+Shift+ArrowUp"),

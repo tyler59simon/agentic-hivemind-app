@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import "./App.css";
 import logo from "./assets/logo.png";
 import { Palette } from "./features/palette/Palette";
+import { InsertTemplate, TemplatePrompts } from "./features/notes/TemplateDialogs";
 import { BeforeUninstall } from "./features/settings/BeforeUninstall";
 import { SettingsForm } from "./features/settings/SettingsForm";
 import { SchedulesSection } from "./features/schedules/SchedulesSection";
@@ -371,6 +372,8 @@ export default function App() {
         <Shell info={link.data!} onSettings={() => setSettings(true)} onReconnect={reconnect} />
         <Palette onSettings={() => setSettings(true)} onReconnect={reconnect} />
         <ComparePicker />
+        <InsertTemplate />
+        <TemplatePrompts />
         <PrintHost />
       </ErrorBoundary>
       <Toasts />

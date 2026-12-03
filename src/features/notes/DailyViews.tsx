@@ -49,8 +49,9 @@ export function NewFromTemplate() {
   const make = async () => {
     setBusy(true);
     try {
-      await newPageFromTemplate(client, { notebook, folder: target.folder, template: chosen, title, project: active.find((p) => p.slug === project)?.name });
-      close();
+      const made = await newPageFromTemplate(client, { notebook, folder: target.folder, template: chosen, title, project: active.find((p) => p.slug === project)?.name });
+      // A cancelled question leaves the dialog open, with nothing made.
+      if (made) close(); else setBusy(false);
     } catch (e) {
       toast(classify(e).message, "error");
       setBusy(false);
@@ -61,7 +62,7 @@ export function NewFromTemplate() {
       <form className="form" onSubmit={(e) => { e.preventDefault(); if (chosen && !busy) void make(); }}>
         {templates.isLoading && <p className="muted">Looking for templates…</p>}
         {templates.error && <p className="error">{classify(templates.error).message}</p>}
-        {templates.data && !list.length && <p className="muted">This notebook has no templates yet. A template is a page in its templates folder (set in Notebook settings); it can use {"{{title}}"}, {"{{date}}"}, {"{{time}}"}, {"{{notebook}}"}, {"{{project}}"} and {"{{cursor}}"}.</p>}
+        {templates.data && !list.length && <p className="muted">This notebook has no templates yet. A template is a page in its templates folder (set in Notebook settings); it can use {"{{title}}"}, {"{{date}}"}, {"{{time}}"}, {"{{notebook}}"}, {"{{project}}"} and {"{{cursor}}"}, and a few Templater calls such as <code>{"<% tp.date.now(\"YYYY-MM-DD\", 7) %>"}</code> and <code>{"<% tp.system.prompt(\"Question\") %>"}</code>.</p>}
         {list.length > 0 && (
           <>
             <label className="field"><span>Template</span>

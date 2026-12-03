@@ -2,7 +2,7 @@
 
 Read [md-1-markdown-blocks.md](md-1-markdown-blocks.md), [obs-1-obsidian-daily-use.md](obs-1-obsidian-daily-use.md), [phase-4a-index-search.md](phase-4a-index-search.md), [phase-7b-tasks-queries.md](phase-7b-tasks-queries.md) and [docos-1h-obsidian-parity.md](docos-1h-obsidian-parity.md) first. On 2026-12-02 the user set the priority to Obsidian parity, with Markdown as the only page format. OBS-1 closed the first-day gaps (previews, aliases, search, tags). OBS-2 closes the gaps of an Obsidian user who runs a vault on plugins: Dataview, Tasks, Periodic Notes, Calendar, core Templates, Properties and Bases.
 
-Status: Stages A to E are built (see the "Stage X: what was built" sections). Stages F to I are not started.
+Status: Stages A to F are built (see the "Stage X: what was built" sections). Stages G to I are not started.
 
 ## Scope
 
@@ -73,14 +73,14 @@ The rule is the one MD-1 and OBS-1 set: prefer the Obsidian or community plugin 
 6. **`tasks` block language is the Tasks plugin's subset** (Stage D): `done`, `not done`, `due before|after|on DATE`, `no due date`, `has due date`, same for scheduled and start, `path includes X`, `path does not include X`, `description includes X`, `tags include #t`, `priority is high`, `sort by due|priority|path|description`, `group by path|folder|filename|due`, `limit N`, `hide ...` (parsed, applied for `hide edit button` and ignored for the rest), `short mode`. One instruction per line, and every filter line must hold. `OR`, `AND` and `NOT` with each operand in parentheses are the Tasks plugin's boolean form. Relative dates (`today`, `tomorrow`, `next week`, `in 3 days`) are read. The list above is the plan; "Stage D: what was built" is the list as built.
 7. **Recurrence** (Stage C): ticking a task with `🔁 every N days|weeks|months|years`, `every weekday`, `every month on the 15th`, `when done` suffix, adds the next occurrence on the line above the ticked one, as the Tasks plugin does, with its dates moved by the interval, and writes `✅ today` on the ticked line.
 8. **Periodic notes** (Stage E): the Periodic Notes plugin's settings (`.obsidian/plugins/periodic-notes/data.json`: `daily`, `weekly`, `monthly` each with `format`, `folder`, `template`, and `enabled`) are read as the fallback, in the order Hivemind sets, then the vault's, as for daily notes. The weekly format token set adds `gggg` and `ww` (Moment's locale week and week-year; ISO weeks when the week starts on Monday); the first day of the week is a setting, Sunday unless set.
-9. **Templates** (Stage F): the core Templates variables (`{{title}}`, `{{date}}`, `{{time}}`, with `{{date:FORMAT}}`) stay. Offsets use the Templater call `<% tp.date.now("YYYY-MM-DD", 7) %>`, `<% tp.date.tomorrow() %>`, `<% tp.date.yesterday() %>`, `<% tp.date.weekday("YYYY-MM-DD", 0) %>`, and prompts use `<% tp.system.prompt("Question") %>`, `<% tp.file.title %>` and `<% tp.file.cursor() %>`. These are read as a fixed list of calls, never run as JavaScript; any other `<% ... %>` is left as written. Folder templates map a folder to a template in the notebook's settings, as Templater's "folder templates" does.
+9. **Templates** (Stage F): the core Templates variables (`{{title}}`, `{{date}}`, `{{time}}`, with `{{date:FORMAT}}`) stay. Offsets use the Templater call `<% tp.date.now("YYYY-MM-DD", 7) %>`, `<% tp.date.tomorrow() %>`, `<% tp.date.yesterday() %>`, `<% tp.date.weekday("YYYY-MM-DD", 0) %>`, and prompts use `<% tp.system.prompt("Question") %>` and `<% tp.system.suggester([...], [...]) %>` (the suggester was added at build time), `<% tp.file.title %>` and `<% tp.file.cursor() %>`. These are read as a fixed list of calls, never run as JavaScript; any other `<% ... %>` is left as written. Folder templates map a folder to a template in the notebook's settings, as Templater's "folder templates" does.
 10. **Property types** (Stage G) are `.obsidian/types.json` (`{"types": {"name": "number"}}`) in an Obsidian vault, and the notebook sidecar for a folder that is not a vault. Names are matched as written. The kinds are `text`, `multitext` (list), `number`, `checkbox`, `date`, `datetime`.
 11. **Bases** (Stages H and I) keep the `.base` YAML. Formulas use the Bases expression language over the values the index holds, with typed comparisons (a number is a number, `"001"` is text, a date is a date). `summaries` use the built-in names (`Average`, `Sum`, `Min`, `Max`, `Count`, `Earliest`, `Latest`, `Checked`, `Unchecked`). The view type `list` is drawn. An embed is `![[name.base]]` or `![[name.base#View name]]`.
 
 ## Left out, and why
 
 - **`dataviewjs` and inline JavaScript queries** run code from a page. Hivemind does not run it. The fence is kept and drawn as source, with a one-line note that it is not run.
-- **Templater scripts** (`<%* ... %>`, `tp.user`, `tp.system.suggester`, anything not in the fixed list above) for the same reason.
+- **Templater scripts** (`<%* ... %>`, `tp.user`, anything not in the fixed list of "Stage F: what was built") for the same reason.
 - **Tasks plugin custom JavaScript statuses and `presets`** (settings in plugin data) are not read. Custom status characters are supported as symbols, with Obsidian's default four (`/` in progress, `-` cancelled, and so on) and a per-notebook list.
 - **Dataview `CALENDAR` view and `dv.*`** are not drawn. The `CALENDAR` query shows "not supported". The Calendar of OBS-2 is the periodic-notes calendar, not the Dataview view.
 - **Quarterly and yearly notes**: Periodic Notes has them. Not asked for; the settings shape allows adding them later.
@@ -96,7 +96,7 @@ Each stage is one commit plus a review and its own "what was built" section belo
 - **C. Tasks plugin fields.** Index columns for scheduled, start, created, done and cancelled dates, recurrence, status character; the Tasks view filters and chips for them; ticking writes `✅` and the next recurrence; custom statuses.
 - **D. `tasks` query blocks.** The Tasks plugin filter language over the task index, drawn in Live and Reading with ticking. Built.
 - **E. Periodic notes and the calendar.** Weekly and monthly settings, paths, commands and palette entries; the calendar gets week numbers, a month and week click, and marks for pages and open tasks of a day. Built.
-- **F. Templates.** Insert into the current page (command and palette), offsets, prompts and the fixed `tp.` calls, folder templates.
+- **F. Templates.** Insert into the current page (command and palette), offsets, prompts and the fixed `tp.` calls, folder templates. Built.
 - **G. Property types.** The vault-wide type map, the All properties list, typed editing in the Properties panel, the type applied when a value is written.
 - **H. Bases formulas and summaries.** The formula evaluator, typed comparisons, summaries, the `list` view.
 - **I. Embedding a base.** `![[x.base]]` in Live and Reading.
@@ -385,3 +385,65 @@ Weekly and monthly notes with Obsidian's settings as the fallback, commands, and
 
 The calendar in the rail with a real vault that has the Periodic Notes plugin (its folder, format and template picked up; enabled state), clicking a week number and the month title (page created in the right folder, template dates, cursor placement), the Previous and Next buttons across a year end, the palette entries, Notebook settings (fields, placeholders showing the plugin's values, saving), the week-number column width and due badges in the narrow rail and in light, dark and forced-colors themes, and keyboard focus rings in the grid.
 
+
+## Stage F: what was built
+
+Templates without scripts: a template can be inserted into the open page, dates can be offset, a template can ask questions, and a folder can have a template for its new pages. Templater calls are read as data against a fixed list (`src/features/notes/templates.ts`); no template text is run as JavaScript.
+
+### Syntax as built
+
+Core variables (as before, now through `expandTemplate` in `templates.ts`): `{{title}}`, `{{date}}`, `{{date:FORMAT}}`, `{{time}}`, `{{time:FORMAT}}`, `{{notebook}}`, `{{project}}`, `{{cursor}}`. New: `{{yesterday}}` and `{{tomorrow}}` (with `:FORMAT`, default `YYYY-MM-DD`). `{{date}}` and `{{time}}` without a format use the notebook's date and time format (see settings below), else `YYYY-MM-DD` and `HH:mm`. A variable that is unknown, or given a format it does not take, stays as written.
+
+Templater calls, inside `<% ... %>`:
+
+| Call | Result |
+| --- | --- |
+| `tp.date.now(format?, offset?)` | the date, moved by `offset`: a whole number of days (`7`, `-1`) or an ISO 8601 duration string (`"P1M"`, `"-P1W2D"`; years, months, weeks, days; a month offset stops at the last day of a shorter month). The reference date arguments are not read. Default format `YYYY-MM-DD`. |
+| `tp.date.tomorrow(format?)`, `tp.date.yesterday(format?)` | the next and previous day |
+| `tp.date.weekday(format, n)` | the first day of the week plus `n` days (`0` is the first day, `7` the same day next week, `-7` last week); the week starts on the Stage E week start |
+| `tp.file.title` | the page name (a property: no parentheses) |
+| `tp.file.folder(relative?)` | the folder's own name, or its path in the notebook with `true` (`/` for the top level) |
+| `tp.file.creation_date(format?)` | when the page was made, default `YYYY-MM-DD HH:mm`; only for a page Hivemind is making now |
+| `tp.file.cursor(n?)` | the caret position; with several, the lowest `n` wins; `{{cursor}}` counts as `1` |
+| `tp.frontmatter.key`, `tp.frontmatter["key"]` | a property of the page the template goes into (for a new page, of the template itself); a list is joined with commas; a missing key is empty |
+| `tp.system.prompt(question, default?, throw_on_cancel?, multiline?)` | the reply from a small dialog |
+| `tp.system.suggester(labels, values, throw_on_cancel?, placeholder?, limit?)` | the value that goes with the label picked in a small dialog (`labels` and `values` must be lists of the same length) |
+
+Arguments are literals only: strings in single or double quotes, numbers, `true`, `false`, `null`, `undefined` and lists of those. Anything else is not read: a name, a nested call, an operator, a function. `<%_`, `_%>` take the white space around the tag with them; `<%-` and `-%>` take one line break. A tag with `<%*`, `<%+` or `<%=`, a call not in the table, or a call whose arguments are not in the allowed forms is left exactly as written, never run, and listed once in a toast ("N Templater calls are not supported and were left as written (nothing was run): ..."). Expansion is one pass over the template, so a reply, a title or a property that looks like a tag or variable is not expanded again.
+
+In a daily, weekly or monthly note the date calls start from the note's day (the period's first day, as `{{date}}` does), not from today.
+
+### Insert template into the current page
+
+- **Commands:** "Insert template…" in the command palette (shown when the focused tab is a Markdown page of a notebook that is open for editing) and the editor key `Mod+Alt+T` (`editor.insert-template`, listed in the shortcut sheet). Both open a picker of the notebook's templates (the pages under its templates folder), then call `insertTemplate` (`templateActions.ts`). The editor key works in Live and source mode of a Markdown file tab; it does nothing in a read-only page.
+- **One undo step:** the whole insertion is one CodeMirror transaction (`userEvent: "input.template"`): the text at the selection (a selection is replaced) and any front matter change together. Undo returns the page as it was. The caret goes where `{{cursor}}` or `tp.file.cursor()` was, else after the inserted text.
+- **Questions first:** the prompts and suggesters of the template are asked in order, before anything changes. Escape or Cancel on any of them cancels the whole insertion: no edit, no toast, the caret and selection stay.
+- **Front matter merge (the rule used, since the plan did not state one):** the template's front matter block is not inserted as text. Its keys are merged into the page's properties: a key the page has keeps the page's value; when both values are lists the result is the page's items followed by the template's items the page lacks; a key the page lacks is added at the end of its front matter, and a page with none gets a block at the top. Only the lines of those keys change. The template's body goes at the selection, or at the first line after the front matter when the selection starts inside it. A cursor placed in the template's front matter is ignored. If the page's properties cannot be read as YAML, the template's properties are not added (a warning says so); if the template's cannot be read, it goes in as plain text (a warning says so).
+
+### New pages and folder templates
+
+- **Setting:** `templating` in the notebook sidecar (`.hivemind/notebook.json`): `{ dateFormat, timeFormat, folders: [{ folder, template }] }`, edited in Notebook settings under "Templates" (`TemplatingFields`). A blank `folder` means the whole notebook. When folders overlap, the deepest folder that holds the page wins (as Templater does); folder names compare without regard to case.
+- **Fallbacks, field by field:** Hivemind's own value, then the vault's. Date and time format: `dateFormat` and `timeFormat` of `.obsidian/templates.json` (the core Templates settings). Folder templates: `folder_templates` of the Templater plugin (`.obsidian/plugins/templater-obsidian/data.json`, entries of `folder` and `template`), unless the plugin has `enable_folder_templates` set to false; a folder Hivemind lists keeps Hivemind's template. The template folder keeps its earlier rule (Hivemind, then `templates.json`). The Rust command `obsidian_setting` takes a new name `templater.json` for the plugin file (`obsidian_rel` in `studio.rs`) with the same rules as the other plugin files; the placeholder text in Notebook settings shows the format in use.
+- **Where it applies:** a new page made by Ctrl+N, the notebook tree's New page, or the palette's Create row (`newPage` and `createNamedPage` in `actions.ts`, through `folderStart`). A page made with "New page from template" uses the template picked there (its questions are asked too; cancelling leaves the dialog open and makes no page). Daily, weekly and monthly pages use their own template, not a folder template. If the folder's template page is missing the page is made empty and a toast says so. `{{title}}` and `tp.file.title` are the name the page got (`Name 2` when `Name` was taken).
+- **Moved code:** `expandTemplate` and `TemplateContext` moved from `daily.ts` to `templates.ts`, and `placeCursor` from `dailyActions.ts` to `placeCursor.ts` (still re-exported there) so `actions.ts` can use it without an import cycle.
+
+### Tests
+
+- `templates.test.ts` (30): variables and formats at a fixed Sunday 22 November 2026, `{{yesterday}}` and `{{tomorrow}}`, no second expansion, offsets (days, negative, ISO durations, month clamp), tomorrow, yesterday and weekday for both week starts, a periodic date base, `tp.file` and `tp.frontmatter` calls, cursor numbering, a list of unsupported calls left as written with a sentinel proving nothing runs (`globalThis`, `<%*`, `tp.user`, nested expressions, reference dates, a fractional offset), `tp.file.creation_date` without a creation time, white space trimming, prompt and suggester listing, defaults and replies, a reply that looks like a tag, settings resolution and patching, folder matching, front matter splitting and merging (page wins, lists join, block made, one change for an empty page, cursor inside the page's properties, unreadable YAML on either side).
+- `templateActions.test.tsx` (22): inserting into a real editor view (one undo step, selection replaced, caret from the cursor call, front matter merged and undone together, questions asked and answered, cancel changes nothing and asks no more, unsupported calls reported once and not run, `tp.frontmatter` and `tp.file.folder` from the page, vault date format, read-only page and a missing template), folder templates (deepest folder, none, a missing template warns, Templater plugin fallback and Hivemind precedence, questions and cancel), settings resolution through `loadNotebookInfo`, the dialog host (order, Enter answers with the default, suggester picks a value, Escape and Cancel cancel), and pages made through `newPage`, `createNamedPage` and `newPageFromTemplate` (template text, next free name, cancel makes no file).
+- `CodeEditor.power.test.ts`: `Mod+Alt+T` opens the picker for a Markdown file tab and does nothing in a note, a read-only page or a text file.
+- Rust: `the_obsidian_settings_read_reaches_only_the_named_files` (renamed from `..._the_three_files`) also reads the Templater plugin file.
+
+### Not done
+
+- Questions in daily, weekly and monthly pages: a template with `tp.system.prompt` or `tp.system.suggester` used for those pages takes the default (the first value for a list) without asking, because the pages are made from the calendar and the quick capture window with no dialog. Calls left as written there are not reported in a toast.
+- Templater parts outside the list: `tp.date.now` with a reference date, `tp.file.path`, `tp.file.last_modified_date`, `tp.file.include`, `tp.file.move`, `tp.web`, `tp.user`, `tp.hooks`, `<%*` script blocks, `tR`, the file-templates (regex) setting and "trigger on file creation" for pages made outside Hivemind. `throw_on_cancel` and `limit` are accepted and ignored: a cancel always cancels the whole insertion.
+- Core Templates variables other than the list, and date offsets in the core syntax (`{{date+1d}}` is not a thing in Obsidian's core Templates; Templater's calls are the offsets).
+- `tp.file.creation_date` is not available when inserting into an existing page (Hivemind does not read the page's creation time), so that call stays as written there.
+- Moment tokens beyond those `formatDate` knows (for example `LL`, `x`, `Do`) are unchanged by this stage.
+- The `tp.file.folder` result for a page at the top level (empty name, `/` for the path) is from Templater's documentation, not checked against a vault.
+- Insertion into a page open in Reading mode, a note (Living Memory) or a text file; the picker is for Markdown file tabs in an editor.
+
+### Needs the running app
+
+The palette entry and `Ctrl+Alt+T` in Live and in source mode (picker, focus returning to the page, caret after the insert, one Ctrl+Z), the question dialogs over the picker and over "New page from template" (focus, Enter, Escape, a long suggester list, a multi-line prompt with Ctrl+Enter), Notebook settings "Templates" (rows, placeholders showing the vault's formats and folder templates, saving, removing a row), a real vault with the Templater plugin's `folder_templates` and core `templates.json` formats, Ctrl+N and the tree's New page in a folder with a template (cursor placement, page name in `{{title}}`), the toast for unsupported calls, and a page whose front matter is rendered by the properties panel while a template merges into it.

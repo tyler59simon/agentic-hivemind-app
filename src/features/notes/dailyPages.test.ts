@@ -32,7 +32,7 @@ describe("a folder notebook's settings", () => {
     const info = await loadNotebookInfo("nb-1");
     expect(info).toMatchObject({ title: "Work", stored: { folder: "Journal" } });
     expect(info.settings).toEqual({ folder: "Journal", format: "YYYY/MM/DD", template: "Tpls/Day", templates: "Tpls", inbox: "Box.md" });
-    expect(sent.filter((s) => s.cmd === "obsidian_setting").map((s) => s.args.name).sort()).toEqual(["daily-notes.json", "templates.json"]);
+    expect(sent.filter((s) => s.cmd === "obsidian_setting").map((s) => s.args.name).sort()).toEqual(["daily-notes.json", "templater.json", "templates.json"]);
   });
 
   it("are the defaults for a notebook with nothing, and an unreadable Obsidian file counts as none", async () => {

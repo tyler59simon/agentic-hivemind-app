@@ -1,5 +1,5 @@
 // Daily notes and templates (NS-7A), as pure functions: date formatting with Moment-style tokens (the ones Obsidian uses),
-// the daily page's path and the date a path names, the settings a notebook resolves to, and template expansion. Dates are
+// the daily page's path and the date a path names, and the settings a notebook resolves to. Template expansion is in `templates.ts`. Dates are
 // the local time zone: "today" changes at local midnight.
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -172,33 +172,6 @@ export function dailyDateOf(settings: DailySettings, path: string): Date | null 
 
 /** The day before or after `date` (steps of whole days, so a change of clocks does not skip or repeat one). */
 export const addDays = (date: Date, days: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
-
-/** What a template can use. `project` is the picked project's name, or empty. */
-export interface TemplateContext { title: string; date: Date; notebook: string; project?: string; weekStart?: WeekStart }
-
-/** `{{name}}` and `{{name:FORMAT}}` of the variables a template may hold. */
-const VARIABLE = /\{\{(title|date|time|notebook|project|cursor)(?::([^{}]*))?\}\}/g;
-
-/** A template with its variables filled: `{{title}}`, `{{date}}` (YYYY-MM-DD) and `{{date:FORMAT}}`, `{{time}}` (HH:mm) and
- *  `{{time:FORMAT}}`, `{{notebook}}`, `{{project}}`, and `{{cursor}}`, which is removed and says where the cursor goes. A
- *  variable that is not known, or a known one given a format it does not take, is left as written. `cursor` is a position
- *  in the returned text, or null when the template has none. */
-export function expandTemplate(template: string, ctx: TemplateContext): { text: string; cursor: number | null } {
-  let out = "";
-  let last = 0;
-  let cursor: number | null = null;
-  for (const m of template.matchAll(VARIABLE)) {
-    const [whole, name, format] = m;
-    out += template.slice(last, m.index);
-    last = m.index + whole.length;
-    if (name === "date") out += formatDate(ctx.date, format || "YYYY-MM-DD", ctx.weekStart);
-    else if (name === "time") out += formatDate(ctx.date, format || "HH:mm", ctx.weekStart);
-    else if (format !== undefined) out += whole;
-    else if (name === "cursor") cursor ??= out.length;
-    else out += name === "title" ? ctx.title : name === "notebook" ? ctx.notebook : ctx.project ?? "";
-  }
-  return { text: out + template.slice(last), cursor };
-}
 
 /** The line and column (both from 0) of `offset` in `text`, for placing a cursor. */
 export function lineAndColumn(text: string, offset: number): { line: number; col: number } {
