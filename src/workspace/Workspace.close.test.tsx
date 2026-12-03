@@ -77,4 +77,20 @@ describe("closing a tab that has unsaved edits", () => {
     await closeTab(el, 0);
     expect(asks()).toBe(true);
   });
+
+  it("discarding a PDF's changes deletes its draft, so they do not come back at the next open", async () => {
+    const { usePdfStore, pdfKey } = await import("../features/pdf/store");
+    const { pdfDraftKey } = await import("../features/pdf/pdfDraft");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const ref = { notebook: "nb", path: "a.pdf" };
+    usePdfStore.setState({ refs: { [pdfKey(ref)]: ref }, sessions: { [pdfKey(ref)]: { status: "dirty", rev: 1 } as never }, goto: {} });
+    const el = await show([page("a", "a.pdf")]);
+    await closeTab(el, 0);
+    expect(asks()).toBe(true);
+    await act(async () => { [...document.body.querySelectorAll("button")].find((b) => b.textContent === "Discard")!.click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("draft_delete", { key: await pdfDraftKey(ref) });
+    expect(ids()).toEqual([]);
+    expect(usePdfStore.getState().sessions[pdfKey(ref)]).toBeUndefined();
+  });
 });

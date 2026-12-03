@@ -281,7 +281,7 @@ async function snapshotTabs(tabs: Tab[]): Promise<Carried[]> {
 function dropSessions(tabs: Tab[]) {
   const store = currentStore();
   for (const t of tabs) {
-    if (isBinaryTab(t)) (isDocx(t.file!.path) ? releaseDocx : releasePdf)(docxKey(t.file!));
+    if (isBinaryTab(t)) { if (isDocx(t.file!.path)) releaseDocx(docxKey(t.file!)); else releasePdf(pdfKey(t.file!), false); }
     for (const file of pagesOf(t)) afterTransferOut(keyOf(file));
     if (t.kind === "note" && t.ref && store !== undefined) dropNoteSession(store, t.ref);
   }

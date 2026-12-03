@@ -1936,11 +1936,13 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
   }, [noteReading, saveNow, baseDoc, needPassword, loadError]);
   // A zoom change is part of the place too (a fit mode also follows the pane's size).
   useEffect(() => {
-    if (!placeReady.current || !lastPlace.current || lastPlace.current.zoom === zoom) return;
-    lastPlace.current = { ...lastPlace.current, zoom, at: Date.now() };
+    // (Not while the restored place is being gone to: the view is still at the top, and that is not where the reader is.)
+    if (!placeReady.current || restoreTo) return;
+    noteReading();
+    if (!lastPlace.current || lastPlace.current === placeSaved.current) return;
     const timer = setTimeout(saveNow, PLACE_SAVE_MS);
     return () => clearTimeout(timer);
-  }, [zoom, saveNow]);
+  }, [zoom, saveNow]); // eslint-disable-line react-hooks/exhaustive-deps
   // On close: the place last noted is kept now.
   useEffect(() => saveNow, [saveNow]);
 

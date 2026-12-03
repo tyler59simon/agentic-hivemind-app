@@ -3,12 +3,14 @@
 // offered (never applied) when the file changed, and go when the PDF is saved or the changes are discarded.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { PDFDocument } from "pdf-lib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const read = (name: string) => new Uint8Array(readFileSync(join(process.cwd(), "src/features/pdf/fixtures", name)));
-const disk = { bytes: read("ink-note-freetext.pdf"), sha: "sha-1" };
+const disk: { bytes: Uint8Array; sha: string } = { bytes: read("ink-note-freetext.pdf"), sha: "sha-1" };
 const files = new Map<string, unknown>();
 const calls: { cmd: string; key?: string }[] = [];
+const saveBytes = vi.fn(async (..._a: unknown[]) => ({ status: "saved", sha256: "sha-saved", size: 1, mtimeMs: 2 }));
 const annotate = vi.fn(async () => ({ status: "saved", sha256: "sha-saved", size: 1, mtimeMs: 2 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -24,13 +26,13 @@ vi.mock("../../lib/pdf", () => ({
   pdfMeta: vi.fn(async () => ({ sha256: disk.sha, size: disk.bytes.length, mtimeMs: 9, readOnly: null, tooLarge: false, signed: false, certified: null })),
   pdfBytes: vi.fn(async () => disk.bytes),
   pdfAnnotate: (...a: unknown[]) => annotate(...(a as [])),
-  appendPdfMarkup: vi.fn(), restorePdfVersion: vi.fn(), savePdfBytes: vi.fn(),
+  appendPdfMarkup: vi.fn(), restorePdfVersion: vi.fn(), savePdfBytes: (...a: unknown[]) => saveBytes(...(a as [])),
 }));
 vi.mock("../../lib/pdfjs", () => ({ openPdfJsDocument: vi.fn() }));
 
 const store = await import("./store");
 const { pdfDraftKey } = await import("./pdfDraft");
-const { usePdfStore, openPdf, pdfKey, addPdfMarkup, flushPdfDraft, savePdfSession, restorePdfOffer, discardPdfOffer, discardPdfRestored, mutatePdf } = store;
+const { usePdfStore, openPdf, pdfKey, addPdfMarkup, flushPdfDraft, flushPdfDrafts, releasePdf, rotatePdfPage, dismissPdfNotice, savePdfSession, restorePdfOffer, discardPdfOffer, discardPdfRestored, mutatePdf } = store;
 
 const ref = { notebook: "nb", path: "a.pdf" };
 const key = pdfKey(ref);
@@ -52,6 +54,7 @@ beforeEach(() => {
   files.clear();
   calls.length = 0;
   annotate.mockClear();
+  saveBytes.mockClear();
   disk.bytes = read("ink-note-freetext.pdf");
   disk.sha = "sha-1";
 });
@@ -206,5 +209,125 @@ describe("a draft of the unsaved edits", () => {
     const moved = { notebook: "nb", path: "b.pdf" };
     expect(files.has(oldKey)).toBe(false);
     expect((files.get(await pdfDraftKey(moved)) as { target: unknown }).target).toEqual(moved);
+  });
+
+  it("keeps the file's own page list when markup-only changes are applied to a file that gained pages", async () => {
+    await edit();
+    forgetSessions();
+    const longer = await PDFDocument.create();
+    longer.addPage(); longer.addPage();
+    disk.bytes = await longer.save();
+    disk.sha = "sha-2";
+    await openPdf(ref);
+    restorePdfOffer(key);
+    expect(session().edits.pages).toHaveLength(2);
+    expect(session().edits.markups).toEqual([note]);
+    expect(session().draftOffer).toBeNull();
+  });
+
+  it("refuses page edits on a changed file, says why, and keeps the offer and its draft", async () => {
+    await openPdf(ref);
+    rotatePdfPage(key, "base-0", 90);
+    await flushPdfDraft(key);
+    forgetSessions();
+    disk.sha = "sha-2";
+    await openPdf(ref);
+    restorePdfOffer(key);
+    expect(session().offerWhy).toMatch(/page edits/);
+    expect(session().draftOffer).not.toBeNull();
+    expect(session().status).toBe("clean");
+    expect(session().edits.pages[0].rotation).toBe(0);
+    expect(files.has(await draftKey())).toBe(true);
+  });
+
+  it("keeps the draft when its changes are on pages a shorter file no longer has", async () => {
+    const longer = await PDFDocument.create();
+    longer.addPage(); longer.addPage();
+    disk.bytes = await longer.save();
+    await openPdf(ref);
+    addPdfMarkup(key, { ...note, pageId: "base-1" });
+    await flushPdfDraft(key);
+    forgetSessions();
+    disk.bytes = read("ink-note-freetext.pdf");
+    disk.sha = "sha-2";
+    await openPdf(ref);
+    restorePdfOffer(key);
+    expect(session().offerWhy).toMatch(/no longer has/);
+    expect(session().draftOffer).not.toBeNull();
+    expect(files.has(await draftKey())).toBe(true);
+  });
+
+  it("is tied to the file the edits start from when a save ends while the user went on editing", async () => {
+    await openPdf(ref);
+    rotatePdfPage(key, "base-0", 90);
+    saveBytes.mockImplementationOnce(async () => {
+      addPdfMarkup(key, note);
+      return { status: "saved", sha256: "sha-saved", size: 1, mtimeMs: 2 };
+    });
+    expect(await savePdfSession(key)).toBe(true);
+    expect(session().stamp?.sha256).toBe("sha-saved");
+    expect(session().status).toBe("dirty");
+    await flushPdfDraft(key);
+    expect((files.get(await draftKey()) as { stamp: { sha256: string } }).stamp.sha256).toBe("sha-1");
+    // The saved file is on disk now: the draft is offered, not applied, so the rotation is not made twice.
+    forgetSessions();
+    disk.sha = "sha-saved";
+    await openPdf(ref);
+    expect(session().status).toBe("clean");
+    expect(session().edits.pages[0].rotation).toBe(0);
+    expect(session().draftOffer).not.toBeNull();
+  });
+
+  it("is kept while an offer waits and newer edits are saved", async () => {
+    await edit();
+    forgetSessions();
+    disk.sha = "sha-2";
+    await openPdf(ref);
+    addPdfMarkup(key, { ...note, id: "n9" });
+    expect(await savePdfSession(key)).toBe(true);
+    expect(session().status).toBe("clean");
+    expect(session().draftOffer?.edits.markups).toEqual([note]);
+    expect(files.has(await draftKey())).toBe(true);
+  });
+
+  it("is written before the session is released, even inside the 1 second debounce", async () => {
+    await openPdf(ref);
+    addPdfMarkup(key, note);
+    expect(files.has(await draftKey())).toBe(false);
+    releasePdf(key);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(files.has(await draftKey())).toBe(true);
+    expect(session()).toBeUndefined();
+  });
+
+  it("is not written when a session is released because it went to another window", async () => {
+    await openPdf(ref);
+    addPdfMarkup(key, note);
+    releasePdf(key, false);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(files.has(await draftKey())).toBe(false);
+    expect(session()).toBeUndefined();
+  });
+
+  it("is waited for by the quit flush, in flight writes included, and a failed write is reported", async () => {
+    await openPdf(ref);
+    addPdfMarkup(key, note);
+    expect(await flushPdfDrafts()).toEqual([]);
+    expect(files.has(await draftKey())).toBe(true);
+    addPdfMarkup(key, { ...note, id: "huge", text: "x".repeat(33 * 1024 * 1024) });
+    const lines = await flushPdfDrafts();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^a.pdf: .*32 MB/);
+  });
+
+  it("loses its recovery notice buttons once the user makes a new edit", async () => {
+    await edit();
+    forgetSessions();
+    await openPdf(ref);
+    expect(session().notice).not.toBeNull();
+    addPdfMarkup(key, { ...note, id: "n2" });
+    expect(session().notice).toBeNull();
+    dismissPdfNotice(key);
+    expect(session().edits.markups).toHaveLength(2);
   });
 });

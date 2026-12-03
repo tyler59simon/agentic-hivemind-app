@@ -14,7 +14,9 @@ import { drawnTab } from "../documents/viewer";
 import { newPageHere } from "../features/notes/actions";
 import { hasTextColumn, resolveTextZoom, stepTabZoom, useDocZoom, useShownZoom, zoomKindOf } from "../lib/docZoom";
 import { DOC_WIDTHS } from "../lib/fonts";
-import { fileName, isMarkdown } from "../lib/notebooks";
+import { fileName, isMarkdown, isPdf } from "../lib/notebooks";
+import type { FileRef } from "../documents/keys";
+import { discardPdfEdits } from "../features/pdf/store";
 import { announceDocumentLook, useWhitePaper } from "../lib/paper";
 import { firstMatch, useFormat } from "../lib/shortcuts";
 import { useType } from "../lib/typography";
@@ -61,7 +63,7 @@ function twinKeepsEdits(tab: Tab | undefined): boolean {
 /** Close a tab, asking first when it holds unsaved edits. */
 export function useCloseTab() {
   // `lost`: the page's edits cannot be kept as a draft (why), so closing it really drops them (Codex review of 7320d7f, DATA-5).
-  const [asking, setAsking] = useState<{ paneId: string; tabId: string; file?: string; untitled?: boolean; lost?: { key: string; why: string } } | null>(null);
+  const [asking, setAsking] = useState<{ paneId: string; tabId: string; file?: string; untitled?: boolean; lost?: { key: string; why: string }; pdf?: FileRef } | null>(null);
   const closeTab = useWorkspace((s) => s.closeTab);
   const request = (paneId: string, tabId: string) => {
     if (isMoving(tabId)) return; // on its way to another window
@@ -70,16 +72,17 @@ export function useCloseTab() {
     const key = tab?.kind === "file" && tab.file ? keyOf(tab.file) : undefined;
     const doc = key ? useDocuments.getState().docs[key] : undefined;
     const lost = key && doc?.draftError && isUnsaved(doc) ? { key, why: doc.draftError } : undefined;
-    if (ws.dirty[tabId] && !twinKeepsEdits(tab)) setAsking({ paneId, tabId, file: tab?.kind === "file" ? fileName(tab.file?.path ?? "") : tab?.kind === "compare" ? "the compared files" : undefined, untitled: tab?.kind === "new-file", lost });
+    if (ws.dirty[tabId] && !twinKeepsEdits(tab)) setAsking({ paneId, tabId, file: tab?.kind === "file" ? fileName(tab.file?.path ?? "") : tab?.kind === "compare" ? "the compared files" : undefined, untitled: tab?.kind === "new-file", lost, pdf: tab?.kind === "file" && tab.file && isPdf(tab.file.path) ? tab.file : undefined });
     else closeTab(paneId, tabId);
   };
   const dialog = asking && (
     <Confirm title="Discard unsaved changes?" danger action="Discard"
       message={asking.untitled ? "This new text file was never saved. Its text is lost when the tab closes."
         : asking.lost ? `The edits to ${asking.file} are not saved, and Hivemind could not keep them as a draft (${asking.lost.why}). They are lost if you discard them. Cancel, then save the page or save a copy first.`
+        : asking.pdf ? `This tab has changes to ${asking.file} that are not saved. They are lost if you discard them.`
         : asking.file ? `This tab has edits that are not saved to ${asking.file}. A draft is kept, and they come back when you open the page again.`
         : "This tab has edits that are not saved to Living Memory. A draft is kept until you discard it."}
-      onAnswer={(yes) => { if (yes) { if (asking.lost && !shownAgain(asking.lost.key, asking.tabId)) discard(asking.lost.key); closeTab(asking.paneId, asking.tabId); } setAsking(null); }} />
+      onAnswer={(yes) => { if (yes) { if (asking.pdf) discardPdfEdits(asking.pdf); if (asking.lost && !shownAgain(asking.lost.key, asking.tabId)) discard(asking.lost.key); closeTab(asking.paneId, asking.tabId); } setAsking(null); }} />
   );
   return { request, dialog };
 }

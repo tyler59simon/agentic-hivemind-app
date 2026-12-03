@@ -163,6 +163,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
       {session.draftOffer && (
         <div className="banner warn note-banner">
           This PDF changed on disk since unsaved changes to it were kept ({new Date(session.draftOffer.savedAt || 0).toLocaleString()}). They were made to the older file, so they are not applied.
+          {session.offerWhy && <p className="error">{session.offerWhy}</p>}
           <div className="actions">
             <button type="button" disabled={dirty} title={dirty ? "Save or undo your changes first" : undefined} onClick={() => restorePdfOffer(key)}>Apply them to this file</button>
             <button type="button" onClick={() => discardPdfOffer(key)}>Discard them</button>

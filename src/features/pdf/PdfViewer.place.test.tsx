@@ -106,7 +106,7 @@ const { useWorkspace } = await import("../../workspace/store");
 const { useLayout } = await import("../../shell/layout");
 const { usePdfStore, requestPdfPage } = await import("./store");
 const { draftKeyOf } = await import("../../documents/keys");
-const { applyDocZoomDefault, docZoomOf, useDocZooms, useShownZoom } = await import("../../lib/docZoom");
+const { applyDocZoomDefault, docZoomOf, setDocZoomOf, useDocZooms, useShownZoom } = await import("../../lib/docZoom");
 
 let root: Root | null = null;
 let el: HTMLElement;
@@ -220,5 +220,14 @@ describe("the last-read place", () => {
     await mount();
     await settle(100);
     expect(area().scrollTop).toBe(0);
+  });
+
+  it("keeps a zoom change that moved nothing", async () => {
+    await mount();
+    await settle(50);
+    await act(async () => setDocZoomOf(tab(), 1.5));
+    await settle(1100);
+    expect(puts).toHaveLength(1);
+    expect(puts[0].value).toMatchObject({ page: 1, zoom: 1.5 });
   });
 });
