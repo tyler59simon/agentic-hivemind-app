@@ -22,23 +22,23 @@ beforeEach(() => { usePdfStore.setState({ goto: {} }); });
 describe("asking an open PDF tab for a page", () => {
   it.each(["history", "hex"] as const)("openPage brings a tab in %s mode back to View and asks for the page", (mode) => {
     tabIn(mode);
-    openPage(ref, { page: 4 });
+    openPage(ref, { place: { page: 4, annotation: "12R" } });
     expect(tab().mode).toBe("preview");
-    expect(usePdfStore.getState().goto).toEqual({ [pdfKey(ref)]: 4 });
+    expect(usePdfStore.getState().goto).toEqual({ [pdfKey(ref)]: { page: 4, annotation: "12R" } });
   });
 
   it("openPage leaves a tab that is showing pages where it is", () => {
     tabIn("preview");
-    openPage(ref, { page: 2 });
+    openPage(ref, { place: { page: 2 } });
     expect(tab().mode).toBe("preview");
-    expect(usePdfStore.getState().goto).toEqual({ [pdfKey(ref)]: 2 });
+    expect(usePdfStore.getState().goto).toEqual({ [pdfKey(ref)]: { page: 2 } });
   });
 
   it("a page link followed in another window reaches this window's tab through focus-tab", () => {
     tabIn("history");
-    focusTab(["file:nb:Scan.pdf"], 5);
+    focusTab(["file:nb:Scan.pdf"], { page: 5, selection: [3, 1, 4, 9] });
     expect(tab().mode).toBe("preview");
-    expect(usePdfStore.getState().goto).toEqual({ [pdfKey(ref)]: 5 });
+    expect(usePdfStore.getState().goto).toEqual({ [pdfKey(ref)]: { page: 5, selection: [3, 1, 4, 9] } });
   });
 
   it("without a page, nothing is requested", () => {

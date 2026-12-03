@@ -31,7 +31,7 @@ const { useApp } = await import("../../store");
 
 const from = { notebook: "nb-1", path: "Inbox.md" };
 const opened: { tab: Record<string, unknown>; split: boolean }[] = [];
-const pagesAsked: (number | undefined)[] = [];
+const pagesAsked: (unknown)[] = [];
 let root: Root | null = null;
 let go: (target: string, split?: boolean) => Promise<void> = async () => {};
 let goFrom: (target: string, at: string, notebook?: string) => Promise<void> = async () => {};
@@ -54,7 +54,7 @@ beforeEach(async () => {
   files.set("Inbox.md", "Go to [[Plan]] and [[Plan#Part|the plan]], not [[Plan2]] or `[[Plan]]`.\n");
   useWorkspace.setState({
     panes: [{ id: "p0", tabs: [], active: null }], focused: "p0", dirty: {},
-    openTab: ((tab: Record<string, unknown>, opts?: { split?: boolean; page?: number }) => { pagesAsked.push(opts?.page); opened.push({ tab, split: !!opts?.split }); }) as never,
+    openTab: ((tab: Record<string, unknown>, opts?: { split?: boolean; place?: unknown }) => { pagesAsked.push(opts?.place); opened.push({ tab, split: !!opts?.split }); }) as never,
     openNote: ((ref: string, opts?: { split?: boolean }) => { opened.push({ tab: { kind: "note", ref }, split: !!opts?.split }); }) as never,
   });
   useApp.setState({ domain: "other" });
@@ -109,7 +109,13 @@ describe("following a link", () => {
     await act(async () => { await go("Scan.pdf#page=0"); });
     await act(async () => { await go("Scan.pdf"); });
     expect(opened).toHaveLength(4);
-    expect(pagesAsked).toEqual([3, undefined, undefined, undefined]);
+    expect(pagesAsked).toEqual([{ page: 3 }, undefined, undefined, undefined]);
+  });
+
+  it("opens a PDF at the selection or annotation its link names", async () => {
+    await act(async () => { await go("Scan.pdf#page=3&selection=4,0,6,12|a quote"); });
+    await act(async () => { await go("Scan.pdf#page=7&annotation=12R"); });
+    expect(pagesAsked).toEqual([{ page: 3, selection: [4, 0, 6, 12] }, { page: 7, annotation: "12R" }]);
   });
 
   it("a missing page offers to create it, where a new page would go", async () => {

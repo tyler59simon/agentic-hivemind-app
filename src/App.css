@@ -2072,6 +2072,10 @@ button.pdf-note-icon { padding: 0; cursor: pointer; }
 .pdf-annots-filters { display: flex; gap: var(--sp-5); }
 .pdf-annots-filters select { flex: 1; min-width: 0; font-size: .8rem; }
 .pdf-annots-page { margin: var(--sp-8) 0 var(--sp-4); font-size: .8rem; font-weight: 600; text-transform: none; color: var(--muted); }
+.pdf-annots-list li { position: relative; }
+.pdf-annots-copy { position: absolute; top: var(--sp-4); right: var(--sp-4); padding: 2px 4px; opacity: 0; }
+.pdf-annots-list li:hover .pdf-annots-copy, .pdf-annots-copy:focus-visible { opacity: 1; }
+.pdf-text-layer span.link-hit { background: rgba(26, 115, 232, .35); border-radius: 2px; }
 .pdf-annots-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
 .pdf-annots-entry { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: var(--sp-5) var(--sp-7); font-size: .82rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--bg); }
 .pdf-annots-entry.on { border-color: var(--accent); background: var(--accent-soft); }

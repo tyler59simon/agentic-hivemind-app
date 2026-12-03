@@ -191,3 +191,14 @@ describe("action items", () => {
     expect(actionItems(body).map((a) => [a.index, a.done, a.text])).toEqual([[1, false, "Define a durable event key"], [2, true, "Add the dedupe store"]]);
   });
 });
+
+describe("clickTarget for a PDF place", () => {
+  it("hands on a page with a selection or annotation, and nothing for a heading", async () => {
+    const { clickTarget, wikilinks } = await import("./note");
+    const target = (text: string) => clickTarget(wikilinks(text)[0]);
+    expect(target("[[a.pdf#page=3]]")).toBe("a.pdf#page=3");
+    expect(target("[[a.pdf#page=3&selection=1,0,2,5|quote]]")).toBe("a.pdf#page=3&selection=1,0,2,5");
+    expect(target("[[a.pdf#page=3&annotation=12R]]")).toBe("a.pdf#page=3&annotation=12R");
+    expect(target("[[a.md#Heading]]")).toBe("a.md");
+  });
+});

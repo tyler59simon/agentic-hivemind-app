@@ -153,10 +153,10 @@ describe("a document another window holds (DOCOS-1G)", () => {
     expect(invoke).toHaveBeenCalledWith("window_focus", { label: "doc-2" });
   });
 
-  it("carries a PDF page with the request, and says that nothing opened here", () => {
+  it("carries a PDF place with the request, and says that nothing opened here", () => {
     useOtherWindows.setState({ docs: { "doc-2": ["file:nb:Scan.pdf"] } });
-    expect(ws().openTab({ kind: "file", file: { notebook: "nb", path: "Scan.pdf" } }, { page: 3 })).toBe(false);
-    expect(emitTo).toHaveBeenCalledWith("doc-2", "focus-tab", { keys: ["file:nb:Scan.pdf"], page: 3 });
+    expect(ws().openTab({ kind: "file", file: { notebook: "nb", path: "Scan.pdf" } }, { place: { page: 3, selection: [1, 0, 2, 4] } })).toBe(false);
+    expect(emitTo).toHaveBeenCalledWith("doc-2", "focus-tab", { keys: ["file:nb:Scan.pdf"], place: { page: 3, selection: [1, 0, 2, 4] } });
   });
 
   it("does so for a note, and for a split request too", () => {

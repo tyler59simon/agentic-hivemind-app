@@ -1,6 +1,6 @@
 // The annotation sidebar of the PDF tab (PDF-1 Stage D): every annotation of the document by page, with filters and a search box.
 // Acrobat's Comments pane and Obsidian's PDF++ are the references.
-import { Circle, Highlighter, MessageSquare, PenTool, Slash, Square, StickyNote, Strikethrough, Type, Underline } from "lucide-react";
+import { Circle, Highlighter, Link2, MessageSquare, PenTool, Slash, Square, StickyNote, Strikethrough, Type, Underline } from "lucide-react";
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { step } from "../../ui/listKeys";
 import { filterEntries, groupByPage, NO_FILTER, type ListEntry, type ListFilter } from "./annotationEntries";
@@ -12,12 +12,14 @@ const ICONS: Record<string, typeof Square> = {
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}...` : t);
 const dateText = (d: Date) => d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
-export function AnnotationList({ entries, loading, selected, onPick }: {
+export function AnnotationList({ entries, loading, selected, onPick, onCopyLink }: {
   entries: readonly ListEntry[];
   /** The text of the pages is still being read. */
   loading: boolean;
   selected: string | null;
   onPick: (e: ListEntry) => void;
+  /** Copy a wiki link to the annotation; offered for annotations that are in the file. */
+  onCopyLink?: (e: ListEntry) => void;
 }) {
   const [filter, setFilter] = useState<ListFilter>(NO_FILTER);
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -89,6 +91,12 @@ export function AnnotationList({ entries, loading, selected, onPick }: {
                       {e.marked && <span className="pdf-annots-marked">{`"${clip(e.marked, 160)}"`}</span>}
                       {e.text && <span className="pdf-annots-text">{clip(e.text, 240)}</span>}
                     </button>
+                    {onCopyLink && !e.pending && !e.deleted && (
+                      <button type="button" className="pdf-annots-copy" aria-label={`Copy link to ${e.kind} on page ${g.pageIndex + 1}`} title="Copy a link to this annotation"
+                        onClick={() => onCopyLink(e)}>
+                        <Link2 size="0.9em" aria-hidden />
+                      </button>
+                    )}
                   </li>
                 );
               })}

@@ -1,6 +1,6 @@
 # PDF-2: PDF in the notes
 
-Status: design written 2026-12-02. No stage built yet.
+Status: design written 2026-12-02. Stage A is built; the others are not.
 
 The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read real annotations. PDF-2 ties the PDF to the Markdown notes: links that open a PDF at an exact place, highlights pulled into a note, a PDF that remembers where it was left, drafts for unsaved PDF edits, and reading comfort. References: Obsidian core (a `[[x.pdf#page=3]]` link and the PDF embed), the Obsidian PDF++ plugin (selection and annotation links, backlinks, highlight extraction), Acrobat and Edge (night and sepia reading, two-page view, last-read position).
 
@@ -148,3 +148,11 @@ Order: A is first because B to G all want links that open to a place, and E writ
 - `src/lib/note.test.ts` and `src/features/links/resolve.test.ts`: `clickTarget` keeps the new keys, `pdfPlaceOf` reads them.
 
 What needs the running app: that a copied selection link, pasted in a note and followed, marks the text actually selected, at several zooms and on a rotated page and a PDF with ligatures; the flash position; the copy button with the real clipboard; Ctrl+click in a Markdown preview and in live preview.
+
+## Stage A: what was built
+
+- `src/features/pdf/pdfAnchor.ts`: `PdfPlace` (`page`, `selection`, `annotation`), `parsePdfPlace`, `pdfPlaceOf` (a link target), `buildPdfLink`, `linkAlias`, `pageAlias`, `selectionFits` (the miss rule), `selectionOfRange` (a DOM range to `[bi, bo, ei, eo]` over the text layer's elements; a range that ends at the start of an item leaves that item out).
+- The place travels where the page number did: `pdfPageOf` now reads it from `pdfPlaceOf`; `openPage(ref, { place })`, `openTab(..., { place })`, the `focus-tab` event and `focusTab`, `requestPdfPage` and `usePdfStore.goto` (now a `PdfPlace` per file) all carry it. `clickTarget` (`src/lib/note.ts`) and `fragmentOf` (`LinkPreview.tsx`) accept the longer fragment.
+- `PdfViewer.tsx`: `showPlace` takes the request once pages are laid out. A page past the end opens the last page with a toast. A selection is passed to the page card, which checks it against the text items (`selectionFits`), marks the elements from the first to the last item with `link-hit` for 2 seconds and scrolls to the first; a miss gives a toast. An annotation is looked up by pdf.js id on that page, scrolled to and flashed (`revealRect`, shared with the sidebar pick), and selected in Edit mode; a miss gives a toast. The page number in a link is the file's page: `shownIndexOf` finds the card by source page, and copying refuses (toast) for a page that is not in the saved file.
+- Copy: a toolbar button "Copy link" (the selected text on one page when there is some, else the page the reader is on) and a small button on each saved annotation in the sidebar. The link name is `wikiName(path, files)`, where `files` is the notebook's tree passed down from `PdfTab` (`linkFiles`). A PDF opened from outside a notebook refuses with a toast.
+- Marking is by whole text element, as the design says. Not done in Stage A: a keyboard shortcut for Copy link, a context-menu entry, and a paste handler that turns a copied PDF selection into a quote with its link.

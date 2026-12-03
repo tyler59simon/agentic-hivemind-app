@@ -27,25 +27,26 @@ import { folderStart } from "./templateActions";
 import { untitledText } from "./untitled";
 import { toast } from "../../ui/toast";
 import { useWorkspace } from "../../workspace/store";
+import type { PdfPlace } from "../pdf/pdfAnchor";
 import { showPdfPage } from "../pdf/store";
 
 const join = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
 
 /** Open a page in the focused pane (or beside it with `split`). Markdown opens for editing with a live preview. */
-/** `page` (from 1) is a PDF's page to show: here, or in the window that holds the file. */
-export function openPage(ref: FileRef, opts: { split?: boolean; page?: number } = {}) {
+/** `place` is where in a PDF to open it (a page, and a selection or annotation on it): here, or in the window that holds the file. */
+export function openPage(ref: FileRef, opts: { split?: boolean; place?: PdfPlace } = {}) {
   const mode = isMarkdown(ref.path) ? "live"
     : isCanvas(ref.path) || isDrawio(ref.path) || isBase(ref.path) ? "board"
     : isSvg(ref.path) || isDocx(ref.path) || isPdf(ref.path) ? "preview"
     : isMermaid(ref.path) ? "split"
     : "source";
-  const page = isPdf(ref.path) ? opts.page : undefined;
-  const here = useWorkspace.getState().openTab({ kind: "file", file: ref, mode, title: pageTitle(ref.path) }, { split: opts.split, ...(page ? { page } : {}) });
-  if (here === false || !page) return;
+  const place = isPdf(ref.path) ? opts.place : undefined;
+  const here = useWorkspace.getState().openTab({ kind: "file", file: ref, mode, title: pageTitle(ref.path) }, { split: opts.split, ...(place ? { place } : {}) });
+  if (here === false || !place) return;
   const ws = useWorkspace.getState();
   const pane = ws.panes.find((p) => p.id === ws.focused);
   const shown = pane?.tabs.find((t) => t.id === pane.active && t.kind === "file" && t.file?.notebook === ref.notebook && t.file.path === ref.path);
-  if (shown) showPdfPage(shown, page);
+  if (shown) showPdfPage(shown, place);
 }
 
 /** The notebook new pages go into: the focused page's, else the first one. A file opened from outside every notebook

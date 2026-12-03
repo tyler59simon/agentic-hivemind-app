@@ -1,10 +1,10 @@
 // Standalone `.pdf` document tab: View (default) | Edit | History, backed by `pdfjs-dist` and `pdf-lib`.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ellipsis, Save } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { classify } from "../../lib/errors";
 import { fileManager } from "../../lib/platform";
-import { fileName, folderOf, notebooksQuery, pageTitle, revealFile } from "../../lib/notebooks";
+import { fileName, folderOf, notebooksQuery, pageTitle, revealFile, treeQuery } from "../../lib/notebooks";
 import { isLoose } from "../../lib/opens";
 import { Menu } from "../../ui/Menu";
 import { toast } from "../../ui/toast";
@@ -34,6 +34,8 @@ export function PdfTab({ tab }: { tab: Tab }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const loose = isLoose(ref);
+  const tree = useQuery({ ...treeQuery(ref.notebook), enabled: !loose });
+  const files = useMemo(() => (tree.data?.entries ?? []).filter((e) => e.kind !== "dir").map((e) => e.path), [tree.data]);
   const notebook = notebooks.data?.find((n) => n.id === ref.notebook);
   const mode: Mode = tab.mode === "hex" ? "hex" : tab.mode === "edit" || tab.mode === "history" ? tab.mode : "preview";
 
@@ -161,7 +163,7 @@ export function PdfTab({ tab }: { tab: Tab }) {
       ) : (
         <div className="note file-editor">
           <Suspense fallback={<div className="center muted">Loading PDF viewer…</div>}>
-            <PdfViewer tab={tab} file={ref} session={session} editing={mode === "edit" && canEdit} />
+            <PdfViewer tab={tab} file={ref} session={session} editing={mode === "edit" && canEdit} linkFiles={files} />
           </Suspense>
         </div>
       )}

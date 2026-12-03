@@ -203,8 +203,8 @@ describe("the annotation sidebar", () => {
     await openSidebar();
     const sections = [...el.querySelectorAll(".pdf-annots section")];
     expect(sections.map((s) => s.getAttribute("aria-label"))).toEqual(["Page 1", "Page 2"]);
-    expect(sections[0].querySelectorAll("button").length).toBe(2);
-    const [highlight, note] = [...sections[0].querySelectorAll<HTMLButtonElement>("button")];
+    expect(sections[0].querySelectorAll("button[data-key]").length).toBe(2);
+    const [highlight, note] = [...sections[0].querySelectorAll<HTMLButtonElement>("button[data-key]")];
     expect(highlight.dataset.kind).toBe("Highlight");
     expect(highlight.querySelector(".pdf-annots-kind")!.textContent).toBe("Highlight");
     expect(highlight.querySelector(".pdf-annots-meta")!.textContent).toContain("Reviewer");
@@ -215,7 +215,7 @@ describe("the annotation sidebar", () => {
     expect(note.dataset.kind).toBe("Text");
     expect(note.querySelector(".pdf-annots-meta")!.textContent).toContain("Ann");
     expect(note.querySelector(".pdf-annots-text")!.textContent).toBe("remember this");
-    const [strike] = sections[1].querySelectorAll<HTMLButtonElement>("button");
+    const [strike] = sections[1].querySelectorAll<HTMLButtonElement>("button[data-key]");
     expect(strike.dataset.kind).toBe("StrikeOut");
     expect(strike.querySelector(".pdf-annots-marked")!.textContent).toBe('"Chapter two"');
     expect(el.querySelector('.pdf-annots [role="status"]')!.textContent).toBe("3 of 3 annotations");
@@ -630,5 +630,100 @@ describe("links over the editing frames", () => {
   it("are not raised in View mode, where nothing is above them", async () => {
     await mount("preview");
     expect(el.querySelector(".pdf-annot-layer")!.classList.contains("links-over")).toBe(false);
+  });
+});
+
+// PDF-2 Stage A: a link that names a place in the PDF, and the links the viewer copies.
+describe("links to a place in the PDF", () => {
+  const ask = async (place: import("./pdfAnchor").PdfPlace) => {
+    const { requestPdfPage } = await import("./store");
+    await act(async () => requestPdfPage(FILE, place));
+  };
+  const written: string[] = [];
+  beforeEach(() => {
+    written.length = 0;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => { written.push(t); } } });
+    window.getSelection()?.removeAllRanges();
+  });
+  const openSidebar = async () => { await act(async () => toolbarButton("Annotations").click()); await until(() => el.querySelector(".pdf-annots-entry")); };
+  const highlightKey = () => el.querySelector<HTMLElement>('.pdf-annots-entry[data-kind="Highlight"]')!.dataset.key!;
+
+  it("marks the text a selection link names, and takes the request", async () => {
+    await mount("preview");
+    await ask({ page: 1, selection: [0, 6, 0, 10] });
+    await until(() => el.querySelector(".pdf-text-layer span.link-hit"));
+    expect(el.querySelectorAll(".pdf-text-layer span.link-hit")).toHaveLength(1);
+    expect(usePdfStore.getState().goto).toEqual({});
+    expect(toasts()).toEqual([]);
+  });
+
+  it("opens the page and says so when the selection no longer fits the text", async () => {
+    await mount("preview");
+    await ask({ page: 2, selection: [0, 0, 5, 3] });
+    await until(() => toasts().length);
+    expect(toasts()).toEqual(["That selection is no longer in this PDF. The page is shown."]);
+    expect(el.querySelector(".pdf-text-layer span.link-hit")).toBeNull();
+  });
+
+  it("flashes the annotation a link names", async () => {
+    await mount("preview");
+    await openSidebar();
+    const id = highlightKey();
+    await ask({ page: 1, annotation: id });
+    await until(() => el.querySelector(".pdf-flash"));
+    expect(toasts()).toEqual([]);
+  });
+
+  it("selects the annotation in Edit mode", async () => {
+    await mount("edit");
+    await openSidebar();
+    const id = highlightKey();
+    await ask({ page: 1, annotation: id });
+    await until(() => el.querySelector(".pdf-flash"));
+    expect(el.querySelector(`.pdf-annots-entry.on[data-key="${id}"]`)).not.toBeNull();
+  });
+
+  it("opens the page and says so when the annotation is gone, or the page is past the end", async () => {
+    await mount("preview");
+    await ask({ page: 1, annotation: "999R" });
+    await until(() => toasts().length);
+    expect(toasts()).toEqual(["That annotation is no longer in this PDF. The page is shown."]);
+    useToasts.setState({ items: [] });
+    await ask({ page: 9 });
+    await until(() => toasts().length);
+    expect(toasts()).toEqual(["This PDF has 2 pages, so page 9 was not found."]);
+    expect(pageText()).toBe("2 / 2");
+  });
+
+  it("copies a link to the page the reader is on", async () => {
+    await mount("preview");
+    await act(async () => toolbarButton("Copy link").click());
+    await until(() => written.length);
+    expect(written).toEqual(["[[Report.pdf#page=1|Report.pdf, p. 1]]"]);
+    expect(toasts()).toEqual(["Link copied"]);
+  });
+
+  it("copies a link to the selected text, with the text as the alias", async () => {
+    await mount("preview");
+    const text = el.querySelector(".pdf-text-layer span")!.firstChild!;
+    await act(async () => { window.getSelection()!.setBaseAndExtent(text, 6, text, 10); });
+    await act(async () => toolbarButton("Copy link").click());
+    await until(() => written.length);
+    expect(written).toEqual(["[[Report.pdf#page=1&selection=0,6,0,10|beta]]"]);
+  });
+
+  it("copies a link to an annotation from the sidebar", async () => {
+    await mount("preview");
+    await openSidebar();
+    const id = highlightKey();
+    await act(async () => el.querySelector<HTMLButtonElement>('button[aria-label^="Copy link to highlight"]')!.click());
+    await until(() => written.length);
+    expect(written).toEqual([`[[Report.pdf#page=1&annotation=${id}|beta]]`]);
+  });
+
+  it("offers the copy button for each annotation that is in the file", async () => {
+    await mount("preview");
+    await openSidebar();
+    expect(el.querySelectorAll(".pdf-annots-copy")).toHaveLength(3);
   });
 });

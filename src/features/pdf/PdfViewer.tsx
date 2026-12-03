@@ -5,7 +5,7 @@ import type { PDFDocumentProxy, PDFPageProxy, PageViewport, RenderTask } from "p
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronLeft, ChevronRight, Eraser, FilePlus, Files, Highlighter, ImagePlus,
-  Layers, MessageSquare, Move, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
+  Layers, Link2, MessageSquare, Move, PenTool, Redo2, RotateCcw, RotateCw, Search, Slash, Square, StickyNote, Strikethrough,
   Trash2, Type, Underline, Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +26,8 @@ import { extractPdfPageSpecs, type PdfAnnotEdit, type PdfAnnotation, type PdfFor
 import { annotKind, editLabel, markupLabel, markupOpacity, rectsToQuads, selectionInLayer, unsupportedChars } from "./markup";
 import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, noteAnnotations, nonEmptyDivs, noteTitle, pageLinkService, selectableAnnotations, textNotes, type NoteData } from "./pageLayers";
 import { AnnotationList } from "./AnnotationList";
+import { buildPdfLink, linkAlias, pageAlias, selectionFits, selectionOfRange, type PdfPlace, type PdfSelection } from "./pdfAnchor";
+import { wikiName } from "../embeds/syntax";
 import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex, type FileAnnot, type ListEntry, type PageAnnots } from "./annotationEntries";
 import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
 import { SignatureModal } from "./SignatureModal";
@@ -46,6 +48,8 @@ const MARKUP_SUBTYPE: Record<MarkupTool, PdfMarkup["subtype"]> = { highlight: "H
 const isMarkupTool = (t: Tool): t is MarkupTool => t === "highlight" || t === "underline" || t === "strikeout";
 /** Selection to quads for one page: the viewer asks every page card that is drawn. */
 type MarkupSource = (range: Range) => { quads: number[]; text: string };
+/** The selection a range makes in one page card, or null when it is not in that card. */
+type AnchorSource = (range: Range) => PdfSelection | null;
 
 const COLORS = ["#fef08a", "#bbf7d0", "#bfdbfe", "#fecaca", "#dc2626", "#1a73e8", "#111827"];
 const RANGE_CHUNK = 256 * 1024;
@@ -63,6 +67,8 @@ export interface PdfViewerProps {
   file: FileRef;
   session: PdfSession;
   editing: boolean;
+  /** The files of the PDF's notebook, so a copied link uses the file name when it is unique (`wikiName`). */
+  linkFiles?: readonly string[];
 }
 
 interface CoordMapper {
@@ -259,6 +265,11 @@ interface PageCardProps {
   /** The annotation the sidebar just pointed at: it flashes briefly. */
   flash: { key: string; pageId: string; rect: number[]; rev: number } | null;
   registerMarkupSource: (pageId: string, source: MarkupSource | null) => void;
+  /** Asks the card for the selection a DOM range makes in its text (for "Copy link to selection"). */
+  registerAnchorSource: (pageId: string, source: AnchorSource | null) => void;
+  /** A link named a selection on this page: its elements are marked for a moment; `onAnchorDone` says whether it still fits the text. */
+  anchor: { selection: PdfSelection; rev: number } | null;
+  onAnchorDone: (rev: number, found: boolean) => void;
   onSelectAnn: (id: string | null) => void;
   onAddMarkup: (m: PdfMarkup) => void;
   onUpdateMarkup: (id: string, patch: Partial<PdfMarkup>, typing?: string) => void;
@@ -275,7 +286,7 @@ interface PageCardProps {
 
 function PdfPageCard({
   spec, index, inWindow, baseDoc, mergedDocs, scale, displayScale, editing, tool, color, selectedAnn,
-  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, locked, canEditExisting, formsLocked, linksLive, onLink, resolveLink, flash, registerMarkupSource,
+  annotations, formFields, formValues, matchedSpans, activeMatchSpans, markups, changes, locked, canEditExisting, formsLocked, linksLive, onLink, resolveLink, flash, registerMarkupSource, registerAnchorSource, anchor, onAnchorDone,
   onSelectAnn, onAddMarkup, onUpdateMarkup, onRemoveMarkup, onChangeExisting, onToolDone, onPageSize, onAddAnn, onUpdateAnn, onDeleteAnn, onFormChange,
 }: PageCardProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -297,6 +308,8 @@ function PdfPageCard({
   const annotHostRef = useRef<HTMLDivElement>(null);
   /** The text layer's elements in the numbering of the search: one for each item with text. */
   const textDivsRef = useRef<HTMLElement[]>([]);
+  /** Every element of the layer and its item text, empty items included: the numbering of `selection=` in a link. */
+  const itemsRef = useRef<{ divs: HTMLElement[]; strings: string[] } | null>(null);
   const [textRev, setTextRev] = useState(0);
   const [draftInk, setDraftInk] = useState<{ x: number; y: number }[] | null>(null);
   const [draftBox, setDraftBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -321,6 +334,10 @@ function PdfPageCard({
     });
     return () => registerMarkupSource(spec.id, null);
   }, [spec.id, registerMarkupSource]);
+  useEffect(() => {
+    registerAnchorSource(spec.id, (range) => (itemsRef.current ? selectionOfRange(range, itemsRef.current.divs) : null));
+    return () => registerAnchorSource(spec.id, null);
+  }, [spec.id, registerAnchorSource]);
 
   const srcDoc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
   // What a click on a link needs to know, read when it happens.
@@ -437,6 +454,7 @@ function PdfPageCard({
       try { await layer.render(); } catch { return; }
       if (cancelled) return;
       textDivsRef.current = nonEmptyDivs(layer.textContentItemsStr, layer.textDivs);
+      itemsRef.current = { divs: layer.textDivs, strings: layer.textContentItemsStr };
       setTextRev((r) => r + 1);
     })();
     return () => {
@@ -444,8 +462,23 @@ function PdfPageCard({
       layer?.cancel();
       host.replaceChildren();
       textDivsRef.current = [];
+      itemsRef.current = null;
     };
   }, [layerSrc]);
+
+  // A link named a selection: scroll to it and mark its elements for two seconds. A selection that no longer fits the page's text is a miss.
+  useEffect(() => {
+    const items = itemsRef.current;
+    if (!anchor || !items) return;
+    const [bi, , ei] = anchor.selection;
+    if (!selectionFits(anchor.selection, items.strings)) { onAnchorDone(anchor.rev, false); return; }
+    const marked = items.divs.slice(bi, ei + 1);
+    marked.forEach((d) => d.classList.add("link-hit"));
+    marked[0]?.scrollIntoView?.({ block: "center", inline: "nearest" });
+    onAnchorDone(anchor.rev, true);
+    const t = setTimeout(() => marked.forEach((d) => d.classList.remove("link-hit")), 2000);
+    return () => { clearTimeout(t); marked.forEach((d) => d.classList.remove("link-hit")); };
+  }, [anchor, textRev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Search hits are classes on the text layer's elements.
   useEffect(() => {
@@ -1285,7 +1318,7 @@ function restoreAnchor(area: HTMLElement | null, at: ReadingAnchor): void {
   area.scrollLeft = Math.max(0, at.across * area.scrollWidth - area.clientWidth / 2);
 }
 
-export default function PdfViewer({ tab, file, session, editing }: PdfViewerProps) {
+export default function PdfViewer({ tab, file, session, editing, linkFiles }: PdfViewerProps) {
   const key = pdfKey(file);
   const scrollRef = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
@@ -1320,6 +1353,18 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
   const registerMarkupSource = useCallback((pageId: string, source: MarkupSource | null) => {
     if (source) markupSources.current.set(pageId, source);
     else markupSources.current.delete(pageId);
+  }, []);
+  const anchorSources = useRef(new Map<string, AnchorSource>());
+  const registerAnchorSource = useCallback((pageId: string, source: AnchorSource | null) => {
+    if (source) anchorSources.current.set(pageId, source);
+    else anchorSources.current.delete(pageId);
+  }, []);
+  /** The selection a link just named, on one page; the card marks it. */
+  const [linkSel, setLinkSel] = useState<{ pageId: string; selection: PdfSelection; rev: number } | null>(null);
+  const onAnchorDone = useCallback((rev: number, found: boolean) => {
+    if (found) return;
+    setLinkSel((cur) => (cur?.rev === rev ? null : cur));
+    toast("That selection is no longer in this PDF. The page is shown.", "warn");
   }, []);
 
   // Where the last jump is to end up. A page far from the reader is laid out at its real size only once it has been drawn, which moves
@@ -1571,13 +1616,8 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     scrollRef.current?.querySelector(`[data-pdf-page="${clamped + 1}"]`)?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
   }, [pages.length]);
 
-  // A `[[file.pdf#page=3]]` link asked for a page: show it once the pages are laid out, then forget the request.
-  const wantedPage = usePdfStore((s) => s.goto[key]);
-  useEffect(() => {
-    if (!wantedPage || !baseDoc || !pages.length) return;
-    jumpToPage(wantedPage - 1);
-    clearPdfPage(key);
-  }, [wantedPage, baseDoc, pages.length, jumpToPage, key]);
+  // A `[[file.pdf#page=3...]]` link asked for a place: taken once the pages are laid out (see `showPlace`, further down).
+  const wantedPlace = usePdfStore((s) => s.goto[key]);
 
   // Links, back and forward, and the annotation sidebar (PDF-1 Stage D).
   const nav = useRef(new NavStack());
@@ -1776,18 +1816,101 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
     if (editing) { setTool("select"); setSelectedAnn(e.deleted ? null : e.key); }
     const idx = pages.findIndex((p) => p.id === e.pageId);
     if (idx < 0) return;
+    await revealRect(idx, e.key, e.rect);
+  };
+
+  /** Scroll the box `rect` (user space) of page `idx` to 60 px under the top of the area and flash a frame on it. */
+  const revealRect = async (idx: number, annotKey: string, rect: number[]) => {
     const spec = pages[idx];
     const doc = spec.source === "base" ? baseDoc : spec.source === "merged" && spec.mergedIndex !== undefined ? mergedDocs[spec.mergedIndex] ?? null : null;
     let to: { fy: number; fx?: number } = { fy: 0 };
     if (spec.source === "blank") {
       const m = makeBlankMapper(1, spec.rotation);
-      const at = m.toView(e.rect[0], e.rect[3]);
+      const at = m.toView(rect[0], rect[3]);
       to = { fy: at.y / m.height, fx: at.x / m.width };
     } else if (doc) {
-      to = await fractionIn(doc, spec, { x: e.rect[0], y: e.rect[3] });
+      to = await fractionIn(doc, spec, { x: rect[0], y: rect[3] });
     }
     scrollToPos(idx, to.fy, 60, undefined, to.fx);
-    setFlash({ key: e.key, pageId: e.pageId, rect: e.rect, rev: Date.now() });
+    setFlash({ key: annotKey, pageId: spec.id, rect, rev: Date.now() });
+  };
+
+  /** The index in the document as shown of page `page` (from 1) of the file; the shown order can differ after page edits. */
+  const shownIndexOf = (page: number) => {
+    const at = pages.findIndex((p) => p.source === "base" && p.sourcePageIndex === page - 1);
+    return at >= 0 ? at : page - 1;
+  };
+
+  /** Show a place a link named: its page, then the selection (marked for a moment) or the annotation (flashed, and selected in Edit
+   *  mode). What no longer exists in the file is said in a toast and the page is shown. */
+  const showPlace = async (place: PdfPlace) => {
+    if (!pages.length) return;
+    let idx = shownIndexOf(place.page);
+    if (idx >= pages.length) {
+      toast(`This PDF has ${pages.length} ${pages.length === 1 ? "page" : "pages"}, so page ${place.page} was not found.`, "warn");
+      idx = pages.length - 1;
+    } else if (place.annotation) {
+      const spec = pages[idx];
+      const doc = spec.source === "base" ? baseDoc : null;
+      const page = doc && spec.sourcePageIndex !== undefined ? await doc.getPage(spec.sourcePageIndex + 1).catch(() => null) : null;
+      const found = page ? (await annotationsOf(page)).find((a) => a.id === place.annotation && isListed(a as FileAnnot)) : undefined;
+      if (found?.rect) {
+        if (editing && selectableAnnotations([found]).length) { setTool("select"); setSelectedAnn(found.id); }
+        await revealRect(idx, found.id, found.rect);
+        return;
+      }
+      toast("That annotation is no longer in this PDF. The page is shown.", "warn");
+    } else if (place.selection) {
+      setLinkSel({ pageId: pages[idx].id, selection: place.selection, rev: Date.now() });
+    }
+    jumpToPage(idx);
+  };
+  useEffect(() => {
+    if (!wantedPlace || !baseDoc || !pages.length) return;
+    clearPdfPage(key);
+    void showPlace(wantedPlace);
+  }, [wantedPlace, baseDoc, pages.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Copy link (PDF-2 Stage A): a wiki link to the page, the selected text or an annotation, as Markdown to paste into a note.
+  const copyLink = async (place: PdfPlace, alias: string) => {
+    if (isLoose(file)) { toast("This PDF is not in a notebook, so a link to it would not open. Move it into a notebook first.", "warn"); return; }
+    const name = wikiName(file.path, linkFiles ?? []);
+    try {
+      await navigator.clipboard.writeText(buildPdfLink(name, place, alias || pageAlias(name, place.page)));
+      toast("Link copied");
+    } catch {
+      toast("The link could not be copied.", "error");
+    }
+  };
+  /** The page number in the file of the card at `idx`; null (with a toast) for a page that is not in the file yet. */
+  const filePageOf = (idx: number): number | null => {
+    const spec = pages[idx];
+    if (spec?.source === "base" && spec.sourcePageIndex !== undefined) return spec.sourcePageIndex + 1;
+    toast("This page is not in the saved file yet, so a link to it would not match. Save the PDF first.", "warn");
+    return null;
+  };
+  /** The link of the toolbar: to the selected text when there is some in the pages, else to the page the reader is on. */
+  const copyHereLink = () => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.rangeCount && scrollRef.current?.contains(sel.anchorNode)) {
+      const range = sel.getRangeAt(0);
+      for (let i = 0; i < pages.length; i++) {
+        const selection = anchorSources.current.get(pages[i].id)?.(range);
+        if (!selection) continue;
+        const page = filePageOf(i);
+        if (page !== null) void copyLink({ page, selection }, linkAlias(sel.toString()));
+        return;
+      }
+      toast("Select text on one page to link to it.", "warn");
+      return;
+    }
+    const page = filePageOf(activePage);
+    if (page !== null) void copyLink({ page }, "");
+  };
+  const copyEntryLink = (e: ListEntry) => {
+    const idx = pages.findIndex((p) => p.id === e.pageId);
+    const page = idx < 0 ? null : filePageOf(idx);
+    if (page !== null) void copyLink({ page, annotation: e.key }, e.marked || e.text);
   };
 
   // Full-document asynchronous text search across all pages (including unrendered pages).
@@ -2007,6 +2130,9 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
         <span className="canvas-sep" aria-hidden />
         <TabZoomControl tab={tab} paged />
         <span className="canvas-sep" aria-hidden />
+        <button type="button" onClick={copyHereLink} title="Copy a link to the selected text, or to this page, to paste into a note">
+          <Link2 size="1em" aria-hidden /> Copy link
+        </button>
         <button type="button" className={searchOpen ? "on" : ""} onClick={() => setSearchOpen(!searchOpen)} title="Find in PDF (Ctrl+F)">
           <Search size="1em" aria-hidden /> Find
         </button>
@@ -2091,7 +2217,7 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
         {shownSidebar && (
           <aside className={`pdf-sidebar${shownSidebar === "comments" ? " wide" : ""}`} aria-label={shownSidebar === "outline" ? "Outline" : shownSidebar === "comments" ? "Annotations" : "Pages"}>
             {shownSidebar === "comments" ? (
-              <AnnotationList entries={listEntries} loading={listLoading} selected={editing ? selectedAnn : pickedKey} onPick={(e) => void pickEntry(e)} />
+              <AnnotationList entries={listEntries} loading={listLoading} selected={editing ? selectedAnn : pickedKey} onPick={(e) => void pickEntry(e)} onCopyLink={copyEntryLink} />
             ) : shownSidebar === "outline" ? (
               <ul className="pdf-outline">
                 {outline.map((item, i) => (
@@ -2167,6 +2293,9 @@ export default function PdfViewer({ tab, file, session, editing }: PdfViewerProp
                 resolveLink={resolveLink}
                 flash={flash}
                 registerMarkupSource={registerMarkupSource}
+                registerAnchorSource={registerAnchorSource}
+                anchor={linkSel && linkSel.pageId === spec.id ? linkSel : null}
+                onAnchorDone={onAnchorDone}
                 onSelectAnn={setSelectedAnn}
                 onAddMarkup={(m) => addPdfMarkup(key, m)}
                 onUpdateMarkup={(id, patch, typing) => updatePdfMarkup(key, id, patch, typing)}

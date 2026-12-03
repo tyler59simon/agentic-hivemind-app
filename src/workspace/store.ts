@@ -8,6 +8,7 @@ import { defaultMode } from "../lib/appearance";
 import { emitTo } from "@tauri-apps/api/event";
 import { safeStorage, useApp } from "../store";
 import { docKeysOfTab, isPopout, ownerOfTab, windowFocus, windowLabel } from "../lib/windows";
+import type { PdfPlace } from "../features/pdf/pdfAnchor";
 import { toast } from "../ui/toast";
 
 export type Mode = "reading" | "live" | "source" | "history" | "bigfile" | "hex" | "board" | "preview" | "split" | "edit";
@@ -40,9 +41,9 @@ interface WorkspaceState {
   dirty: Record<string, boolean>;          // tab id -> unsaved edits (not persisted)
   reveal: { tabId: string; line: number; col?: number; at: number } | null; // outline -> scroll request (col: where the cursor lands on the line)
   openNote: (ref: string, opts?: { split?: boolean; mode?: Mode; title?: string }) => void;
-  /** Open a tab, or show the one that is open. `page` (a PDF's page, from 1) goes with the request to another window when that
+  /** Open a tab, or show the one that is open. `place` (where in a PDF to show it) goes with the request to another window when that
    *  window holds the file. Returns false when another window has it (this window then shows nothing). */
-  openTab: (tab: Omit<Tab, "id">, opts?: { split?: boolean; page?: number }) => boolean | void;
+  openTab: (tab: Omit<Tab, "id">, opts?: { split?: boolean; place?: PdfPlace }) => boolean | void;
   /** Add tabs that came from another window, with the ids they had, to `paneId` (else the focused pane); the last one shows. */
   insertTabs: (tabs: Tab[], paneId?: string) => void;
   /** Move a tab to `paneId` at `index` (its place among that pane's tabs as they are now, so 0 is first and the tab count is last;
@@ -130,7 +131,7 @@ export const useWorkspace = create<WorkspaceState>()(persist((set, get) => {
       const owner = ownerOfTab(tab);
       if (owner) {
         if (tab.kind === "compare") toast("A file of this comparison is open in another window. Close it there, or compare in that window.", "error");
-        else { void emitTo(owner.label, "focus-tab", { keys: docKeysOfTab(tab), ...(opts.page ? { page: opts.page } : {}) }).catch(() => undefined); void windowFocus(owner.label).catch(() => undefined); }
+        else { void emitTo(owner.label, "focus-tab", { keys: docKeysOfTab(tab), ...(opts.place ? { place: opts.place } : {}) }).catch(() => undefined); void windowFocus(owner.label).catch(() => undefined); }
         return false;
       }
       showTab();

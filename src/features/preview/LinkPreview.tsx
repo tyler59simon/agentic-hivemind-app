@@ -27,7 +27,7 @@ export function fragmentOf(target: string): { heading?: string; blockId?: string
   const at = bar.indexOf("#");
   if (at < 0) return {};
   const rest = bar.slice(at + 1).trim();
-  if (!rest || /^page=\d+$/.test(rest)) return {};
+  if (!rest || /^page=\d+(&.*)?$/.test(rest)) return {};
   return rest.startsWith("^") ? { blockId: rest.slice(1) } : { heading: rest };
 }
 

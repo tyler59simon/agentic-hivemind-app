@@ -7,6 +7,7 @@ import { appendPdfMarkup, pdfAnnotate, pdfBytes, pdfMeta, restorePdfVersion, sav
 import type { Stamp } from "../../lib/notebooks";
 import { useWorkspace } from "../../workspace/store";
 import { annotTarget, markupOpacity } from "./markup";
+import type { PdfPlace } from "./pdfAnchor";
 import type { PdfAnnotEdit, PdfAnnotation, PdfEdits, PdfFormFieldInfo, PdfMarkup, PdfPageSpec } from "./pdfWriter";
 
 export type PdfStatus = "loading" | "clean" | "dirty" | "saving" | "stale" | "readOnly" | "error";
@@ -66,22 +67,23 @@ const initial: PdfSession = {
 interface PdfStoreState {
   sessions: Record<string, PdfSession>;
   refs: Record<string, FileRef>;
-  /** A page (from 1) a link asked a PDF tab to show; the viewer takes it once it has drawn the pages. */
-  goto: Record<string, number>;
+  /** Where a link asked a PDF tab to open (a page, and a selection or annotation on it); the viewer takes it once it has drawn the pages. */
+  goto: Record<string, PdfPlace>;
 }
 
 export const usePdfStore = create<PdfStoreState>(() => ({ sessions: {}, refs: {}, goto: {} }));
 
-/** Ask the viewer of `ref` to scroll to `page` (from 1), now or when it opens. */
-export function requestPdfPage(ref: FileRef, page: number) {
-  usePdfStore.setState((s) => ({ goto: { ...s.goto, [pdfKey(ref)]: page } }));
+/** Ask the viewer of `ref` to show `place` (a page from 1, or a full place), now or when it opens. */
+export function requestPdfPage(ref: FileRef, place: number | PdfPlace) {
+  const at = typeof place === "number" ? { page: place } : place;
+  usePdfStore.setState((s) => ({ goto: { ...s.goto, [pdfKey(ref)]: at } }));
 }
 
-/** Show page `page` of the PDF tab `tab`: History and Hex do not draw pages, so such a tab goes back to View first. */
-export function showPdfPage(tab: { id: string; file?: FileRef; mode?: string }, page: number) {
+/** Show `place` of the PDF tab `tab`: History and Hex do not draw pages, so such a tab goes back to View first. */
+export function showPdfPage(tab: { id: string; file?: FileRef; mode?: string }, place: number | PdfPlace) {
   if (!tab.file) return;
   if (tab.mode === "history" || tab.mode === "hex") useWorkspace.getState().updateTab(tab.id, { mode: "preview" });
-  requestPdfPage(tab.file, page);
+  requestPdfPage(tab.file, place);
 }
 
 /** The viewer has acted on the request for `key`. */
