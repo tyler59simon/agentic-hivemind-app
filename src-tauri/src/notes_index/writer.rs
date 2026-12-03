@@ -251,7 +251,7 @@ pub fn index_file_with(conn: &Connection, sem: &Semantic, reach: &Reach, noteboo
     let mut page = extract::extract(kind, name, &bytes);
     let pdf = (kind == "pdf").then(|| super::pdftext::read(engine, &bytes, size, hash.is_empty()));
     if let Some(pdf) = &pdf {
-        page.body = pdf.texts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\u{c}");
+        page.body = pdf.texts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     }
     conn.execute(
         "INSERT INTO pages (notebook, path, kind, title, sha256, size, mtime_ms, ctime_ms, indexed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
@@ -323,7 +323,9 @@ pub fn index_file_with(conn: &Connection, sem: &Semantic, reach: &Reach, noteboo
             insert.execute(params![id, n, text]).map_err(sql)?;
         }
     }
-    store_units(conn, sem, id, &units::cut(&page.title, &page.lines))?;
+    // A PDF has no structure to cut and its title is a file name: no meaning-search units (and no re-reading to embed one).
+    let cut = if kind == "pdf" { Vec::new() } else { units::cut(&page.title, &page.lines) };
+    store_units(conn, sem, id, &cut)?;
     Ok(Outcome::Indexed)
 }
 
@@ -716,7 +718,14 @@ mod tests {
 
     impl Drop for Setup {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            // The database files stay locked on Windows while a connection is open.
+            drop(std::mem::replace(&mut self.conn, Connection::open_in_memory().unwrap()));
+            for _ in 0..100 {
+                if std::fs::remove_dir_all(&self.dir).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 
@@ -773,6 +782,30 @@ mod tests {
         assert_eq!(s.status().0, "ok");
         assert_eq!(s.found("hidden"), ["pdf:a.pdf"]);
         assert_eq!(s.index(Mode::Scan, Ok(&Fake)), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn a_page_break_is_a_line_break_and_a_pdf_has_no_meaning_search_units() {
+        use super::super::{scan::Post, syntax::parse};
+        let s = setup();
+        s.put(b"alpha\x0cbeta");
+        s.index(Mode::Scan, Ok(&Fake));
+        let body: String = s.conn.query_row("SELECT body FROM fts", [], |r| r.get(0)).unwrap();
+        assert!(Post::compile(&parse("line:(alpha beta)").unwrap()).find(&body, "").is_none(), "alpha and beta are on different pages");
+        assert!(Post::compile(&parse("line:alpha").unwrap()).find(&body, "").is_some());
+        assert_eq!(body.lines().count(), 2);
+        let units: i64 = s.conn.query_row("SELECT count(*) FROM units", [], |r| r.get(0)).unwrap();
+        assert_eq!(units, 0);
+    }
+
+    #[test]
+    fn the_test_folder_is_removed_when_the_setup_is_dropped() {
+        let s = setup();
+        s.put(b"text");
+        s.index(Mode::Scan, Ok(&Fake));
+        let dir = s.dir.clone();
+        drop(s);
+        assert!(!dir.exists(), "{} is left behind", dir.display());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! library.
 use pdfium_render::prelude::{Pdfium, PdfiumError};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Pages read per file, text kept per page and per file, and time spent on one file. A file over a limit keeps the pages read so
@@ -122,6 +122,7 @@ pub fn collect(total: usize, limits: &Limits, mut read: impl FnMut(usize) -> Res
     let (mut used, mut indexed) = (0usize, 0usize);
     let mut stopped: Option<String> = None;
     let mut failure: Option<String> = None;
+    let mut clipped: Option<String> = None;
     for i in 0..total {
         if i >= limits.pages {
             stopped = Some(format!("only the first {} pages are read", limits.pages));
@@ -135,11 +136,15 @@ pub fn collect(total: usize, limits: &Limits, mut read: impl FnMut(usize) -> Res
             stopped = Some(format!("the text limit of {} bytes was reached", limits.text));
             break;
         }
-        indexed += 1;
         match read(i) {
             Ok(raw) => {
+                indexed += 1;
                 let mut text = normalize(&raw);
-                cut(&mut text, limits.page_text.min(limits.text - used));
+                let room = limits.page_text.min(limits.text - used);
+                if text.len() > room {
+                    clipped.get_or_insert(format!("the text of page {} was cut at {room} bytes", i + 1));
+                }
+                cut(&mut text, room);
                 if !text.is_empty() {
                     used += text.len();
                     texts.push((i as u32 + 1, text));
@@ -150,11 +155,13 @@ pub fn collect(total: usize, limits: &Limits, mut read: impl FnMut(usize) -> Res
             }
         }
     }
-    let (status, note) = match (stopped, texts.is_empty(), failure) {
+    let (status, note) = match (stopped.or(clipped), texts.is_empty(), failure) {
         (Some(why), _, _) => (Status::Truncated, why),
         (None, true, Some(why)) => (Status::Error, why),
         (None, true, None) => (Status::Empty, "no page has text".to_string()),
-        (None, false, _) => (Status::Ok, String::new()),
+        // Some pages could not be read: the text of the others is in, and the note says what went wrong.
+        (None, false, Some(why)) => (Status::Ok, format!("some pages could not be read: {why}")),
+        (None, false, None) => (Status::Ok, String::new()),
     };
     Extracted { pages: total as u32, indexed: indexed as u32, texts, status, note }
 }
@@ -178,7 +185,8 @@ impl Engine for PdfiumEngine {
         collect(pages.len() as usize, limits, |i| {
             let page = pages.get(i as i32).map_err(|e: PdfiumError| format!("page {}: {e:?}", i + 1))?;
             let text = page.text().map_err(|e| format!("page {}: {e:?}", i + 1))?;
-            Ok(text.all())
+            // `all()` asks for the rectangle (0, 0, width, height), which misses a rotated page and a MediaBox that does not start at 0.
+            Ok(text.chars().iter().filter_map(|c| c.unicode_char()).collect())
         })
     }
 }
@@ -213,17 +221,52 @@ fn load() -> Result<Box<dyn Engine>, String> {
 
 /// The engine, loaded on first use, or why there is none. The reason is logged once.
 pub fn engine() -> Result<&'static dyn Engine, &'static str> {
-    static ENGINE: OnceLock<Result<Box<dyn Engine>, String>> = OnceLock::new();
-    match ENGINE.get_or_init(|| {
+    static SLOT: Mutex<Slot> = Mutex::new(Slot { engine: None, failed: None });
+    let mut slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    resolve(&mut slot, Instant::now(), RETRY_EVERY, || {
         let loaded = load();
         match &loaded {
             Ok(_) => log::info!("PDFium loaded: PDF text is indexed"),
             Err(why) => log::info!("PDF text is not indexed: {why}"),
         }
         loaded
-    }) {
-        Ok(engine) => Ok(engine.as_ref()),
-        Err(why) => Err(why.as_str()),
+    })
+}
+
+/// A failed load is tried again on a later indexing pass, but not more often than this.
+const RETRY_EVERY: Duration = Duration::from_secs(60);
+
+/// A load that worked is kept for the life of the process; one that failed is kept as its reason and the time it was tried.
+pub struct Slot {
+    engine: Option<&'static dyn Engine>,
+    failed: Option<(Instant, &'static str)>,
+}
+
+fn resolve(slot: &mut Slot, now: Instant, every: Duration, load: impl FnOnce() -> Result<Box<dyn Engine>, String>) -> Result<&'static dyn Engine, &'static str> {
+    if let Some(engine) = slot.engine {
+        return Ok(engine);
+    }
+    if let Some((at, why)) = slot.failed
+        && now.saturating_duration_since(at) < every
+    {
+        return Err(why);
+    }
+    match load() {
+        Ok(engine) => {
+            let engine: &'static dyn Engine = Box::leak(engine);
+            slot.engine = Some(engine);
+            slot.failed = None;
+            Ok(engine)
+        }
+        Err(why) => {
+            // The same reason again keeps the string already kept, so a library that stays missing leaks nothing more.
+            let why: &'static str = match slot.failed {
+                Some((_, old)) if old == why => old,
+                _ => Box::leak(why.into_boxed_str()),
+            };
+            slot.failed = Some((now, why));
+            Err(why)
+        }
     }
 }
 
@@ -311,8 +354,53 @@ pub mod tests {
         assert_eq!(read(Ok(&Fake), b"a\x0cb", 3, false).texts.len(), 2);
     }
 
+    #[test]
+    fn a_page_cut_by_a_limit_is_truncated_and_a_failed_page_is_not_counted() {
+        let page_limit = Limits { page_text: 5, ..Limits::default() };
+        let got = collect(1, &page_limit, |_| Ok("abcdefghij".into()));
+        assert_eq!((got.status, got.texts[0].1.as_str()), (Status::Truncated, "abcde"));
+        assert!(got.note.contains("page 1"), "{}", got.note);
+        let file_limit = Limits { text: 8, ..Limits::default() };
+        let got = collect(1, &file_limit, |_| Ok("abcdefghij".into()));
+        assert_eq!(got.status, Status::Truncated);
+        // A page that fits exactly is not a cut.
+        assert_eq!(collect(1, &page_limit, |_| Ok("abcde".into())).status, Status::Ok);
+
+        let got = collect(3, &Limits::default(), |i| if i == 1 { Err("page 2: broken".into()) } else { Ok("fine".into()) });
+        assert_eq!((got.status, got.pages, got.indexed, got.texts.len()), (Status::Ok, 3, 2, 2));
+        assert!(got.note.contains("page 2: broken"), "{}", got.note);
+    }
+
+    struct Nothing;
+    impl Engine for Nothing {
+        fn extract(&self, _: &[u8], _: &Limits) -> Extracted {
+            Extracted::without_text(Status::Empty, "")
+        }
+    }
+
+    #[test]
+    fn a_failed_load_is_tried_again_after_the_wait_and_a_good_one_is_kept() {
+        let mut slot = Slot { engine: None, failed: None };
+        let every = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let mut calls = 0;
+        assert_eq!(resolve(&mut slot, t0, every, || { calls += 1; Err("missing".into()) }).err(), Some("missing"));
+        // Within the wait the loader is not called.
+        assert_eq!(resolve(&mut slot, t0 + Duration::from_secs(10), every, || { calls += 1; Ok(Box::new(Nothing)) }).err(), Some("missing"));
+        assert_eq!(calls, 1);
+        // After it, a success is returned and kept.
+        assert!(resolve(&mut slot, t0 + Duration::from_secs(61), every, || { calls += 1; Ok(Box::new(Nothing)) }).is_ok());
+        assert!(resolve(&mut slot, t0 + Duration::from_secs(62), every, || { calls += 1; Err("never".into()) }).is_ok());
+        assert_eq!(calls, 2);
+    }
+
     /// A small valid PDF with one line of Helvetica text per page (`None` leaves a page empty).
     fn text_pdf(pages: &[Option<&str>]) -> Vec<u8> {
+        text_pdf_with(pages, "[0 0 300 200]", "", "20 100")
+    }
+
+    /// As `text_pdf`, with the page's MediaBox, extra page entries (such as `/Rotate 90`) and where the text starts.
+    fn text_pdf_with(pages: &[Option<&str>], media_box: &str, extra: &str, at: &str) -> Vec<u8> {
         let n = pages.len();
         // Objects: 1 catalog, 2 page tree, 3 font, then a page and a content stream for each page.
         let mut objects: Vec<String> = vec![
@@ -321,8 +409,8 @@ pub mod tests {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
         ];
         for (i, text) in pages.iter().enumerate() {
-            objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 5 + 2 * i));
-            let stream = text.map(|t| format!("BT /F1 18 Tf 20 100 Td ({t}) Tj ET")).unwrap_or_default();
+            objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox {media_box} {extra} /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 5 + 2 * i));
+            let stream = text.map(|t| format!("BT /F1 18 Tf {at} Td ({t}) Tj ET")).unwrap_or_default();
             objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len() + 1));
         }
         let mut out = b"%PDF-1.4\n".to_vec();
@@ -354,6 +442,11 @@ pub mod tests {
         assert_eq!(scan.status, Status::Empty);
         let capped = engine.extract(&text_pdf(&[Some("one"), Some("two"), Some("three")]), &Limits { pages: 2, ..Limits::default() });
         assert_eq!((capped.status, capped.texts.len()), (Status::Truncated, 2));
+        // A rotated page and a MediaBox that does not start at the origin keep their text.
+        let rotated = engine.extract(&text_pdf_with(&[Some("Rotated words")], "[0 0 300 200]", "/Rotate 90", "250 150"), &Limits::default());
+        assert_eq!(rotated.texts, [(1, "Rotated words".to_string())], "{rotated:?}");
+        let offset = engine.extract(&text_pdf_with(&[Some("Offset words")], "[100 100 400 300]", "", "250 250"), &Limits::default());
+        assert_eq!(offset.texts, [(1, "Offset words".to_string())], "{offset:?}");
         // The annotation fixtures have no text layer: read, not an error.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/features/pdf/fixtures");
         for name in ["highlight-classic.pdf", "highlight-xrefstream.pdf", "edited-and-deleted.pdf", "ink-note-freetext.pdf"] {

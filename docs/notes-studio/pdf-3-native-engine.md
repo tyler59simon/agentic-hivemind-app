@@ -55,7 +55,7 @@ CREATE TABLE pdf_docs  (page INTEGER PRIMARY KEY, pages INTEGER NOT NULL, indexe
 CREATE TABLE pdf_pages (page INTEGER NOT NULL, n INTEGER NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (page, n));
 ```
 
-- A PDF is a `pages` row with `kind = 'pdf'`, title the file name without `.pdf`, and the same `sha256`, `size` and `mtime_ms` as any page. `fts.body` is the text of all indexed pages joined with a form feed, so a search finds the file; `headings` holds the document outline titles later (not in Stage A); `title` is the file name.
+- A PDF is a `pages` row with `kind = 'pdf'`, title the file name without `.pdf`, and the same `sha256`, `size` and `mtime_ms` as any page. `fts.body` is the text of all indexed pages joined with a line feed, so a page break is a line break for `line:`, `section:` and `/regex/` and a `line:` match cannot span two pages (a form feed does not split `str::lines()`); a PDF has no meaning-search units (its title is a file name and it has no structure), so the embedding pass never reads one; `headings` holds the document outline titles later (not in Stage A); `title` is the file name.
 - `pdf_docs.page` is `pages.id`. `status` is `ok`, `truncated` (a limit stopped it; `indexed` of `pages` pages are in), `empty` (no page has text: a scan, a candidate for OCR), `encrypted` (needs a password), `error` (PDFium could not open it; `note` says why) or `no-engine`.
 - `pdf_pages` has one row per page that has text. `n` counts from 1, the number in `#page=N`. `source` is `text` or, from Stage C, `ocr`.
 - Stage B adds an FTS5 table over `pdf_pages.text` so a hit names its page: a `Hit` for a PDF carries `page`, the snippet is from that page, and the result opens `file.pdf#page=N` through the existing `openPage(ref, { page })`. Until then a hit opens the file at page 1.
@@ -153,7 +153,20 @@ Order: A and B come first (they give search, which is the largest everyday gain)
 
 - Binary not committed: `src-tauri/resources/pdfium/` is git-ignored and filled by `scripts/fetch-pdfium.mjs`. A missing binary never fails a build or a test.
 - A PDF without text (engine absent or file with no text layer) is still a page of the index by its name, so the quick switcher finds it.
-- The extractor runs behind a trait (`PdfTextEngine`) so the limits, the skip and the retry are tested with a fake engine that needs no binary.
+- The extractor runs behind a trait (`Engine` in `notes_index/pdftext.rs`) so the limits, the skip and the retry are tested with a fake engine that needs no binary.
+
+Changes after the review of `6ecb67b`:
+
+- Page text is read character by character (`text.chars()`), not with `PdfPageText::all()`, which asks for the rectangle (0, 0, width, height) and misses a page rotated by 90 degrees and a page whose MediaBox does not start at the origin.
+- A failed library load is not kept. A successful load is kept for the process; after a failure the next indexing pass tries again, at most once a minute, so `no-engine` rows recover without a restart.
+- A page cut by the 64 KiB page limit or by the rest of the file budget makes the file `truncated`, with a note naming the page.
+- Only pages that were read count as `indexed`. When some pages fail and others have text the status is `ok` and the note says `some pages could not be read: <first error>`.
+
+Not done (tracked as deferred):
+
+- Trying the remaining library paths when the first one that exists fails to bind (R3).
+- Starting the 20 second budget before the document is opened (R8).
+- Removing the temporary files of `scripts/fetch-pdfium.mjs` when unpacking fails (R10).
 
 ## What needs the running app
 
