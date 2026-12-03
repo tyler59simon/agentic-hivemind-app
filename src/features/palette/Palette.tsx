@@ -247,6 +247,8 @@ export function Palette({ onSettings, onReconnect }: { onSettings: () => void; o
       ] : []),
       ...(tab?.kind === "file" && tab.file && !isLoose(tab.file) && isMarkdown(tab.file.path) && shownEditorOf(tab.id) && !shownEditorOf(tab.id)!.state.readOnly
         ? [{ key: "insert-template", label: "Insert template…", detail: `at the cursor, ${format("editor.insert-template")}`, section: "notes" as Page, run: () => { close(); useInsertIntent.getState().open(tab.id); } }] : []),
+      ...(tab?.kind === "file" && tab.file && !isLoose(tab.file) && isMarkdown(tab.file.path)
+        ? [{ key: "refresh-pdf-extract", label: "Refresh PDF highlights in this note", detail: "quotes, new and removed annotations, from the PDF the note extracts", section: "notes" as Page, run: () => { close(); const file = tab.file!; void import("../pdf/extractActions").then((m) => m.refreshFromNote(file)); } }] : []),
       { key: "new-from-template", label: "New page from template…", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useTemplateIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
       { key: "import-onenote", label: "Import from OneNote…", detail: "OneNote section exports (.mht or .docx) as Markdown pages", section: "notes" as Page, run: () => { close(); void onNotebook((notebook, folder) => { useImportIntent.getState().open(notebook, folder); app.go({ page: "notes" }); }); } },
       { key: "add-notebook", label: "Add a notebook…", section: "notes" as Page, run: () => { close(); void addNotebook(); } },

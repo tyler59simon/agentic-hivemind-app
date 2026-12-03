@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { buildRegion } from "./extract";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,6 +15,7 @@ let pdfBytes: Uint8Array;
 let pageAnnotations: unknown[] = [];
 let docEpoch = 0;
 let createError: string | null = null;
+let noteOnDisk: string | null = null;
 const invokeLog: { cmd: string; args: unknown[] }[] = [];
 
 const TEXT = { items: [{ str: "Hello", transform: [12, 0, 0, 12, 72, 700] }], styles: {} };
@@ -69,6 +71,10 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "pdf_bytes": return pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength);
       case "notebook_tree": return { entries: [{ path: "Report.pdf", kind: "other", size: 1, mtimeMs: 1 }], truncated: false };
       case "file_create": if (createError) throw new Error(createError); return { sha256: "n", size: 1, mtimeMs: 1 };
+      case "file_read":
+        if (noteOnDisk === null) throw new Error("Report highlights.md does not exist");
+        return { text: noteOnDisk, sha256: "note-sha", size: 1, mtimeMs: 1, format: { encoding: "UTF-8", bom: false, eol: "lf" }, readOnly: null, binary: false };
+      case "file_save": return { status: "saved", sha256: "note-sha-2", size: 1, mtimeMs: 2 };
       default: return null;
     }
   }),
@@ -111,6 +117,7 @@ beforeEach(async () => {
   await task.destroy();
   docEpoch++;
   createError = null;
+  noteOnDisk = null;
   invokeLog.length = 0;
   localStorage.clear();
   useDocZooms.setState({ zooms: {}, loose: {} });
@@ -168,5 +175,41 @@ describe("Extract highlights to a note, in the PDF tab", () => {
     expect(created()[0].text.match(/<!-- hivemind:item /g)).toHaveLength(2);
     await until(() => toasts().length > 0);
     expect(toasts()[0]).toBe("Extracted 2 annotations to Report highlights.md. 1 unsaved annotation change is not included. Save the PDF and extract again.");
+  });
+});
+
+describe("Refresh the note, in the PDF tab (Stage F)", () => {
+  const savedNotes = () => invokeLog.filter((c) => c.cmd === "file_save").map((c) => c.args[0] as { path: string; text: string });
+  const noteAnnot = () => pageAnnotations.find((a) => (a as { subtype: string }).subtype === "Text") as { id: string; rect: number[] };
+
+  it("rewrites the quote of the note beside the PDF from the saved annotations and keeps the user's lines", async () => {
+    const a = noteAnnot();
+    const old = { key: a.id, page: 1, rect: a.rect, subtype: "Text", marked: "", text: "an older comment" };
+    noteOnDisk = `# Mine\n\n${buildRegion("Report.pdf", "Report.pdf", [old]).replace("\n<!-- hivemind:end -->", "My own words.\n<!-- hivemind:end -->")}\n`;
+    await mount("preview");
+    await act(async () => button("Annotations").click());
+    await until(() => button("Refresh the note"));
+    await act(async () => button("Refresh the note").click());
+    await until(() => savedNotes().length === 1);
+    const [saved] = savedNotes();
+    expect(saved.path).toBe("Report highlights.md");
+    expect(saved.text).toContain("(comment: Check this)");
+    expect(saved.text).not.toContain("an older comment");
+    expect(saved.text).toContain("My own words.\n");
+    // The FreeText annotation is new and goes at the end of the region.
+    expect(saved.text.match(/<!-- hivemind:item /g)).toHaveLength(2);
+    await until(() => toasts().length > 0);
+    expect(toasts()[0]).toBe("Refreshed Report highlights.md: 1 added, 1 updated.");
+  });
+
+  it("says so when there is no note to refresh, and makes none", async () => {
+    await mount("preview");
+    await act(async () => button("Annotations").click());
+    await until(() => button("Refresh the note"));
+    await act(async () => button("Refresh the note").click());
+    await until(() => toasts().length > 0);
+    expect(toasts()).toEqual(["Report highlights.md does not exist yet. Use Extract to make it."]);
+    expect(created()).toEqual([]);
+    expect(savedNotes()).toEqual([]);
   });
 });

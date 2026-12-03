@@ -1,6 +1,6 @@
 # PDF-2: PDF in the notes
 
-Status: design written 2026-12-02. Stages A, B, C, D, E and G are built; F is not.
+Status: complete. Design written 2026-12-02; Stages A to G are all built.
 
 The user set the priority on 2026-12-02: Obsidian parity and a supreme Markdown and PDF suite. PDF-1 made the PDF tab write and read real annotations. PDF-2 ties the PDF to the Markdown notes: links that open a PDF at an exact place, highlights pulled into a note, a PDF that remembers where it was left, drafts for unsaved PDF edits, and reading comfort. References: Obsidian core (a `[[x.pdf#page=3]]` link and the PDF embed), the Obsidian PDF++ plugin (selection and annotation links, backlinks, highlight extraction), Acrobat and Edge (night and sepia reading, two-page view, last-read position).
 
@@ -135,7 +135,7 @@ Each stage is one commit plus review.
 | C | PDF drafts in `drafts`: write on change (debounced), restore offer on open, delete on save or discard, quit path counts them | an app restart keeps pending markup and page edits |
 | D | Night and sepia modes (toolbar menu, remembered) | canvas colour changes, overlays unchanged |
 | E | Extract highlights: the block format, a pure builder (`extract.ts`) with tests, a command that writes a region to a new note (built; the refresher moved to F) | the region is written |
-| F | Refresh through the UI (button in the annotation sidebar and a command), re-keying after a rewrite, the toast counts | a refresh after an edit in the PDF updates only managed lines |
+| F | Refresh through the UI (button in the annotation sidebar and a command), re-keying after a rewrite, the toast counts (built) | a refresh after an edit in the PDF updates only managed lines |
 | G | Two-page spread and image thumbnails in the Pages panel | both work with link jumps and zoom |
 
 Order: A is first because B to G all want links that open to a place, and E writes them. F follows E; D and G are independent of the rest and can move.
@@ -253,3 +253,49 @@ Thumbnails
 - Not done in Stage E: choosing another note or a folder (the design says "or where the doc says", and the doc says the note next to the PDF), appending a region to a note that exists without one, and the keyboard shortcut.
 - Tests: `extract.test.ts` (quote line, cleaning, region, new note, order, keys), `extractRead.test.ts` (each kind, the kinds left out, order, hidden annotations, a page that cannot be read, the real fixture), `extractActions.test.ts` (the note and its path, the toasts, nothing to extract, an existing note, a failure, a PDF outside a notebook, a bad name, a duplicate name), `PdfViewer.extract.test.tsx` (the toolbar button, the sidebar button, an existing note, unsaved markup left out).
 - What needs the running app: the real note appearing in the tree and opening in a tab, the links in the note followed to the annotation, marked text from a real scanned or multi-column PDF, and the look of the quote line in Reading view and live preview.
+
+## Stage F: what was built
+
+Reaching the refresh
+
+- From the PDF: a button "Refresh the note" under "Extract to a note" in the annotation sidebar refreshes `x highlights.md` next to the PDF (`refreshHere` in `PdfViewer.tsx`). When "Extract" finds that note already there it opens it and shows the toast "x highlights.md already exists, so it was opened." with the action "Refresh it" (a toast action, so it asks nothing and the note stays open).
+- From the note: the palette command "Refresh PDF highlights in this note" (`Palette.tsx`), listed for an open Markdown note that is in a notebook. It reads each `pdf-extract` region of the note (from the open tab's text when it is open, else the file), opens the PDF each region names (`file`) from the notebook, and refreshes that region (`refreshFromNote`). A note that names several PDFs is refreshed from each in turn. This also covers a note that was renamed or moved, which the button in the PDF would not find. There is no button in the note itself.
+- The refresh reads the PDF as saved (`readExtractItems`), as Extract does, so unsaved markup is not included and the toast says how many unsaved changes were left out.
+
+What a refresh writes (`refreshExtract` in `extract.ts`, pure)
+
+- Only managed lines: the `hivemind:item` comment and the first quote line of an item. Every other byte of the note, in the region and outside it, is returned as it was, including the user's lines, Windows line endings, and text before and after the region. Other attributes and the spacing inside an item comment are kept (`withAttr` sets `key`, `page` and `rect` in place).
+- For an item whose key is still in the PDF: the quote line is written again and the page and box are updated. Counted as "updated" only when something differs, so refreshing a current note changes nothing and writes nothing.
+- A new annotation is appended at the end of the region, before `<!-- hivemind:end -->`, in page order. Existing items are never reordered.
+- An item whose annotation is gone keeps its place and its user text, and its quote line gets ` (removed from the PDF)` at the end, once. If the annotation comes back with the same key, the next refresh writes the line again without the tag.
+- Re-keying after a rewrite: an item whose key is missing takes the key of an annotation that is not yet in the note when the annotation is on the same page, covers the old box by at least 90%, and says the same marked text. Overlap is the shared area over the area of the larger box, which is stricter than "overlap of the old box". The marked text is compared with the old quote line, because the item comment keeps only the page and box: a highlight matches on its marked text alone (so a changed comment still matches), a note or text box on the whole of its words. It re-keys only when exactly one annotation qualifies and no other missing item qualifies for the same one. With two candidates, or two items wanting one annotation, nothing is guessed: the item is tagged removed and the annotations are added as new. An item with no `rect` in its comment, or with no quote line, is never re-keyed.
+- A note with no region for the PDF gets one appended at its end, after a blank line, with the text before it unchanged. A region for another PDF is left alone.
+
+Damaged and edited markers (nothing is lost; the user is told)
+
+- Refused, nothing written, with a toast that names the line: a `pdf-extract` comment with no `hivemind:end` before the next `pdf-extract` or the end of the note, and two regions for the same PDF.
+- Left alone, and counted in the toast ("1 left alone because their markers or quote line were edited"): an item whose line after the comment is not a `>` quote line (nothing is rewritten, tagged or re-keyed), and the second of two items with the same key.
+- Not markers: an item comment without a usable `key` or `page`, and anything in a fenced code block, including a `pdf-extract`, `item` or `end` comment written as an example. Such lines are the previous item's text.
+- The note's own text outside the markers is never parsed.
+
+Writing the note
+
+- Through `changePage` (`src/features/notes/pageWrite.ts`), the path the Tasks list uses. A closed note is read, changed and saved against the hash it was read at, so the history version, the index and the watcher see it; a note that changed on disk meanwhile is refused ("was not refreshed ... changed since it was read, so nothing was written"). An open note without unsaved edits is changed through its document session and saved at once.
+- A note with unsaved edits in a tab is not refused and not overwritten: the refresh is applied to the text in the tab, on top of the typing, as one more unsaved edit, and the toast says "The note has unsaved edits, so the refresh is in the open note and not saved yet." The user's typing is kept; the file on disk is not touched until they save. (The design said "refuse or merge"; this is the merge.) A tab that is read-only, in conflict with the file, or busy refuses with the page's own message.
+- The toast gives the counts in the design's words ("3 added, 1 updated, 1 removed from the PDF"; also "re-keyed" and "left alone"), or says the note is already up to date.
+
+Not done in Stage F
+
+- No automatic or background refresh, as designed. No "refresh every extract note" command; the command works on the open note.
+- The PDF button finds only `x highlights.md` beside the PDF. If that note was renamed, use the command in the note.
+- A refresh keyed on a PDF that was moved: the region's `file` no longer matches, so refreshing from the PDF appends a second region for the new path, and refreshing from the note reports that the old PDF cannot be read. The links in the old region are not rewritten.
+- Re-keying cannot work when the user edited the quote text (the marked text is compared with it) or when the box moved more than 10%; the item is then tagged removed and the annotation added, as designed.
+- The re-key rule does not use `/NM`.
+- A conflict choice (keep the note's version or the file's) for a note in the stale state is not offered; the refresh is refused with the page's message.
+
+Tests
+
+- `extract.refresh.test.ts` (pure): a current note unchanged, quote rewritten with every other byte kept, page and box update, attributes kept, text outside the region kept, CRLF, idempotence; added in page order after the user's lines, no reordering, removed tag once and dropped when the annotation returns; a note with no region, a region of another PDF, a region in a code block; re-key (one match, 90% edge, other page, other text, two candidates, two items for one annotation, notes by whole text, a changed comment, no box); damaged markers (no end, two regions, no quote line, bad item comments, duplicate keys, fenced comments and end comment, an encoded file name).
+- `extractActions.refresh.test.ts`: a closed note (saved, user lines kept), removed, current, unsaved markup noted, damaged, no region, nothing to extract, missing note, a note changed on disk, a PDF outside a notebook; an open clean note; an open note with unsaved edits (kept, nothing saved, said so); damaged with unsaved edits; the Extract offer and its action; the command in the note (reads the PDF, uses the open tab's text, no extract, damaged, PDF missing).
+- `PdfViewer.extract.test.tsx` (sidebar button, refresh and missing note), `Palette.extract.test.tsx` (the command listed and run; not listed for a PDF or a note outside a notebook).
+- What needs the running app: a refresh of a note open in a tab with live typing, the history entry the refresh leaves, the index and Bases seeing the changed note, a real PDF saved by the Save button (which may renumber objects) followed by a refresh to see items re-keyed, the toast action's 10 second window, and the palette command with a PDF in a subfolder.

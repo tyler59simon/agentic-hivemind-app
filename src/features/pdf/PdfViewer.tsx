@@ -26,7 +26,7 @@ import { extractPdfPageSpecs, type PdfAnnotEdit, type PdfAnnotation, type PdfFor
 import { annotKind, editLabel, markupLabel, markupOpacity, rectsToQuads, selectionInLayer, unsupportedChars } from "./markup";
 import { ANNOTATION_MODE_ENABLE, annotationsForLayer, annotationsOf, noteAnnotations, nonEmptyDivs, noteTitle, pageLinkService, selectableAnnotations, textNotes, type NoteData } from "./pageLayers";
 import { AnnotationList } from "./AnnotationList";
-import { extractToNote } from "./extractActions";
+import { extractToNote, refreshNote } from "./extractActions";
 import { buildPdfLink, linkableName, linkAlias, markSelection, pageAlias, pdfLinkName, selectionFits, selectionOfRange, type PdfPlace, type PdfSelection } from "./pdfAnchor";
 import { buildEntries, isListed, isTextMarkup, markedText, parsePdfDate, rgbHex, type FileAnnot, type ListEntry, type PageAnnots } from "./annotationEntries";
 import { checkedAddress, classifyUrl, describeAction, destPoint, linkActionOf, linkActionType, NavStack, resolveDest, type LinkAction, type LinkData } from "./pdfLinks";
@@ -2058,6 +2058,11 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
     if (!baseDoc) { toast("The PDF is still loading.", "warn"); return; }
     void extractToNote({ file, doc: baseDoc, linkFiles, pending: markups.length + annotEdits.length });
   };
+  /** Refresh the extract note (PDF-2 Stage F) from the annotations of the saved file. */
+  const refreshHere = () => {
+    if (!baseDoc) { toast("The PDF is still loading.", "warn"); return; }
+    void refreshNote({ file, doc: baseDoc, linkFiles, pending: markups.length + annotEdits.length });
+  };
   const copyEntryLink = (e: ListEntry) => {
     const idx = pages.findIndex((p) => p.id === e.pageId);
     const page = idx < 0 ? null : filePageOf(idx);
@@ -2436,7 +2441,7 @@ export default function PdfViewer({ tab, file, session, editing, linkFiles }: Pd
         {shownSidebar && (
           <aside className={`pdf-sidebar${shownSidebar === "comments" ? " wide" : ""}`} aria-label={shownSidebar === "outline" ? "Outline" : shownSidebar === "comments" ? "Annotations" : "Pages"}>
             {shownSidebar === "comments" ? (
-              <AnnotationList entries={listEntries} loading={listLoading} selected={editing ? selectedAnn : pickedKey} onPick={(e) => void pickEntry(e)} onCopyLink={copyEntryLink} onExtract={extractHere} />
+              <AnnotationList entries={listEntries} loading={listLoading} selected={editing ? selectedAnn : pickedKey} onPick={(e) => void pickEntry(e)} onCopyLink={copyEntryLink} onExtract={extractHere} onRefresh={refreshHere} />
             ) : shownSidebar === "outline" ? (
               <ul className="pdf-outline">
                 {outline.map((item, i) => (

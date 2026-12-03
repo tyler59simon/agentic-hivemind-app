@@ -103,3 +103,235 @@ export const extractNoteTitle = (pdfPath: string): string => extractNotePath(pdf
 export function sortItems(items: readonly ExtractItem[]): ExtractItem[] {
   return items.filter((i) => usableKey(i.key)).sort((a, b) => a.page - b.page || b.rect[3] - a.rect[3] || a.rect[0] - b.rect[0]);
 }
+
+// ---- Stage F: refresh ----------------------------------------------------------------------------------------------------------------
+
+export interface RefreshCounts {
+  /** Annotations that were not in the note and were appended. */
+  added: number;
+  /** Items whose quote line or box changed. */
+  updated: number;
+  /** Items that took the key of the annotation the file rewrite renumbered. */
+  rekeyed: number;
+  /** Items whose annotation is gone and that were tagged `(removed from the PDF)` now. */
+  removed: number;
+  /** Items that were left alone because their markers or quote line were edited or doubled. */
+  skipped: number;
+}
+
+export type Refresh =
+  | { kind: "ok"; text: string; counts: RefreshCounts; changed: boolean }
+  /** The note's markers cannot be read safely; `reason` says what is wrong. Nothing is to be written. */
+  | { kind: "damaged"; reason: string };
+
+const START_RE = /^<!--\s*hivemind:pdf-extract\b([\s\S]*?)-->\s*$/;
+const ITEM_RE = /^<!--\s*hivemind:item\b([\s\S]*?)-->\s*$/;
+const END_RE = /^<!--\s*hivemind:end\s*-->\s*$/;
+const FENCE_RE = /^ {0,3}(```|~~~)/;
+
+const bare = (line: string): string => line.replace(/\r$/, "");
+
+function attrsOf(source: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of source.matchAll(/([A-Za-z][\w-]*)="([^"]*)"/g)) if (!out.has(m[1])) out.set(m[1], m[2]);
+  return out;
+}
+
+/** Which lines are inside a fenced code block (the fence lines too): a marker written there is an example, not a marker. */
+function fencedLines(lines: readonly string[]): boolean[] {
+  const out: boolean[] = [];
+  let fence: string | null = null;
+  for (const line of lines) {
+    const m = FENCE_RE.exec(bare(line));
+    if (fence === null) {
+      out.push(!!m);
+      if (m) fence = m[1];
+    } else {
+      out.push(true);
+      if (m && m[1] === fence && bare(line).trim() === fence) fence = null;
+    }
+  }
+  return out;
+}
+
+interface Region { start: number; end: number; file: string }
+
+interface Found { regions: Region[]; fenced: boolean[]; damaged: string | null }
+
+function findRegions(lines: readonly string[]): Found {
+  const fenced = fencedLines(lines);
+  const regions: Region[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (fenced[i]) continue;
+    const start = START_RE.exec(bare(lines[i]));
+    if (!start) continue;
+    const file = attrText(attrsOf(start[1]).get("file") ?? "");
+    let end = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (fenced[j]) continue;
+      if (END_RE.test(bare(lines[j]))) { end = j; break; }
+      if (START_RE.test(bare(lines[j]))) break;
+    }
+    if (end < 0) return { regions, fenced, damaged: `The extract that starts on line ${i + 1} has no closing "<!-- hivemind:end -->" comment before the next extract or the end of the note.` };
+    regions.push({ start: i, end, file });
+    i = end;
+  }
+  return { regions, fenced, damaged: null };
+}
+
+/** The PDFs the extract regions of a note name (the `file` of each), in order, or what is wrong with the markers. */
+export function extractFilesOf(text: string): { files: string[]; damaged: string | null } {
+  const found = findRegions(text.split("\n"));
+  return { files: [...new Set(found.regions.map((r) => r.file).filter(Boolean))], damaged: found.damaged };
+}
+
+interface NoteItem {
+  key: string;
+  page: number;
+  rect: number[] | null;
+  marker: number;
+  /** The line of the quote, or -1 when the line after the marker is not one. */
+  quote: number;
+  /** Another item of the region has this key: it is left alone. */
+  dup: boolean;
+}
+
+function itemsIn(lines: readonly string[], fenced: readonly boolean[], region: Region): NoteItem[] {
+  const out: NoteItem[] = [];
+  const seen = new Set<string>();
+  for (let i = region.start + 1; i < region.end; i++) {
+    if (fenced[i]) continue;
+    const m = ITEM_RE.exec(bare(lines[i]));
+    if (!m) continue;
+    const a = attrsOf(m[1]);
+    const key = a.get("key") ?? "";
+    const page = Number(a.get("page"));
+    if (!usableKey(key) || !Number.isInteger(page) || page < 1) continue;
+    const parts = (a.get("rect") ?? "").split(",").map(Number);
+    const rect = parts.length === 4 && parts.every(Number.isFinite) ? parts : null;
+    const next = i + 1 < region.end ? bare(lines[i + 1]) : "";
+    out.push({ key, page, rect, marker: i, quote: next.startsWith(">") && !fenced[i + 1] ? i + 1 : -1, dup: seen.has(key) });
+    seen.add(key);
+  }
+  return out;
+}
+
+/** `marker` with the value of `name` set, in place: other attributes and the spacing around them stay. */
+function withAttr(marker: string, name: string, value: string): string {
+  const re = new RegExp(`(\\b${name}=")[^"]*(")`);
+  return re.test(marker) ? marker.replace(re, (_, a: string, b: string) => `${a}${value}${b}`) : marker.replace(/\s*-->\s*$/, ` ${name}="${value}" -->`);
+}
+
+const norm = (r: readonly number[]) => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
+const area = (r: readonly number[]) => Math.max(0, r[2] - r[0]) * Math.max(0, r[3] - r[1]);
+
+/** How much of the larger box the two share, 0 to 1: the area of the overlap over the area of the larger. */
+export function overlap(a: readonly number[], b: readonly number[]): number {
+  const [p, q] = [norm(a), norm(b)];
+  const shared = area([Math.max(p[0], q[0]), Math.max(p[1], q[1]), Math.min(p[2], q[2]), Math.min(p[3], q[3])]);
+  const big = Math.max(area(p), area(q));
+  return big > 0 ? shared / big : 0;
+}
+
+/** The words of a quote line between `> ` and the link, without the removed tag. */
+function quoteWords(line: string): string {
+  return bare(line).replace(/^>\s?/, "").replace(/\s*\(removed from the PDF\)\s*$/, "").replace(/\s*\[\[[^\]]*\]\]\s*$/, "").trim();
+}
+
+/** Does the quote line `line` say the marked text of `item`? A highlight is known by its marked text (a comment may have changed); a
+ *  note or text box has none, so the whole of its words has to match. */
+function sameText(line: string, item: ExtractItem): boolean {
+  const words = quoteWords(line);
+  const marked = quoteText(item.marked);
+  return marked ? words === marked || words.startsWith(`${marked} (comment: `) : words === quoteBody(item);
+}
+
+const MIN_OVERLAP = 0.9;
+
+/** Bring the extract region of `file` in `text` up to date with `items` (the annotations of the saved PDF, in page order). `name` is how a
+ *  link names the PDF. Only managed lines are written: the item comments and the first quote line of each item. Every other line, in the
+ *  region and outside it, is returned byte for byte. A note with no region for `file` gets one at its end. A note whose markers cannot be
+ *  read safely (no closing comment, two regions for the file) is `damaged` and nothing is to be written. */
+export function refreshExtract(text: string, file: string, name: string, items: readonly ExtractItem[]): Refresh {
+  const counts: RefreshCounts = { added: 0, updated: 0, rekeyed: 0, removed: 0, skipped: 0 };
+  const crlf = text.includes("\r\n");
+  const eol = crlf ? "\r\n" : "\n";
+  const cr = crlf ? "\r" : "";
+  const lines = text.split("\n");
+  const found = findRegions(lines);
+  if (found.damaged) return { kind: "damaged", reason: found.damaged };
+  const mine = found.regions.filter((r) => r.file === file);
+  if (mine.length > 1) return { kind: "damaged", reason: `The note has ${mine.length} extracts for ${file}. Remove the extra ones, then refresh.` };
+
+  if (!mine.length) {
+    counts.added = items.length;
+    const sep = text === "" ? "" : text.endsWith("\n\n") || text.endsWith("\n\r\n") ? "" : text.endsWith("\n") ? eol : eol + eol;
+    return { kind: "ok", text: `${text}${sep}${buildRegion(file, name, items, eol)}${eol}`, counts, changed: true };
+  }
+
+  const region = mine[0];
+  const inNote = itemsIn(lines, found.fenced, region);
+  const live = new Map(items.map((i) => [i.key, i]));
+  const noteKeys = new Set(inNote.map((n) => n.key));
+  const replace = new Map<number, string>();
+  const set = (at: number, line: string) => { if (bare(lines[at]) !== line) { replace.set(at, line + cr); return true; } return false; };
+
+  // Each item of the note takes the annotation with its key, or is a candidate for a new key, or is gone.
+  const missing: NoteItem[] = [];
+  const touch = (n: NoteItem, a: ExtractItem, key: string): boolean => {
+    let changed = set(n.quote, quoteLine(name, { ...a, key }));
+    let marker = bare(lines[n.marker]);
+    marker = withAttr(withAttr(withAttr(marker, "key", key), "page", String(a.page)), "rect", rectText(a.rect));
+    if (set(n.marker, marker)) changed = true;
+    return changed;
+  };
+  for (const n of inNote) {
+    if (n.dup || n.quote < 0) { counts.skipped++; continue; }
+    const a = live.get(n.key);
+    if (a) { if (touch(n, a, n.key)) counts.updated++; } else missing.push(n);
+  }
+
+  // A file rewrite renumbers objects. A missing item takes the key of the one annotation of the same page that covers 90% of its old box
+  // and says the same marked text; if two annotations could be it, or two items want the same annotation, nothing is guessed.
+  const fresh = items.filter((a) => !noteKeys.has(a.key));
+  const wants = new Map<NoteItem, ExtractItem[]>();
+  const claims = new Map<ExtractItem, number>();
+  for (const n of missing) {
+    const rect = n.rect;
+    const cands = rect ? fresh.filter((a) => a.page === n.page && overlap(rect, a.rect) >= MIN_OVERLAP && sameText(lines[n.quote], a)) : [];
+    wants.set(n, cands);
+    for (const a of cands) claims.set(a, (claims.get(a) ?? 0) + 1);
+  }
+  const taken = new Set<ExtractItem>();
+  for (const n of missing) {
+    const cands = wants.get(n)!;
+    if (cands.length === 1 && claims.get(cands[0]) === 1) {
+      touch(n, cands[0], cands[0].key);
+      taken.add(cands[0]);
+      counts.rekeyed++;
+    } else if (!bare(lines[n.quote]).endsWith(REMOVED_TAG)) {
+      replace.set(n.quote, `${bare(lines[n.quote]).trimEnd()} ${REMOVED_TAG}${cr}`);
+      counts.removed++;
+    }
+  }
+
+  // What is new goes at the end of the region, in page order.
+  const added = fresh.filter((a) => !taken.has(a));
+  counts.added = added.length;
+  const out: string[] = [];
+  lines.forEach((line, i) => {
+    if (i === region.end) for (const a of added) for (const l of itemLines(name, a)) out.push(l + cr);
+    out.push(replace.get(i) ?? line);
+  });
+  const next = out.join("\n");
+  return { kind: "ok", text: next, counts, changed: next !== text };
+}
+
+/** "3 added, 1 updated, 1 removed from the PDF", or "nothing changed". */
+export function describeRefresh(c: RefreshCounts): string {
+  const parts = [
+    c.added && `${c.added} added`, c.updated && `${c.updated} updated`, c.rekeyed && `${c.rekeyed} re-keyed`,
+    c.removed && `${c.removed} removed from the PDF`, c.skipped && `${c.skipped} left alone because their markers or quote line were edited`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(", ") : "nothing changed";
+}

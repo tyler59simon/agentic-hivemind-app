@@ -1,6 +1,6 @@
 // The annotation sidebar of the PDF tab (PDF-1 Stage D): every annotation of the document by page, with filters and a search box.
 // Acrobat's Comments pane and Obsidian's PDF++ are the references.
-import { Circle, Highlighter, Link2, MessageSquare, NotebookPen, PenTool, Slash, Square, StickyNote, Strikethrough, Type, Underline } from "lucide-react";
+import { Circle, Highlighter, Link2, MessageSquare, NotebookPen, PenTool, RefreshCw, Slash, Square, StickyNote, Strikethrough, Type, Underline } from "lucide-react";
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { step } from "../../ui/listKeys";
 import { filterEntries, groupByPage, NO_FILTER, type ListEntry, type ListFilter } from "./annotationEntries";
@@ -12,7 +12,7 @@ const ICONS: Record<string, typeof Square> = {
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}...` : t);
 const dateText = (d: Date) => d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 
-export function AnnotationList({ entries, loading, selected, onPick, onCopyLink, onExtract }: {
+export function AnnotationList({ entries, loading, selected, onPick, onCopyLink, onExtract, onRefresh }: {
   entries: readonly ListEntry[];
   /** The text of the pages is still being read. */
   loading: boolean;
@@ -22,6 +22,8 @@ export function AnnotationList({ entries, loading, selected, onPick, onCopyLink,
   onCopyLink?: (e: ListEntry) => void;
   /** Write the saved annotations into a note beside the PDF (PDF-2 Stage E). */
   onExtract?: () => void;
+  /** Refresh the extract note from the saved annotations (PDF-2 Stage F). */
+  onRefresh?: () => void;
 }) {
   const [filter, setFilter] = useState<ListFilter>(NO_FILTER);
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -72,6 +74,11 @@ export function AnnotationList({ entries, loading, selected, onPick, onCopyLink,
       {onExtract && (
         <button type="button" className="pdf-annots-extract" onClick={onExtract} title="Write the highlights, underlines, strikeouts and notes of the saved PDF into a note beside it">
           <NotebookPen size="0.9em" aria-hidden /> Extract to a note
+        </button>
+      )}
+      {onRefresh && (
+        <button type="button" className="pdf-annots-extract" onClick={onRefresh} title="Bring the extract note up to date with the saved PDF: quotes are rewritten, new annotations added, gone ones tagged. Your own lines stay as they are">
+          <RefreshCw size="0.9em" aria-hidden /> Refresh the note
         </button>
       )}
       <div onKeyDown={onKeyDown}>
