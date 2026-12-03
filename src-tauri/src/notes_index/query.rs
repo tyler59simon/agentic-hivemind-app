@@ -375,17 +375,35 @@ fn any_word_expr(node: &Node) -> String {
     words.iter().map(syntax::fts_expr).filter(|e| !e.is_empty()).collect::<Vec<_>>().join(" OR ")
 }
 
-/// The page of PDF `id` that holds `line` as a whole line (the first one), for a `line:`, `section:` or regex match.
-fn page_of_line(conn: &Connection, id: i64, line: &str) -> rusqlite::Result<Option<u32>> {
+/// The page of PDF `id` that holds line number `line` (from 0) of the file's text, which is its pages' text joined by a line
+/// feed in page order. For a `line:`, `section:` or regex match, whose text may be clipped for the results.
+fn page_of_line(conn: &Connection, id: i64, line: usize) -> rusqlite::Result<Option<u32>> {
     let mut stmt = conn.prepare("SELECT n, text FROM pdf_pages WHERE page = ?1 ORDER BY n")?;
     let pages = stmt.query_map([id], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))?;
+    let mut first = 0;
     for page in pages {
         let (n, text) = page?;
-        if text.lines().any(|l| l == line) {
+        let count = text.lines().count();
+        if line < first + count {
             return Ok(Some(n));
         }
+        first += count;
     }
     Ok(None)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many snippets `pdf_snippet` built on this thread (tests).
+    pub static SNIPPETS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The snippet of the `pdf_fts` row `rowid` for `expr`.
+fn pdf_snippet(conn: &Connection, expr: &str, rowid: i64) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    #[cfg(test)]
+    SNIPPETS_BUILT.with(|c| c.set(c.get() + 1));
+    conn.query_row(&format!("SELECT snippet(pdf_fts, 0, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) FROM pdf_fts WHERE pdf_fts MATCH ?1 AND rowid = ?2"), params![expr, rowid], |r| r.get(0)).optional()
 }
 
 /// A PDF is one hit however many pages match. Give each PDF hit the page that fits the query best and the snippet of that
@@ -394,7 +412,9 @@ fn page_of_line(conn: &Connection, id: i64, line: &str) -> rusqlite::Result<Opti
 /// page of the line otherwise), so the result opens where the operator matched. A PDF no page of which matches (the words are
 /// in its file name) has no page and keeps its snippet.
 fn place_pdf_hits(conn: &Connection, rows: &mut [(i64, Hit)], exprs: &[String]) -> rusqlite::Result<()> {
-    let mut found: HashMap<i64, Vec<(u32, String)>> = HashMap::new();
+    // Per PDF: the expression that matched some of its pages, and those pages `(n, pdf_fts rowid)` best first. Only the page that
+    // is chosen gets a snippet, so a common word in long PDFs does not build one for every page.
+    let mut found: HashMap<i64, (&str, Vec<(u32, i64)>)> = HashMap::new();
     for expr in exprs.iter().filter(|e| !e.is_empty()) {
         let ids: Vec<i64> = rows.iter().filter(|(id, h)| h.kind == "pdf" && !found.contains_key(id)).map(|(id, _)| *id).collect();
         if ids.is_empty() {
@@ -402,25 +422,30 @@ fn place_pdf_hits(conn: &Connection, rows: &mut [(i64, Hit)], exprs: &[String]) 
         }
         let marks = vec!["?"; ids.len()].join(",");
         let mut stmt = conn.prepare(&format!(
-            "SELECT pp.page, pp.n, snippet(pdf_fts, 0, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 24) FROM pdf_fts JOIN pdf_pages pp ON pp.rowid = pdf_fts.rowid \
+            "SELECT pp.page, pp.n, pp.rowid FROM pdf_fts JOIN pdf_pages pp ON pp.rowid = pdf_fts.rowid \
              WHERE pdf_fts MATCH ? AND pp.page IN ({marks}) ORDER BY bm25(pdf_fts), pp.page, pp.n"
         ))?;
         let mut args = vec![Sql::Text(expr.clone())];
         args.extend(ids.into_iter().map(Sql::Integer));
-        let got = stmt.query_map(params_from_iter(args), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, n, snippet) in got {
-            found.entry(id).or_default().push((n, snippet));
+        let got = stmt.query_map(params_from_iter(args), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?, r.get::<_, i64>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, n, rowid) in got {
+            found.entry(id).or_insert((expr.as_str(), Vec::new())).1.push((n, rowid));
         }
     }
     for (id, hit) in rows.iter_mut().filter(|(_, h)| h.kind == "pdf") {
-        let candidates = found.get(id).map(Vec::as_slice).unwrap_or_default();
-        let by_line = match hit.matches.first() {
-            Some(m) => page_of_line(conn, *id, &m.text.replace([MARK_OPEN, MARK_CLOSE], ""))?,
+        let (expr, candidates) = found.get(id).map(|(e, c)| (*e, c.as_slice())).unwrap_or(("", &[]));
+        let by_line = match hit.matches.first().and_then(|m| m.line) {
+            Some(line) => page_of_line(conn, *id, line)?,
             None => None,
         };
         let chosen = by_line.and_then(|n| candidates.iter().find(|(c, _)| *c == n)).or(if by_line.is_some() { None } else { candidates.first() });
         match (chosen, by_line) {
-            (Some((n, snippet)), _) => (hit.page, hit.snippet) = (Some(*n), snippet.clone()),
+            (Some((n, rowid)), _) => {
+                hit.page = Some(*n);
+                if let Some(snippet) = pdf_snippet(conn, expr, *rowid)? {
+                    hit.snippet = snippet;
+                }
+            }
             (None, Some(n)) => hit.page = Some(n),
             (None, None) => {}
         }

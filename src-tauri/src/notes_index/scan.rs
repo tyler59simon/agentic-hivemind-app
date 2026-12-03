@@ -24,6 +24,16 @@ pub struct LineMatch {
     pub heading: String,
     /// The matching line, with the matched words between `MARK_OPEN` and `MARK_CLOSE`.
     pub text: String,
+    /// The matching line's number in the page text (from 0), for a PDF hit to find its page: `text` may be clipped, so it cannot
+    /// be searched for. Not sent to the webview.
+    #[serde(skip)]
+    pub line: Option<usize>,
+}
+
+/// The number (from 0) of `line`, a slice of `body` taken by `lines()`, among the lines of `body`.
+fn line_number(body: &str, line: &str) -> Option<usize> {
+    let at = (line.as_ptr() as usize).checked_sub(body.as_ptr() as usize).filter(|at| *at <= body.len())?;
+    Some(body.as_bytes()[..at].iter().filter(|b| **b == b'\n').count())
 }
 
 /// A pattern the way Obsidian reads it: letter case does not matter and `^` and `$` stand at every line. None when it does
@@ -116,11 +126,11 @@ impl Post {
                 let from = body[..m.start()].rfind('\n').map_or(0, |i| i + 1);
                 let to = body[m.start()..].find('\n').map_or(body.len(), |i| m.start() + i);
                 let end = m.end().min(to);
-                Some(LineMatch { kind: "regex", heading: String::new(), text: marked(&body[from..to], &[(m.start() - from, end - from)]) })
+                Some(LineMatch { kind: "regex", heading: String::new(), text: marked(&body[from..to], &[(m.start() - from, end - from)]), line: line_number(body, &body[from..to]) })
             }
             Post::Line(t) => {
                 let line = body.lines().find(|l| t.test.holds(l))?;
-                Some(LineMatch { kind: "line", heading: String::new(), text: marked(line, &ranges(&t.marks, line)) })
+                Some(LineMatch { kind: "line", heading: String::new(), text: marked(line, &ranges(&t.marks, line)), line: line_number(body, line) })
             }
             Post::Section(t) => {
                 for (heading, lines) in sections(body, heads) {
@@ -130,7 +140,7 @@ impl Post {
                     }
                     // The first line with one of the words in it, else the first line.
                     let shown = lines.iter().find(|l| !ranges(&t.marks, l).is_empty()).or(lines.first()).copied().unwrap_or("");
-                    return Some(LineMatch { kind: "section", heading, text: marked(shown, &ranges(&t.marks, shown)) });
+                    return Some(LineMatch { kind: "section", heading, text: marked(shown, &ranges(&t.marks, shown)), line: line_number(body, shown) });
                 }
                 None
             }

@@ -914,6 +914,41 @@ mod tests {
     }
 
     #[test]
+    fn a_line_match_past_the_clip_length_still_names_its_page() {
+        let s = setup();
+        // Page 2 has a line of well over 160 bytes with the word far in, so the result shows a clipped line.
+        let long = format!("{} needle {}", "filler ".repeat(40), "tail ".repeat(40));
+        s.put(format!("first page\x0c{long}\x0cthird page").as_bytes());
+        s.index(Mode::Scan, Ok(&Fake));
+        for q in ["line:needle", "/needle/", "section:needle"] {
+            let hits = s.hits(q);
+            assert_eq!(hits.len(), 1, "{q}");
+            assert!(hits[0].matches[0].text.contains('…'), "{q}: the shown line is clipped: {}", hits[0].matches[0].text);
+            assert_eq!(hits[0].page, Some(2), "{q}");
+        }
+        // The same when pages before it have several lines.
+        s.put(format!("a one\na two\x0cb one\n{long}\nb three\x0cthird").as_bytes());
+        s.index(Mode::Compare, Ok(&Fake));
+        assert_eq!(s.hits("line:needle")[0].page, Some(2));
+    }
+
+    #[test]
+    fn a_snippet_is_built_once_per_file_not_once_per_matching_page() {
+        let s = setup();
+        let root = s.dir.join("nb");
+        for name in ["a.pdf", "b.pdf", "c.pdf"] {
+            std::fs::write(root.join(name), (0..30).map(|i| format!("common word page {i}")).collect::<Vec<_>>().join("\x0c")).unwrap();
+            let meta = std::fs::metadata(root.join(name)).unwrap();
+            index_file_with(&s.conn, &s.sem, &Reach::new(&root, &s.protected), "nb", name, "pdf", meta.len(), mtime_of(&meta), None, Mode::Scan, Ok(&Fake)).unwrap();
+        }
+        query::SNIPPETS_BUILT.with(|c| c.set(0));
+        let hits = s.hits("common");
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().all(|h| h.page.is_some() && h.snippet.contains(query::MARK_OPEN)));
+        assert_eq!(query::SNIPPETS_BUILT.with(|c| c.get()), 3, "30 pages match in each of 3 files");
+    }
+
+    #[test]
     fn a_pdf_and_a_markdown_page_with_one_name_are_told_apart_by_kind_and_path() {
         let s = setup();
         s.put(BOOK);
