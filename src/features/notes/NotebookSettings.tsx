@@ -24,7 +24,7 @@ import { scheduleReconcile } from "./reconcile";
 interface Reach { visibility: Visibility; private: boolean }
 
 /** Agent reach and Private (NS-2C). `onChange` gets only the field the user touched (R2-P1). With one level per folder
- *  (`levels`, `docs.folder_policy` 4) Private is the first of three levels and the Private checkbox goes. */
+ *  (`levels`, `docs.folder_policy` 4) the strict level, labelled Hidden, is the first of three and the Private checkbox goes. */
 export function ReachFields({ value, onChange, levels = false }: { value: Reach; onChange: (v: Partial<Reach>) => void; levels?: boolean }) {
   const choices: Visibility[] = levels ? ["private", "searchable", "injectable"] : ["hidden", "searchable", "injectable"];
   return (
@@ -264,7 +264,7 @@ export function NotebookSettings({ notebook, onClose }: { notebook: Notebook; on
       if (docs && (Object.keys(change).length || domain !== null || unregistered(notebook))) {
         if (!chosenDomain) throw new Error("Pick the memory domain agents find this notebook from.");
         const policy = await setFolderReach(notebook, chosenDomain, change);
-        if (opening && policy.private) toast(`${notebook.title} stayed private: it was made private after this dialog opened. Open its settings again to change that.`, "warn");
+        if (opening && policy.private) toast(`${notebook.title} stayed hidden: it was made hidden after this dialog opened. Open its settings again to change that.`, "warn");
       }
       client.invalidateQueries({ queryKey: ["notebooks"] });
       client.invalidateQueries({ queryKey: ["notebook-meta", notebook.id] });

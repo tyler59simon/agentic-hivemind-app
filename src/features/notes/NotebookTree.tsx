@@ -86,10 +86,11 @@ export function useRowDrag(root: string, onDrop: (from: string, target: Node | n
   };
 }
 
-/** How far agents reach, when it is not the default (searchable): shown beside the notebook's name. Private covers the private
- *  flag and, with one level per folder (`docs.folder_policy` 4), the level private, which `stricter` gives with the flag set. */
+/** How far agents reach, when it is not the default (searchable): shown beside the notebook's name. Hidden covers the private
+ *  flag and, with one level per folder (`docs.folder_policy` 4), the strict level, which `stricter` gives with the flag set.
+ *  Living Memory names that level hidden since 2026-12-03 (`docs.folder_policy` 5). */
 function reachLabel(reach: { visibility?: Visibility; private?: boolean }) {
-  if (reach.private) return "Private";
+  if (reach.private) return "Hidden";
   return reach.visibility && reach.visibility !== "searchable" ? REACH_TEXT[reach.visibility].label : null;
 }
 

@@ -206,6 +206,8 @@ mod tests {
         let level = |key: &str| docs[key].as_i64().unwrap_or(0);
         let (folder_ids, any_file, registry_only) = (level("version") >= 2, level("files") >= 1, level("folder_policy") >= 3);
         let levels = level("folder_policy") >= 4;
+        // Living Memory names the strict level hidden since `docs.folder_policy` 5 (2026-12-03); it still takes `private`.
+        let strict = if level("folder_policy") >= 5 { "hidden" } else { "private" };
 
         // The registry and a read by file path, which is what Hivemind uses for a folder it has no notebook for.
         ok(bridge.call(&argv(&["bind", "demo", project.to_str().unwrap()]), None).unwrap());
@@ -238,7 +240,7 @@ mod tests {
                 }
                 let old_private = folder.get("private").is_none_or(|p| p.as_bool() == Some(level == "private"));
                 let old_visibility = folder.get("visibility").is_none_or(|v| v.as_str() == Some(if level == "private" { "hidden" } else { level }));
-                folder["level"].as_str() == Some(level) && old_private && old_visibility
+                folder["level"].as_str() == Some(if level == "private" { strict } else { level }) && old_private && old_visibility
             };
             let found = set(if levels { &["--visibility", "private"][..] } else { &["--private"][..] });
             assert!(found["folder"]["domain"] == "demo" && level_is(&found, "private"), "{found}");
@@ -250,7 +252,7 @@ mod tests {
                 for alone in [&["--no-private"][..], &["--visibility", "searchable"][..]] {
                     let still = set(alone);
                     assert!(level_is(&still, "private") && still["changed"] == false, "{alone:?}: {still}");
-                    assert!(still["note"].as_str().is_some_and(|n| n.starts_with("still private")), "{still}");
+                    assert!(still["note"].as_str().is_some_and(|n| n.starts_with(&format!("still {strict}"))), "{still}");
                 }
                 let opened = set(&["--no-private", "--visibility", "searchable"]);
                 assert!(level_is(&opened, "searchable") && opened["changed"] == true, "{opened}");

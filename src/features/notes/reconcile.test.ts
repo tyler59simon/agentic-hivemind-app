@@ -159,6 +159,14 @@ describe("doc folder set", () => {
     connect(docs(3));
     expect(await docFolderSet("C:/Wiki", "demo", {})).toEqual({ folder: { domain: "demo", visibility: "hidden", private: false } });
   });
+
+  it("a reply from folder_policy 5, where Living Memory names the strict level hidden, is read as closed", async () => {
+    setTransport(async () => ({ exit_code: 0, result: { folder: { domain: "demo", level: "hidden", visibility: "hidden", private: true }, changed: false, note: "still hidden" }, error: null }));
+    connect(docs(5));
+    expect(await docFolderSet("C:/Wiki", "demo", { private: false })).toEqual({ folder: { domain: "demo", level: "hidden", visibility: "private", private: true }, changed: false, note: "still hidden" });
+    setTransport(async () => ({ exit_code: 0, result: { folder: { domain: "demo", level: "searchable", visibility: "searchable", private: false } }, error: null }));
+    expect((await docFolderSet("C:/Wiki", "demo", { visibility: "searchable", private: false })).folder).toEqual({ domain: "demo", level: "searchable", visibility: "searchable", private: false });
+  });
 });
 
 describe("PRIV-1: the reconcile with folder_policy 4", () => {

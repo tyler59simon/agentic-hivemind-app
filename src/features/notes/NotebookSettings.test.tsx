@@ -41,18 +41,18 @@ describe("agent reach in notebook settings", () => {
     expect(changes).toEqual([{ visibility: "hidden" }, { private: true }]);
   });
 
-  it("PRIV-1: with one level per folder there are three levels, Private first, and no Private checkbox", async () => {
+  it("PRIV-1: with one level per folder there are three levels, Hidden first (the strict level, named hidden since 2026-12-03), and no Private checkbox", async () => {
     const changes: unknown[] = [];
     const el = document.createElement("div");
     document.body.append(el);
     root = createRoot(el);
     await act(async () => root!.render(<ReachFields levels value={{ visibility: "private", private: true }} onChange={(c) => changes.push(c)} />));
     const radios = [...el.querySelectorAll<HTMLInputElement>("input[type=radio]")];
-    expect(radios.map((r) => r.parentElement!.querySelector("b")!.textContent)).toEqual(["Private.", "Searchable.", "Injectable."]);
+    expect(radios.map((r) => r.parentElement!.querySelector("b")!.textContent)).toEqual(["Hidden.", "Searchable.", "Injectable."]);
     expect(radios.map((r) => r.checked)).toEqual([true, false, false]);
     expect(el.querySelector("input[type=checkbox]")).toBeNull();
     expect(el.textContent).toContain("Agents cannot read, search or receive the folder's files (best effort).");
-    expect(el.textContent).not.toContain("Hidden");
+    expect(el.textContent).not.toContain("Private");
     await act(async () => radios[2].click());
     expect(changes).toEqual([{ visibility: "injectable" }]);
   });
@@ -105,7 +105,7 @@ describe("agent reach in notebook settings", () => {
       const save = [...document.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
       await act(async () => { save.click(); await new Promise((r) => setTimeout(r, 20)); });
       expect(argvs.filter((a) => a[0] === "doc")).toEqual([["doc", "folder", "set", "--domain", "demo", "--visibility", "injectable", "--", "C:\\Wiki"]]);
-      expect(useToasts.getState().items.map((t) => [t.kind, t.text])).toEqual([["warn", expect.stringContaining("Wiki stayed private")]]);
+      expect(useToasts.getState().items.map((t) => [t.kind, t.text])).toEqual([["warn", expect.stringContaining("Wiki stayed hidden")]]);
     } finally {
       setTransport(invoke as Invoke);
       useConnection.setState({ commands: [], capabilities: undefined });

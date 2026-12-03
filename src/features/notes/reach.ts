@@ -127,7 +127,7 @@ export function stricter(a: { visibility?: Visibility; private?: boolean }, b: {
 }
 
 export const REACH_TEXT: Record<Visibility, { label: string; text: string }> = {
-  private: { label: "Private", text: "Agents cannot read, search or receive the folder's files (best effort). Example: a journal you keep for yourself." },
+  private: { label: "Hidden", text: "Agents cannot read, search or receive the folder's files (best effort). Example: a journal you keep for yourself." },
   hidden: { label: "Hidden", text: "Agents never find these pages. Example: a journal you keep for yourself." },
   searchable: { label: "Searchable", text: "Agents find these pages when they search memory (alm search, ask). Example: design notes they may look up." },
   injectable: { label: "Injectable", text: "Living Memory also offers short labelled excerpts to agents' prompts. Example: team conventions they should always follow." },
