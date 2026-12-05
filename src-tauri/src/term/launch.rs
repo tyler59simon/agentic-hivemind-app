@@ -2,7 +2,7 @@
 //! wrappers over the real machine (`codex`, `claude`, `windows_build`).
 use crate::agent::access::{Access, Approval};
 use crate::agent::scope::PolicyMode;
-use crate::agent::Engine;
+use crate::agent::{Engine, CLIENT_SESSION_VARS};
 use crate::settings::Settings;
 use crate::term::StartMode;
 use std::path::{Path, PathBuf};
@@ -250,13 +250,13 @@ pub fn login_args(engine: Engine) -> Vec<String> {
 
 /// Variables to set and names to remove, given the app's own variable names and the terminal's id.
 ///
-/// A shell tab (id starting `shell-`) gets no `HIVEMIND_SESSION`, and an inherited one is removed: the user applies memory
+/// A shell tab (id starting `shell-`) gets no client session variable (`agent::CLIENT_SESSION_VARS`), and an inherited one is removed: the user applies memory
 /// plans and direct writes from a shell, and the Living Memory guard refuses them while the variable is set.
 pub fn environment(own: &[String], memory_root: Option<&Path>, terminal_id: &str) -> (Vec<(String, String)>, Vec<String>) {
     let shell = terminal_id.starts_with(SHELL_PREFIX);
     let mut set = vec![("TERM".to_string(), "xterm-256color".to_string()), ("COLORTERM".to_string(), "truecolor".to_string())];
     if !shell {
-        set.push(("HIVEMIND_SESSION".to_string(), terminal_id.to_string()));
+        set.extend(CLIENT_SESSION_VARS.map(|name| (name.to_string(), terminal_id.to_string())));
     }
     if let Some(root) = memory_root {
         set.push(("LIVING_MEMORY_ROOT".to_string(), root.display().to_string()));
@@ -266,8 +266,8 @@ pub fn environment(own: &[String], memory_root: Option<&Path>, terminal_id: &str
     } else {
         vec![]
     };
-    if shell && own.iter().any(|name| name == "HIVEMIND_SESSION") {
-        remove.push("HIVEMIND_SESSION".to_string());
+    if shell {
+        remove.extend(CLIENT_SESSION_VARS.iter().filter(|name| own.iter().any(|own| own == *name)).map(|name| name.to_string()));
     }
     (set, remove)
 }
@@ -676,6 +676,7 @@ mod tests {
         let colour = vec![
             ("TERM".to_string(), "xterm-256color".to_string()),
             ("COLORTERM".to_string(), "truecolor".to_string()),
+            ("LIVING_MEMORY_CLIENT_SESSION".to_string(), ID.to_string()),
             ("HIVEMIND_SESSION".to_string(), ID.to_string()),
         ];
         assert_eq!(environment(&strings(&["PATH", "CLAUDE_CONFIG_DIR"]), None, ID), (colour.clone(), vec![]));
@@ -686,17 +687,21 @@ mod tests {
 
     #[test]
     fn a_shell_gets_no_session_variable_and_loses_an_inherited_one() {
-        let (set, remove) = environment(&strings(&["PATH", "HIVEMIND_SESSION"]), Some(Path::new("C:/demo/store")), "shell-1");
-        assert!(set.iter().all(|(k, _)| k != "HIVEMIND_SESSION"));
+        let (set, remove) = environment(&strings(&["PATH", "LIVING_MEMORY_CLIENT_SESSION", "HIVEMIND_SESSION"]), Some(Path::new("C:/demo/store")), "shell-1");
+        assert!(set.iter().all(|(k, _)| !CLIENT_SESSION_VARS.contains(&k.as_str())));
         for key in ["TERM", "COLORTERM", "LIVING_MEMORY_ROOT"] {
             assert!(set.iter().any(|(k, _)| k == key), "{key}");
         }
-        assert_eq!(remove, strings(&["HIVEMIND_SESSION"]));
+        assert_eq!(remove, strings(&["LIVING_MEMORY_CLIENT_SESSION", "HIVEMIND_SESSION"]));
+        let (_, remove) = environment(&strings(&["PATH", "HIVEMIND_SESSION"]), None, "shell-1");
+        assert_eq!(remove, strings(&["HIVEMIND_SESSION"]));   // only what was inherited
         let (set, remove) = environment(&strings(&["PATH"]), None, "shell-1");
-        assert!(set.iter().all(|(k, _)| k != "HIVEMIND_SESSION") && remove.is_empty());
+        assert!(set.iter().all(|(k, _)| !CLIENT_SESSION_VARS.contains(&k.as_str())) && remove.is_empty());
         // Programs of agents still get it, and it is not removed from them.
         let (set, remove) = environment(&strings(&["HIVEMIND_SESSION"]), None, ID);
-        assert!(set.contains(&("HIVEMIND_SESSION".to_string(), ID.to_string())));
+        for name in CLIENT_SESSION_VARS {
+            assert!(set.contains(&(name.to_string(), ID.to_string())), "{name}");
+        }
         assert!(remove.is_empty());
     }
 
@@ -721,7 +726,8 @@ mod tests {
     #[test]
     fn environment_names_the_store_the_app_uses() {
         let (set, remove) = environment(&strings(&["PATH"]), Some(Path::new("C:/demo/store")), "login-claude");
-        assert_eq!(set.len(), 4);
+        assert_eq!(set.len(), 5);
+        assert!(set.contains(&("LIVING_MEMORY_CLIENT_SESSION".to_string(), "login-claude".to_string())));
         assert!(set.contains(&("HIVEMIND_SESSION".to_string(), "login-claude".to_string())));
         assert!(set.contains(&("LIVING_MEMORY_ROOT".to_string(), "C:/demo/store".to_string())));
         assert!(set.iter().any(|(k, _)| k == "TERM") && set.iter().any(|(k, _)| k == "COLORTERM"));

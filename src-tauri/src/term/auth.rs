@@ -58,7 +58,7 @@ pub fn status(engine: Engine, saved: &Settings) -> AuthStatus {
         Engine::Claude => ["auth", "status"],
         Engine::Codex => ["login", "status"],
     });
-    command.env_remove("HIVEMIND_SESSION");
+    crate::agent::clear_client_session(&mut command);
     match crate::git::run_captured(command, TIMEOUT) {
         Ok(ran) => match engine {
             Engine::Claude => claude_status(&ran.stdout),

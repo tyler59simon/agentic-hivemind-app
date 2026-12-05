@@ -36,6 +36,26 @@ use store::Record;
 /// How many sessions may hold a process that is working or can still take input. A limit the manager enforces, not a
 /// property of its data.
 pub const MAX_RUNNING: usize = 3;
+/// Living Memory refuses its governed commands (undo, the direct and bulk writes, page settles) to a process that carries
+/// one of these: an agent the app starts. `LIVING_MEMORY_CLIENT_SESSION` is the current name; Living Memory releases before
+/// it read only `HIVEMIND_SESSION`. The app sets both on an agent and removes both where the user's own command runs.
+pub const CLIENT_SESSION_VARS: [&str; 2] = ["LIVING_MEMORY_CLIENT_SESSION", "HIVEMIND_SESSION"];
+
+/// Mark `command` as an agent of session `id` for Living Memory's guard.
+pub fn set_client_session<'a>(command: &'a mut Command, id: &str) -> &'a mut Command {
+    for name in CLIENT_SESSION_VARS {
+        command.env(name, id);
+    }
+    command
+}
+
+/// Remove an inherited agent mark, so Living Memory treats `command` as the user's own.
+pub fn clear_client_session(command: &mut Command) -> &mut Command {
+    for name in CLIENT_SESSION_VARS {
+        command.env_remove(name);
+    }
+    command
+}
 const END_WAIT: Duration = Duration::from_secs(10); // how long End waits for a clean exit before killing
 const DRAIN_WAIT: Duration = Duration::from_secs(10); // how long a resume waits for the old process to go
 const STOP_ALL_WAIT: Duration = Duration::from_secs(2); // how long closing the app waits for idle processes to leave

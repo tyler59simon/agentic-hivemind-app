@@ -466,13 +466,13 @@ fn server_command(launch: &Launch) -> Command {
         .env_remove("LIVING_MEMORY_ACTOR")
         // Living Memory refuses apply, undo and the direct writes (archive, rewrite, remap, promote, taxonomy add, source, project, system, change) when this is set (it marks an agent in a Hivemind terminal); the
         // user's own actions run here, even when Hivemind itself was started from such a terminal.
-        .env_remove("HIVEMIND_SESSION")
         // Living Memory's default session (`SESSION_ENV` in its core/cli.py): a command without --domain takes the domain the hooks
         // pinned for that session, so a launching Claude Code terminal would pick the domain of Hivemind's own commands.
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::agent::clear_client_session(&mut command);
     command
 }
 
@@ -540,7 +540,7 @@ mod tests {
         let launch = Launch { program: "py".into(), args: vec![], script: "living_memory.py".into(), root: None };
         let command = server_command(&launch);
         let removed: Vec<_> = command.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_string_lossy().into_owned()).collect();
-        for name in ["LIVING_MEMORY_ACTOR", "HIVEMIND_SESSION", "CLAUDE_CODE_SESSION_ID"] {
+        for name in ["LIVING_MEMORY_ACTOR", "LIVING_MEMORY_CLIENT_SESSION", "HIVEMIND_SESSION", "CLAUDE_CODE_SESSION_ID"] {
             assert!(removed.iter().any(|k| k.eq_ignore_ascii_case(name)), "{name} is passed on: {removed:?}");
         }
     }

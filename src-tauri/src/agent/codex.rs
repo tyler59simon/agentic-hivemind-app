@@ -34,7 +34,8 @@ impl Adapter for Codex {
     /// terminal session.
     fn command(&self, spec: &Spec) -> Command {
         let mut command = Command::new(&spec.program);
-        command.current_dir(&spec.cwd).args(&spec.program_args).arg("app-server").env("HIVEMIND_SESSION", &spec.session_id);
+        command.current_dir(&spec.cwd).args(&spec.program_args).arg("app-server");
+        super::set_client_session(&mut command, &spec.session_id);
         if let Some(root) = &spec.memory_root {
             command.env("LIVING_MEMORY_ROOT", root);
         }
@@ -1125,7 +1126,9 @@ pub(super) mod tests {
         assert_eq!(command.get_program(), "node");
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["codex.js", "app-server"]);
         assert_eq!(command.get_current_dir(), Some(Path::new("/work/app")));
-        assert_eq!(env(&command, "HIVEMIND_SESSION").as_deref(), Some("00000000-0000-4000-8000-000000000001"));
+        for name in super::super::CLIENT_SESSION_VARS {
+            assert_eq!(env(&command, name).as_deref(), Some("00000000-0000-4000-8000-000000000001"));
+        }
         assert_eq!(env(&command, "LIVING_MEMORY_ROOT").map(PathBuf::from), Some(PathBuf::from("/stores/demo")));
         let bare = Codex.command(&spec(None, vec![]));
         assert_eq!(bare.get_args().collect::<Vec<_>>(), ["app-server"]);
