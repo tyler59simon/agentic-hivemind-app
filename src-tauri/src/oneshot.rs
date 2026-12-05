@@ -97,7 +97,8 @@ impl Cancel {
 /// The process of one call: the program, `argv`, the folder and the environment it runs with.
 fn command(claude: &str, allow_managed: bool, dir: &Path, call: &Call) -> Command {
     let mut command = Command::new(claude);
-    command.args(argv(call, crate::managed::strict_mcp(allow_managed))).current_dir(dir).env("LIVING_MEMORY_OFF", "1").env_remove("HIVEMIND_SESSION").env_remove("CLAUDECODE");
+    command.args(argv(call, crate::managed::strict_mcp(allow_managed))).current_dir(dir).env("LIVING_MEMORY_OFF", "1").env_remove("CLAUDECODE");
+    crate::agent::clear_client_session(&mut command);
     command
 }
 

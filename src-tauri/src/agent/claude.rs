@@ -185,7 +185,7 @@ impl Adapter for ClaudeCode {
         }
         // Living Memory's hook and CLI refuse its governed commands while this is set: the second guard
         // beside the deny rules.
-        command.env("HIVEMIND_SESSION", &spec.session_id);
+        super::set_client_session(&mut command, &spec.session_id);
         command
     }
 

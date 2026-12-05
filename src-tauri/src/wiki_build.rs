@@ -280,10 +280,10 @@ pub(crate) fn command(launch: &Launch, argv: &[String], claude: Option<&str>) ->
         .env("PYTHONUTF8", "1")
         // A build is the main actor's: Living Memory refuses it for a subagent, a viewer and a Hivemind terminal session.
         .env_remove("LIVING_MEMORY_ACTOR")
-        .env_remove("HIVEMIND_SESSION")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::agent::clear_client_session(&mut command);
     if let Some(claude) = claude {
         command.env(CLAUDE_ENV, claude);
     }
@@ -644,7 +644,9 @@ mod tests {
         let env = |command: &Command, key: &str| command.get_envs().find(|(k, _)| *k == key).map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
         let with = command(&launch, &["wiki".to_string()], Some("C:/x/claude.exe"));
         assert_eq!(env(&with, CLAUDE_ENV), Some(Some("C:/x/claude.exe".to_string())));
-        assert_eq!(env(&with, "HIVEMIND_SESSION"), Some(None)); // removed
+        for name in crate::agent::CLIENT_SESSION_VARS {
+            assert_eq!(env(&with, name), Some(None), "{name}"); // removed
+        }
         assert_eq!(env(&command(&launch, &["wiki".to_string()], None), CLAUDE_ENV), None);
     }
 
